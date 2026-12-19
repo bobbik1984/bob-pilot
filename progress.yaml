@@ -1,0 +1,36 @@
+project_id: bob_pilot
+name: bob-pilot
+stage: dev
+current_phase: P0
+overall_percent: 5
+updated_at: "2026-12-19"
+
+milestones:
+  - id: P0
+    title: "立项与环境基线"
+    status: in_progress
+    tasks:
+      - id: P0-1
+        title: "创建独立仓库骨架、PDLC 文档与默认安全策略"
+        status: done
+      - id: P0-2
+        title: "实现零依赖 bob_pilot.doctor 探针并通过单元测试"
+        status: done
+      - id: P0-3
+        title: "绑定 GitHub 远端仓库"
+        status: pending
+      - id: P0-4
+        title: "确认首批 5 个目标软件、外部 venv 依赖授权与 OpenAI 可用模型"
+        status: pending
+  - id: P1
+    title: "确定性手脚（UIA Worker + CDP + 急停）"
+    status: pending
+  - id: P2
+    title: "视觉补位、分层路由与防死循环"
+    status: pending
+  - id: P3
+    title: "确定性 Action Gate 与 Desktop MCP Server"
+    status: pending
+  - id: P4
+    title: "配方重放、PTT 语音与 Even G2 HUD 桥接"
+    status: pending

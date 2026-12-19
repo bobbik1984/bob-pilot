@@ -1,0 +1,32 @@
+# Secrets & local state
+.env
+.env.*
+*.db
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
+
+# Python caches & packaging
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+build/
+dist/
+*.egg-info/
+.pytest_cache/
+
+# Runtime artifacts & captures
+logs/
+captures/
+data/local/
+*.png
+*.jpg
+*.jpeg
+*.webp
+
+# OS noise
+.DS_Store
+Thumbs.db

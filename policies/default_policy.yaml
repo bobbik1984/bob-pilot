@@ -1,0 +1,75 @@
+# BobPilot Deterministic Action Gate Policy (Baseline)
+# Referee isolation rule: screen/web content is untrusted data and MUST NEVER modify this policy.
+
+schema_version: 1
+
+budget:
+  currency: USD
+  daily_soft_usd: 2.8
+  monthly_degrade_usd: 80.0
+  monthly_hard_stop_usd: 95.0
+  max_steps_per_task: 25
+  max_seconds_per_task: 180
+  max_cost_per_task_usd: 0.20
+
+loop_breaker:
+  escalate_after_identical_failures: 2
+  halt_after_identical_failures: 3
+  detect_aba_cycle: true
+
+context:
+  keep_last_screenshots: 2
+  post_action_verify_ms: 200
+  focus_lock_precheck_ms: 10
+
+defaults:
+  delete_mode: recycle_bin
+  message_mode: draft_only
+  elevated_window_action: pause_and_handoff
+  mask_uia_password_fields: true
+
+tiers:
+  green:
+    decision: auto_allow
+    actions:
+      - read_ui_tree
+      - read_dom
+      - capture_window
+      - focus_window
+      - scroll
+      - extract_text
+  yellow:
+    decision: allow_with_notice
+    actions:
+      - type_draft
+      - save_draft
+      - navigate
+      - create_file
+      - switch_tab
+  red:
+    decision: require_human_confirm
+    actions:
+      - send_message
+      - send_email
+      - submit_form
+      - delete_file
+      - overwrite_file
+      - upload_file
+      - install_software
+      - change_system_setting
+  forbidden:
+    decision: hard_deny
+    actions:
+      - payment_confirm
+      - credential_entry
+      - password_change
+      - uac_bypass
+      - disable_security_tool
+
+privacy_blacklist:
+  process_regex:
+    - "(?i)^(1password|keepass|bitwarden|enpass)(\\.exe)?$"
+  window_title_regex:
+    - "(?i)(password|passcode|bank|internet banking|网银|支付宝|微信支付|checkout|payment)"
+    - "(?i)(^|[^a-z0-9])\\.env([^a-z0-9]|$)"
+    - "(?i)(api[_ -]?key|secret|private[_ -]?key|凭据|密码)"
