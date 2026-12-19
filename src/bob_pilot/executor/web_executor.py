@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from bob_pilot.executor.visual_cursor import VisualCursorController
 from bob_pilot.host.safety import EmergencyStopError, FocusLostError, KillSwitch, WebFocusLock, extract_origin
 from bob_pilot.perception.browser_session import BrowserSessionManager, SessionState
 from bob_pilot.perception.hybrid_perceptor import (
@@ -89,6 +90,7 @@ class WebExecutor:
         self.loop_breaker = loop_breaker or StateLoopBreaker()
         self.task_state = task_state or TaskBudgetState()
         self.screenshot_window = SlidingScreenshotWindow(max_frames=2)
+        self.visual_cursor = VisualCursorController()
         self._focus_lock: WebFocusLock | None = None
         self._last_snapshot: PageSnapshot | None = None
 
@@ -377,8 +379,20 @@ class WebExecutor:
             return blocked
 
         before_fp = self._snapshot_fingerprint(snap)
-        locator.click(timeout=5000)
-        self.session.page.wait_for_timeout(150)
+        prev_pages = list(self.session.pages)
+        animate = not bool(getattr(self.session, "headless", False))
+        self.visual_cursor.move_and_click(self.session.page, locator, animate=animate, click_timeout_ms=5000)
+        self.session.page.wait_for_timeout(450 if animate else 150)
+
+        new_pages = [p for p in self.session.pages if p not in prev_pages]
+        if new_pages:
+            target_page = new_pages[-1]
+            try:
+                target_page.wait_for_load_state("domcontentloaded", timeout=8000)
+            except Exception:
+                pass
+            self.session.adopt_page(target_page)
+
         self._pin_focus()
         return self._post_action_check(action_name="web_click", before_fp=before_fp, action_key=f"click:{som_id}")
 
@@ -386,10 +400,27 @@ class WebExecutor:
         blocked = self._check_preconditions("scroll", target=f"dy:{dy}")
         if blocked is not None:
             return blocked
-        self.session.page.mouse.wheel(0, int(dy))
+        animate = not bool(getattr(self.session, "headless", False))
+        self.visual_cursor.smooth_scroll(self.session.page, int(dy), animate=animate)
+        self.session.page.wait_for_timeout(200 if animate else 50)
+        snap = extract_page_snapshot(self.session.page)
+        dest_block = self._validate_destination_privacy(snap)
+        if dest_block is not None:
+            return dest_block
+        self._last_snapshot = snap
         self.action_gate.budget.record_spend(0.0, task_state=self.task_state)
-        self.audit_logger.record("web_scroll", dy=int(dy))
-        return ExecutionResult(ok=True, status="ok", message="scrolled")
+        self.audit_logger.record("web_scroll", dy=int(dy), scroll_y=snap.scroll_y, scroll_height=snap.scroll_height)
+        return ExecutionResult(
+            ok=True,
+            status="ok",
+            message="scrolled",
+            data={
+                "snapshot": snap.to_dict(),
+                "compact_text": snap.to_compact_text(),
+                "scroll_y": snap.scroll_y,
+                "scroll_height": snap.scroll_height,
+            },
+        )
 
     def download_by_som(self, som_id: int) -> ExecutionResult:
         locator, live, err = self._inspect_live_element(som_id)

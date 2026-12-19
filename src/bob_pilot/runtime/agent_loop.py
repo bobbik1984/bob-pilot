@@ -14,6 +14,9 @@ _SYSTEM_PROMPT = (
     "涉及微信 PC 4.0 时，只能调用只读截屏与剪贴板草稿工具，绝不模拟点击或发送。"
     "如果用户消息已经附带了截图，直接分析该截图，不要重复调用截屏工具。"
     "如果 wechat_capture_readonly 返回微信未置顶前台，请礼貌提示用户先点击顶部「看微信最新消息与图片 (3s)」快捷按钮（会在 3 秒倒计时内截屏并附带给下一轮对话），或将微信置顶后重试。"
+    "处理网页浏览任务（例如打开新闻网站、往下翻找偏后的文章并点开阅读）时："
+    "先调用 browser_open(url=...) 打开网址；再调用 browser_act(action='scroll', dy=1800) 向下滚动 1~2 次，直到 SCROLL: y=... 进入页面中后段；"
+    "从返回的视口 ELEMENTS 列表中挑选真实的文章标题链接 som_id，调用 browser_act(action='click_som', som_id=...) 点开（工具会自动接管新标签页并返回文章快照），最后简洁汇报标题和主要内容。"
     "请用简洁中文回复用户。"
 )
 
@@ -116,6 +119,44 @@ _TOOL_SCHEMAS: list[dict[str, Any]] = [
 ]
 
 
+def _format_tool_result_for_llm(tool_name: str, result: dict[str, Any], *, max_chars: int = 6000) -> str:
+    """Compact tool results for the LLM so verbose bbox JSON never truncates viewport links."""
+    data = result.get("data")
+    if isinstance(data, dict) and isinstance(data.get("snapshot"), dict):
+        snap = data["snapshot"]
+        compact_text = data.get("compact_text")
+        if not isinstance(compact_text, str) or not compact_text.strip():
+            lines = [
+                f"URL: {snap.get('url', '')}",
+                f"TITLE: {snap.get('title', '')}",
+            ]
+            scroll_h = int(snap.get("scroll_height", 0) or 0)
+            if scroll_h > 0:
+                lines.append(
+                    f"SCROLL: y={snap.get('scroll_y', 0)} / {scroll_h} (viewport={snap.get('viewport_height', 0)})"
+                )
+            lines.append("ELEMENTS:")
+            for el in snap.get("elements", []) or []:
+                lbl = el.get("label") or "(unlabeled)"
+                lines.append(f"  [{el.get('som_id')}] {el.get('role')}: {lbl}")
+            summary = str(snap.get("text_summary", "") or "")
+            if summary:
+                lines.append(f"TEXT: {summary[:1200]}")
+            compact_text = "\n".join(lines)
+        payload = {
+            "ok": result.get("ok"),
+            "status": result.get("status", "ok"),
+            "message": result.get("message", ""),
+            "url": snap.get("url", ""),
+            "title": snap.get("title", ""),
+            "scroll_y": snap.get("scroll_y", data.get("scroll_y", 0)),
+            "scroll_height": snap.get("scroll_height", data.get("scroll_height", 0)),
+            "compact_text": compact_text[: max_chars - 400],
+        }
+        return json.dumps(payload, ensure_ascii=False)[:max_chars]
+    return json.dumps(result, ensure_ascii=False)[:max_chars]
+
+
 class StandaloneAgentLoop:
     """Executes user natural-language instructions via BYOK Brain + gated BobPilot tools."""
 
@@ -125,12 +166,12 @@ class StandaloneAgentLoop:
         brain_store: BrainConfigStore,
         *,
         brain_client: Any = None,
-        max_turns: int = 6,
+        max_turns: int = 12,
     ) -> None:
         self.service = service
         self.brain_store = brain_store
         self.brain_client = brain_client or BrainClient(brain_store, service.budget_ledger)
-        self.max_turns = max(1, min(10, int(max_turns)))
+        self.max_turns = max(1, min(16, int(max_turns)))
 
     def _dispatch_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         if name == "browser_open":
@@ -312,7 +353,7 @@ class StandaloneAgentLoop:
                     {
                         "role": "tool",
                         "tool_call_id": tc["id"],
-                        "content": json.dumps(result, ensure_ascii=False)[:4000],
+                        "content": _format_tool_result_for_llm(tc["name"], result, max_chars=6000),
                     }
                 )
 

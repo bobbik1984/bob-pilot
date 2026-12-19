@@ -9,6 +9,7 @@ Security invariants:
 
 from __future__ import annotations
 
+import concurrent.futures
 import hmac
 import http.server
 import json
@@ -77,6 +78,21 @@ class BobPilotUiApp:
         self.brain_client = brain_client or BrainClient(self.brain_store, self.service.budget_ledger)
         self.agent_loop = StandaloneAgentLoop(self.service, self.brain_store, brain_client=self.brain_client)
         self.session_token = session_token or secrets.token_urlsafe(24)
+        self._browser_executor = concurrent.futures.ThreadPoolExecutor(
+            max_workers=1,
+            thread_name_prefix="bobpilot-pw",
+        )
+
+    def run_in_browser_thread(self, fn: Any, *args: Any, **kwargs: Any) -> Any:
+        """Keep sync_playwright calls pinned to one dedicated OS thread."""
+        return self._browser_executor.submit(fn, *args, **kwargs).result()
+
+    def close(self) -> None:
+        try:
+            self._browser_executor.submit(self.service.session.close).result(timeout=5)
+        except Exception:
+            pass
+        self._browser_executor.shutdown(wait=False)
 
     def get_state(self) -> dict[str, Any]:
         doc = collect_environment_report().to_dict()
@@ -238,7 +254,7 @@ def create_http_server(
                 img_bytes = None
                 if attach_wechat and app.service._last_wechat_capture is not None:
                     img_bytes = app.service._last_wechat_capture.png_bytes
-                res = app.agent_loop.run(message, image_png_bytes=img_bytes)
+                res = app.run_in_browser_thread(app.agent_loop.run, message, image_png_bytes=img_bytes)
                 self._send_json(200, res)
                 return
 
@@ -279,15 +295,20 @@ def create_http_server(
             if self.path == "/api/actions/browser-open":
                 url = str(body.get("url", "https://www.feishu.cn/messenger/"))
                 profile = str(body.get("profile", "work"))
-                res = app.service.browser_open(profile_name=profile, url=url, headless=False)
+                res = app.run_in_browser_thread(
+                    app.service.browser_open, profile_name=profile, url=url, headless=False
+                )
                 self._send_json(200, res)
                 return
 
             if self.path == "/api/actions/hitl-resume":
                 # Local authenticated human UI button supplies the private server-side token.
-                tok = app.service.session.peek_resume_token_for_local_human()
-                res = app.service.web_executor.resume(resume_token=tok, require_token=True)
-                self._send_json(200, {"ok": res.ok, "status": res.status, "message": res.message})
+                def _resume_on_pw_thread() -> dict[str, Any]:
+                    tok = app.service.session.peek_resume_token_for_local_human()
+                    res = app.service.web_executor.resume(resume_token=tok, require_token=True)
+                    return {"ok": res.ok, "status": res.status, "message": res.message}
+
+                self._send_json(200, app.run_in_browser_thread(_resume_on_pw_thread))
                 return
 
             if self.path == "/api/actions/kill-switch":
@@ -334,6 +355,6 @@ def serve_ui(*, port: int = 18790, open_window: bool = True) -> int:
     except KeyboardInterrupt:
         print("\n正在安全关闭 BobPilot...")
     finally:
-        app.service.session.close()
+        app.close()
         server.server_close()
     return 0

@@ -103,6 +103,37 @@ class _FixtureHandler(http.server.BaseHTTPRequestHandler):
             self.wfile.write("id,name\n1,bob-pilot\n".encode("utf-8"))
             return
 
+        if parsed.path == "/long_news":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            top_links = "".join(f"<a href='/article/{i}' style='display:block;margin:6px 0'>头条 {i}</a>" for i in range(1, 70))
+            self.wfile.write(
+                (
+                    "<html><head><title>Long News Feed</title></head><body>"
+                    f"<div>{top_links}</div>"
+                    "<div style='height:900px'></div>"
+                    "<a href='/article/42' target='_blank' style='display:block;font-size:20px'>深度报道：底层架构演进</a>"
+                    "<div style='height:600px'></div>"
+                    "</body></html>"
+                ).encode("utf-8")
+            )
+            return
+
+        if parsed.path == "/article/42":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(
+                (
+                    "<html><head><title>深度报道：底层架构演进</title></head><body>"
+                    "<h1>深度报道：底层架构演进</h1>"
+                    "<p>这里是文章正文：混合感知与可视化光标让网页操作更透明可靠。</p>"
+                    "</body></html>"
+                ).encode("utf-8")
+            )
+            return
+
         self.send_response(404)
         self.end_headers()
 
@@ -211,6 +242,27 @@ class LocalWebE2ETests(unittest.TestCase):
             self.assertEqual(r_cap.status, "paused_for_human")
             self.assertEqual(session.state, SessionState.PAUSED_FOR_HUMAN)
             self.assertTrue(ex.resume().ok)
+        finally:
+            session.close()
+
+    def test_scroll_viewport_first_and_new_tab_article_click(self) -> None:
+        session, ex = self._make_executor()
+        try:
+            session.open("work_news_e2e", headless=True)
+            r = ex.goto(f"{self.base_url}/long_news")
+            self.assertTrue(r.ok)
+
+            r_scroll = ex.scroll(2200)
+            self.assertTrue(r_scroll.ok)
+            self.assertGreater(r_scroll.data["scroll_y"], 1000)
+            els = r_scroll.data["snapshot"]["elements"]
+            target = next((e for e in els if "深度报道：底层架构演进" in e["label"]), None)
+            self.assertIsNotNone(target)
+
+            r_click = ex.click_som(target["som_id"])
+            self.assertTrue(r_click.ok)
+            self.assertTrue(r_click.data["url"].endswith("/article/42"))
+            self.assertIn("混合感知与可视化光标", r_click.data["snapshot"]["text_summary"])
         finally:
             session.close()
 

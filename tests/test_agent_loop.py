@@ -205,6 +205,43 @@ class AgentLoopTests(unittest.TestCase):
             self.assertFalse(fake.calls[0]["has_image"])
             self.assertTrue(fake.calls[1]["has_image"])
 
+    def test_format_tool_result_compacts_snapshot_without_truncating_late_links(self) -> None:
+        from bob_pilot.runtime.agent_loop import _format_tool_result_for_llm
+
+        elements = [
+            {
+                "som_id": i,
+                "role": "link",
+                "label": f"新闻标题 {i}" if i < 55 else "深度报道：偏后文章标题",
+                "bbox": {"x": 100, "y": i * 40, "w": 500, "h": 28},
+                "href": f"https://example.com/news/{i}?tracking=1234567890",
+            }
+            for i in range(1, 56)
+        ]
+        raw = {
+            "ok": True,
+            "status": "ok",
+            "message": "scrolled",
+            "data": {
+                "scroll_y": 1800,
+                "scroll_height": 3600,
+                "snapshot": {
+                    "url": "https://news.example.com/",
+                    "title": "News",
+                    "scroll_y": 1800,
+                    "scroll_height": 3600,
+                    "viewport_height": 800,
+                    "elements": elements,
+                    "text_summary": "新闻摘要",
+                },
+            },
+        }
+        formatted = _format_tool_result_for_llm("browser_act", raw)
+        parsed = json.loads(formatted)
+        self.assertIn("SCROLL: y=1800 / 3600", parsed["compact_text"])
+        self.assertIn("[55] link: 深度报道：偏后文章标题", parsed["compact_text"])
+        self.assertNotIn("tracking=1234567890", formatted)
+
 
 if __name__ == "__main__":
     unittest.main()

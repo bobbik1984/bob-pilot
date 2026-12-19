@@ -160,12 +160,28 @@ class BobPilotMcpService:
                 "status": "paused_for_human",
                 "message": "Cannot reopen browser while paused for human handoff",
             }
-        self.session.open(profile_name=profile_name, headless=headless)
-        self.audit_logger.record("browser_open", profile=profile_name, channel=self.session.channel_used)
-        if url:
-            res = self.web_executor.goto(url, timeout_ms=timeout_ms)
+        target_url = url.strip()
+        if target_url and "://" not in target_url:
+            target_url = f"https://{target_url}"
+
+        reused = (
+            self.session.is_open
+            and self.session.profile_name == profile_name
+            and self.session.headless == bool(headless)
+        )
+        if reused:
+            try:
+                self.session.page.bring_to_front()
+            except Exception:
+                pass
+        else:
+            self.session.open(profile_name=profile_name, headless=headless)
+            self.audit_logger.record("browser_open", profile=profile_name, channel=self.session.channel_used)
+
+        if target_url:
+            res = self.web_executor.goto(target_url, timeout_ms=timeout_ms)
             return {"ok": res.ok, "status": res.status, "message": res.message, "data": res.data}
-        return {"ok": True, "status": "ok", "channel": self.session.channel_used, "profile": profile_name}
+        return {"ok": True, "status": "ok", "channel": self.session.channel_used, "profile": profile_name, "reused": reused}
 
     def browser_snapshot(self, *, max_elements: int = 60) -> dict[str, Any]:
         res = self.web_executor.snapshot(max_elements=max_elements)

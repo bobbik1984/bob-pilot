@@ -20,16 +20,35 @@ _EXTRACT_JS = """
   const captchaDetected = captchaMarkers.test(bodyTextAll) ||
     Boolean(document.querySelector('iframe[src*="captcha"], iframe[src*="turnstile"], .g-recaptcha, .h-captcha'));
 
+  document.querySelectorAll('[data-bob-som-id]').forEach((n) => n.removeAttribute('data-bob-som-id'));
+
   const nodes = Array.from(document.querySelectorAll(selectors));
-  const elements = [];
-  let hasPasswordField = false;
+  const vw = window.innerWidth || 1280;
+  const vh = window.innerHeight || 800;
+  const inViewport = [];
+  const outOfViewport = [];
 
   for (const el of nodes) {
-    if (elements.length >= maxElements) break;
     const rect = el.getBoundingClientRect();
     if (rect.width < 2 || rect.height < 2) continue;
     const style = window.getComputedStyle(el);
     if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) continue;
+    const isVisibleInView = rect.bottom >= 0 && rect.top <= vh && rect.right >= 0 && rect.left <= vw;
+    if (isVisibleInView) {
+      inViewport.push({ el, rect });
+    } else {
+      outOfViewport.push({ el, rect });
+    }
+  }
+
+  const ordered = [...inViewport, ...outOfViewport];
+  const elements = [];
+  let hasPasswordField = false;
+
+  for (const item of ordered) {
+    if (elements.length >= maxElements) break;
+    const el = item.el;
+    const rect = item.rect;
 
     const tag = el.tagName.toLowerCase();
     const inputType = (el.getAttribute('type') || '').toLowerCase();
@@ -80,6 +99,9 @@ _EXTRACT_JS = """
     title: document.title || '',
     has_password_field: hasPasswordField,
     captcha_detected: captchaDetected,
+    scroll_y: Math.round(window.scrollY || 0),
+    scroll_height: Math.round((document.documentElement && document.documentElement.scrollHeight) || 0),
+    viewport_height: Math.round(vh),
     text_summary: bodyTextAll.replace(/\\s+/g, ' ').trim().slice(0, 2000),
     elements
   };
@@ -112,6 +134,9 @@ class PageSnapshot:
     has_password_field: bool = False
     captcha_detected: bool = False
     truncated: bool = False
+    scroll_y: int = 0
+    scroll_height: int = 0
+    viewport_height: int = 0
 
     def find_element(self, som_id: int) -> SomElement | None:
         for el in self.elements:
@@ -124,6 +149,8 @@ class PageSnapshot:
             f"URL: {self.url}",
             f"TITLE: {self.title}",
         ]
+        if self.scroll_height > 0:
+            lines.append(f"SCROLL: y={self.scroll_y} / {self.scroll_height} (viewport={self.viewport_height})")
         if self.has_password_field:
             lines.append("FLAG: password_field_present (values redacted)")
         if self.captcha_detected:
@@ -145,6 +172,9 @@ class PageSnapshot:
             "has_password_field": self.has_password_field,
             "captcha_detected": self.captcha_detected,
             "truncated": self.truncated,
+            "scroll_y": self.scroll_y,
+            "scroll_height": self.scroll_height,
+            "viewport_height": self.viewport_height,
             "text_summary": self.text_summary,
             "elements": [
                 {
@@ -186,6 +216,9 @@ def extract_page_snapshot(
             )
         )
 
+    scroll_y = int(raw.get("scroll_y", 0) or 0)
+    scroll_height = int(raw.get("scroll_height", 0) or 0)
+    viewport_height = int(raw.get("viewport_height", 0) or 0)
     snap = PageSnapshot(
         url=str(raw.get("url", "")),
         title=str(raw.get("title", "")),
@@ -194,6 +227,9 @@ def extract_page_snapshot(
         has_password_field=bool(raw.get("has_password_field", False)),
         captcha_detected=bool(raw.get("captcha_detected", False)),
         truncated=False,
+        scroll_y=scroll_y,
+        scroll_height=scroll_height,
+        viewport_height=viewport_height,
     )
     if len(snap.to_compact_text(max_chars=max_chars + 1)) > max_chars:
         # Trim elements conservatively to stay strictly inside token budget.
@@ -207,6 +243,9 @@ def extract_page_snapshot(
                 has_password_field=snap.has_password_field,
                 captcha_detected=snap.captcha_detected,
                 truncated=True,
+                scroll_y=scroll_y,
+                scroll_height=scroll_height,
+                viewport_height=viewport_height,
             ).to_compact_text(max_chars=max_chars + 1)
         ) > max_chars:
             trimmed.pop()
@@ -218,6 +257,9 @@ def extract_page_snapshot(
             has_password_field=snap.has_password_field,
             captcha_detected=snap.captcha_detected,
             truncated=True,
+            scroll_y=scroll_y,
+            scroll_height=scroll_height,
+            viewport_height=viewport_height,
         )
     return snap
 

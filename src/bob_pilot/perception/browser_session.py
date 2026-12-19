@@ -48,6 +48,7 @@ class BrowserSessionManager:
         self.context_id: str = ""
         self.page_id: str = ""
         self.channel_used: str = ""
+        self.headless: bool = False
         self.state: SessionState = SessionState.CLOSED
         self.pause_info: HitlPauseInfo | None = None
         self._pending_resume_token: str = ""
@@ -66,6 +67,25 @@ class BrowserSessionManager:
     @property
     def is_open(self) -> bool:
         return self._context is not None and self.state != SessionState.CLOSED
+
+    @property
+    def pages(self) -> list[Any]:
+        if self._context is None:
+            return []
+        try:
+            return list(self._context.pages)
+        except Exception:
+            return []
+
+    def adopt_page(self, new_page: Any) -> Any:
+        """Switch active control to a newly opened tab (e.g. target=_blank article link)."""
+        self._page = new_page
+        self.page_id = f"pg-{uuid.uuid4().hex[:8]}"
+        try:
+            new_page.bring_to_front()
+        except Exception:
+            pass
+        return self._page
 
     def open(
         self,
@@ -127,6 +147,7 @@ class BrowserSessionManager:
         self.context_id = f"ctx-{uuid.uuid4().hex[:8]}"
         self.page_id = f"pg-{uuid.uuid4().hex[:8]}"
         self.channel_used = used
+        self.headless = bool(headless)
         self.state = SessionState.RUNNING
         self.pause_info = None
         self._pending_resume_token = ""

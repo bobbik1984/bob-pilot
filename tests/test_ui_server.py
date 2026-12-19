@@ -28,6 +28,7 @@ class UiServerTests(unittest.TestCase):
         self.thread.start()
 
     def tearDown(self) -> None:
+        self.app.close()
         self.server.shutdown()
         self.server.server_close()
         self._td.cleanup()
@@ -131,6 +132,11 @@ class UiServerTests(unittest.TestCase):
         )
         self.assertEqual(ok_code, 200)
         self.assertTrue(json.loads(raw)["ok"])
+
+    def test_browser_thread_affinity_is_stable(self) -> None:
+        t1 = self.app.run_in_browser_thread(threading.get_ident)
+        t2 = self.app.run_in_browser_thread(threading.get_ident)
+        self.assertEqual(t1, t2)
 
 
 if __name__ == "__main__":
