@@ -39,7 +39,12 @@ _TOOL_SCHEMAS: list[dict[str, Any]] = [
             "description": "Open isolated Edge Work Profile and navigate to URL.",
             "parameters": {
                 "type": "object",
-                "properties": {"url": {"type": "string"}, "profile_name": {"type": "string"}},
+                "properties": {
+                    "url": {"type": "string"},
+                    "profile_name": {"type": "string"},
+                    "background": {"type": "boolean"},
+                    "cdp_url": {"type": "string"},
+                },
                 "required": ["url"],
             },
         },
@@ -391,7 +396,9 @@ class StandaloneAgentLoop:
             return self.service.browser_open(
                 profile_name=str(args.get("profile_name", "work")),
                 url=str(args.get("url", "")),
-                headless=False,
+                headless=bool(args.get("headless", False)),
+                background=bool(args.get("background", False)),
+                cdp_url=str(args.get("cdp_url", "")),
             )
         if name == "browser_snapshot":
             return self.service.browser_snapshot(max_elements=int(args.get("max_elements", 60)))

@@ -244,6 +244,8 @@ class BobPilotMcpService:
         profile_name: str = "work",
         url: str = "",
         headless: bool = False,
+        background: bool = False,
+        cdp_url: str = "",
         timeout_ms: int = 45000,
     ) -> dict[str, Any]:
         if self.kill_switch.is_triggered:
@@ -258,24 +260,58 @@ class BobPilotMcpService:
         if target_url and "://" not in target_url:
             target_url = f"https://{target_url}"
 
-        reused = (
-            self.session.is_open
-            and self.session.profile_name == profile_name
-            and self.session.headless == bool(headless)
-        )
-        if reused:
-            try:
-                self.session.page.bring_to_front()
-            except Exception:
-                pass
+        clean_cdp = str(cdp_url or "").strip()
+        reused = False
+        if clean_cdp:
+            if self.session.is_open and self.session.cdp_attached and self.session.cdp_url == clean_cdp:
+                reused = True
+                self.session.background = bool(background)
+            else:
+                self.session.attach_cdp(cdp_url=clean_cdp, open_new_tab=True, background=background)
+                self.audit_logger.record("browser_attach_cdp", cdp_url=clean_cdp, background=bool(background))
         else:
-            self.session.open(profile_name=profile_name, headless=headless)
-            self.audit_logger.record("browser_open", profile=profile_name, channel=self.session.channel_used)
+            effective_headless = bool(headless or background)
+            reused = (
+                self.session.is_open
+                and not self.session.cdp_attached
+                and self.session.profile_name == profile_name
+                and self.session.headless == effective_headless
+            )
+            if reused:
+                self.session.background = bool(background)
+                if not background:
+                    try:
+                        self.session.page.bring_to_front()
+                    except Exception:
+                        pass
+            else:
+                self.session.open(profile_name=profile_name, headless=effective_headless, background=background)
+                self.audit_logger.record(
+                    "browser_open",
+                    profile=profile_name,
+                    channel=self.session.channel_used,
+                    background=bool(background),
+                )
 
         if target_url:
             res = self.web_executor.goto(target_url, timeout_ms=timeout_ms)
-            return {"ok": res.ok, "status": res.status, "message": res.message, "data": res.data}
-        return {"ok": True, "status": "ok", "channel": self.session.channel_used, "profile": profile_name, "reused": reused}
+            return {
+                "ok": res.ok,
+                "status": res.status,
+                "message": res.message,
+                "data": res.data,
+                "background": self.session.background,
+                "cdp_attached": self.session.cdp_attached,
+            }
+        return {
+            "ok": True,
+            "status": "ok",
+            "channel": self.session.channel_used,
+            "profile": profile_name,
+            "reused": reused,
+            "background": self.session.background,
+            "cdp_attached": self.session.cdp_attached,
+        }
 
     def browser_snapshot(self, *, max_elements: int = 60) -> dict[str, Any]:
         res = self.web_executor.snapshot(max_elements=max_elements)
@@ -1223,10 +1259,22 @@ def build_mcp_server(service: BobPilotMcpService | None = None):
         return json.dumps(svc.kill_switch_op(mode=mode, reason=reason, allow_reset=False), ensure_ascii=False)
 
     @mcp.tool()
-    def pilot_browser_open(profile_name: str = "work", url: str = "", headless: bool = False) -> str:
-        """Open an isolated persistent Edge/Chrome Work Profile and optionally navigate to URL."""
+    def pilot_browser_open(
+        profile_name: str = "work",
+        url: str = "",
+        headless: bool = False,
+        background: bool = False,
+        cdp_url: str = "",
+    ) -> str:
+        """Open isolated Work Profile or attach to loopback user browser CDP without disturbing active tabs."""
         return json.dumps(
-            svc.browser_open(profile_name=profile_name, url=url, headless=headless),
+            svc.browser_open(
+                profile_name=profile_name,
+                url=url,
+                headless=headless,
+                background=background,
+                cdp_url=cdp_url,
+            ),
             ensure_ascii=False,
         )
 

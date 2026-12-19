@@ -158,6 +158,36 @@ class McpServerTests(unittest.TestCase):
             self.assertFalse(r_wc["ok"])
             self.assertEqual(r_wc["status"], "denied")
 
+    def test_cdp_loopback_validation_and_non_destructive_detach(self) -> None:
+        from unittest.mock import MagicMock
+
+        from bob_pilot.perception.browser_session import BrowserSessionManager, SessionState, validate_loopback_cdp_url
+
+        self.assertEqual(validate_loopback_cdp_url("http://127.0.0.1:9222"), "http://127.0.0.1:9222")
+        self.assertEqual(validate_loopback_cdp_url("ws://localhost:9222/devtools/browser/abc"), "ws://localhost:9222/devtools/browser/abc")
+        with self.assertRaises(ValueError):
+            validate_loopback_cdp_url("http://evil.example.com:9222")
+
+        with tempfile.TemporaryDirectory() as td:
+            mgr = BrowserSessionManager(Path(td))
+            fake_ctx = MagicMock()
+            fake_page = MagicMock()
+            fake_ctx.new_page.return_value = fake_page
+            mgr._context = fake_ctx
+            mgr._page = fake_page
+            mgr._cdp_owned_page = fake_page
+            mgr._playwright = MagicMock()
+            mgr.cdp_attached = True
+            mgr.background = True
+            mgr.state = SessionState.RUNNING
+
+            mgr.adopt_page(fake_page)
+            fake_page.bring_to_front.assert_not_called()
+
+            mgr.close()
+            fake_page.close.assert_called_once()
+            fake_ctx.close.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

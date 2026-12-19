@@ -14,12 +14,14 @@ import concurrent.futures
 import hmac
 import http.server
 import json
+import os
 import queue
 import secrets
 import shutil
 import subprocess
 import sys
 import threading
+import time
 import webbrowser
 from pathlib import Path
 from typing import Any
@@ -35,6 +37,31 @@ from bob_pilot.ui.hud_window import clamp_prefs, launch_hud_window
 _STATIC_HTML = Path(__file__).resolve().parent / "static" / "index.html"
 _HUD_HTML = Path(__file__).resolve().parent / "static" / "hud.html"
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost"})
+
+
+def write_runtime_handle(state_root: Path, *, url: str, hud_url: str, token: str) -> Path:
+    """Persist loopback control handle inside the user's private state_root."""
+    p = Path(state_root) / "runtime.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    payload = {
+        "pid": os.getpid(),
+        "url": url,
+        "hud_url": hud_url,
+        "token": token,
+        "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(p)
+    return p
+
+
+def remove_runtime_handle(state_root: Path) -> None:
+    """Remove the runtime handle cleanly on shutdown."""
+    try:
+        (Path(state_root) / "runtime.json").unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def _build_plugin_snippets() -> dict[str, str]:
@@ -363,6 +390,21 @@ def create_http_server(
                 self._send_json(200, {"ok": True, "cancelled": cancelled})
                 return
 
+            if self.path == "/api/control/tool":
+                tool_name = str(body.get("tool", "") or "").strip()
+                raw_args = body.get("args")
+                tool_args = raw_args if isinstance(raw_args, dict) else {}
+                if not tool_name:
+                    self._send_json(400, {"ok": False, "error": "tool name is required"})
+                    return
+                try:
+                    result = app.run_in_browser_thread(app.agent_loop._dispatch_tool, tool_name, tool_args)
+                    self._send_json(200, {"ok": True, "tool": tool_name, "result": result})
+                except Exception as exc:
+                    err = sanitize_text(str(exc))
+                    self._send_json(200, {"ok": False, "tool": tool_name, "error": err})
+                return
+
             if self.path == "/api/voice/transcribe":
                 b64_audio = str(body.get("audio_base64", "") or "").strip()
                 mime_type = str(body.get("mime_type", "audio/webm") or "audio/webm")
@@ -626,9 +668,10 @@ def serve_ui(*, port: int = 18790, open_window: bool = True, mode: str = "hud") 
     full_url = f"http://127.0.0.1:{actual_port}/"
     hud_url = f"http://127.0.0.1:{actual_port}/hud"
     clean_mode = str(mode or "hud").lower()
+    write_runtime_handle(app.service.state_root, url=full_url, hud_url=hud_url, token=app.session_token)
 
     if clean_mode == "hud" and open_window:
-        print(f"BobPilot 旋转原子球悬浮桌宠已启动：{hud_url}（按 Alt+Space 呼出/隐藏，点 ⚙ 打开完整面板）")
+        print(f"BobPilot 旋转原子球悬浮桌宠已启动：{hud_url}（按 Alt+Space 呼出/隐藏，右键打开设置）")
         srv_thread = threading.Thread(target=server.serve_forever, daemon=True, name="bobpilot-http")
         srv_thread.start()
         try:
@@ -646,6 +689,7 @@ def serve_ui(*, port: int = 18790, open_window: bool = True, mode: str = "hud") 
         except KeyboardInterrupt:
             print("\n正在安全关闭 BobPilot...")
         finally:
+            remove_runtime_handle(app.service.state_root)
             server.shutdown()
             app.close()
             server.server_close()
@@ -659,6 +703,7 @@ def serve_ui(*, port: int = 18790, open_window: bool = True, mode: str = "hud") 
     except KeyboardInterrupt:
         print("\n正在安全关闭 BobPilot...")
     finally:
+        remove_runtime_handle(app.service.state_root)
         app.close()
         server.server_close()
     return 0

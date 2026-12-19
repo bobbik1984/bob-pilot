@@ -259,6 +259,39 @@ class UiServerTests(unittest.TestCase):
         self.assertIn("event: final", raw_s)
         self.assertIn("已完成壁纸更换", raw_s)
 
+    def test_runtime_handle_and_control_tool_endpoint(self) -> None:
+        from bob_pilot.ui.server import remove_runtime_handle, write_runtime_handle
+
+        handle_path = write_runtime_handle(
+            self.svc.state_root,
+            url=self.base_url,
+            hud_url=f"{self.base_url}/hud",
+            token=self.app.session_token,
+        )
+        self.assertTrue(handle_path.exists())
+        loaded = json.loads(handle_path.read_text(encoding="utf-8"))
+        self.assertEqual(loaded["token"], self.app.session_token)
+        remove_runtime_handle(self.svc.state_root)
+        self.assertFalse(handle_path.exists())
+
+        code_no_tok, _ = self._req("/api/control/tool", method="POST", body={"tool": "budget_status"})
+        self.assertEqual(code_no_tok, 403)
+
+        code_bad, _ = self._req("/api/control/tool", method="POST", body={}, token=self.app.session_token)
+        self.assertEqual(code_bad, 400)
+
+        code_ok, raw_ok = self._req(
+            "/api/control/tool",
+            method="POST",
+            body={"tool": "budget_status", "args": {}},
+            token=self.app.session_token,
+        )
+        self.assertEqual(code_ok, 200)
+        payload = json.loads(raw_ok)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["tool"], "budget_status")
+        self.assertIn("monthly_spend_usd", payload["result"])
+
 
 if __name__ == "__main__":
     unittest.main()

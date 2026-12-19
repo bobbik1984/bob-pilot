@@ -10,10 +10,23 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from bob_pilot.security.audit import strip_url_for_audit
 
 _SAFE_PROFILE_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,48}$")
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def validate_loopback_cdp_url(cdp_url: str) -> str:
+    """Ensure CDP attach URLs point strictly to loopback hosts."""
+    cleaned = str(cdp_url or "").strip()
+    parsed = urlparse(cleaned)
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower()
+    if scheme not in {"http", "https", "ws", "wss"} or host not in _LOOPBACK_HOSTS:
+        raise ValueError(f"CDP URL must use a loopback host (127.0.0.1/localhost/::1): {cdp_url!r}")
+    return cleaned
 
 
 class SessionState(str, Enum):
@@ -49,6 +62,11 @@ class BrowserSessionManager:
         self.page_id: str = ""
         self.channel_used: str = ""
         self.headless: bool = False
+        self.background: bool = False
+        self._cdp_browser: Any = None
+        self._cdp_owned_page: Any = None
+        self.cdp_attached: bool = False
+        self.cdp_url: str = ""
         self.state: SessionState = SessionState.CLOSED
         self.pause_info: HitlPauseInfo | None = None
         self._pending_resume_token: str = ""
@@ -78,13 +96,14 @@ class BrowserSessionManager:
             return []
 
     def adopt_page(self, new_page: Any) -> Any:
-        """Switch active control to a newly opened tab (e.g. target=_blank article link)."""
+        """Switch active control to a newly opened tab (only brings to front when not background)."""
         self._page = new_page
         self.page_id = f"pg-{uuid.uuid4().hex[:8]}"
-        try:
-            new_page.bring_to_front()
-        except Exception:
-            pass
+        if not self.background:
+            try:
+                new_page.bring_to_front()
+            except Exception:
+                pass
         return self._page
 
     def open(
@@ -92,6 +111,7 @@ class BrowserSessionManager:
         profile_name: str = "work",
         *,
         headless: bool = False,
+        background: bool = False,
         accept_downloads: bool = True,
         downloads_dir: Path | None = None,
     ) -> Any:
@@ -101,6 +121,7 @@ class BrowserSessionManager:
         # Lazy import keeps module importable without Playwright installed.
         from playwright.sync_api import sync_playwright
 
+        effective_headless = bool(headless or background)
         target_dir = self.profile_dir(profile_name)
         target_dir.mkdir(parents=True, exist_ok=True)
         dl_dir = Path(downloads_dir) if downloads_dir else (self.state_root / "downloads" / profile_name)
@@ -112,7 +133,7 @@ class BrowserSessionManager:
         used = ""
 
         launch_kwargs: dict[str, Any] = {
-            "headless": headless,
+            "headless": effective_headless,
             "accept_downloads": accept_downloads,
             "downloads_path": str(dl_dir),
             "viewport": {"width": 1280, "height": 800},
@@ -147,7 +168,12 @@ class BrowserSessionManager:
         self.context_id = f"ctx-{uuid.uuid4().hex[:8]}"
         self.page_id = f"pg-{uuid.uuid4().hex[:8]}"
         self.channel_used = used
-        self.headless = bool(headless)
+        self.headless = effective_headless
+        self.background = bool(background)
+        self.cdp_attached = False
+        self.cdp_url = ""
+        self._cdp_browser = None
+        self._cdp_owned_page = None
         self.state = SessionState.RUNNING
         self.pause_info = None
         self._pending_resume_token = ""
@@ -155,6 +181,55 @@ class BrowserSessionManager:
             self._hitl_file().unlink(missing_ok=True)
         except OSError:
             pass
+        return self._page
+
+    def attach_cdp(
+        self,
+        cdp_url: str = "http://127.0.0.1:9222",
+        *,
+        open_new_tab: bool = True,
+        background: bool = True,
+    ) -> Any:
+        """Attach to an existing loopback Edge/Chrome CDP browser without disturbing active tabs."""
+        validated_url = validate_loopback_cdp_url(cdp_url)
+        if self.is_open:
+            self.close()
+
+        from playwright.sync_api import sync_playwright
+
+        self._playwright = sync_playwright().start()
+        try:
+            browser = self._playwright.chromium.connect_over_cdp(validated_url)
+            ctx = browser.contexts[0] if browser.contexts else browser.new_context()
+            if open_new_tab:
+                page = ctx.new_page()
+                owned_page = page
+            else:
+                page = ctx.pages[0] if ctx.pages else ctx.new_page()
+                owned_page = None if ctx.pages else page
+        except Exception:
+            try:
+                self._playwright.stop()
+            except Exception:
+                pass
+            self._playwright = None
+            raise
+
+        self._cdp_browser = browser
+        self._context = ctx
+        self._page = page
+        self._cdp_owned_page = owned_page
+        self.cdp_attached = True
+        self.cdp_url = validated_url
+        self.profile_name = "cdp_attached"
+        self.context_id = f"cdp-{uuid.uuid4().hex[:8]}"
+        self.page_id = f"pg-{uuid.uuid4().hex[:8]}"
+        self.channel_used = "cdp"
+        self.headless = False
+        self.background = bool(background)
+        self.state = SessionState.RUNNING
+        self.pause_info = None
+        self._pending_resume_token = ""
         return self._page
 
     def _hitl_file(self) -> Path:
@@ -222,7 +297,17 @@ class BrowserSessionManager:
         }
 
     def close(self) -> None:
-        if self._context is not None:
+        if self.cdp_attached:
+            # Never close the user's browser context when detaching from CDP.
+            if self._cdp_owned_page is not None:
+                try:
+                    self._cdp_owned_page.close()
+                except Exception:
+                    pass
+                self._cdp_owned_page = None
+            self._cdp_browser = None
+            self._context = None
+        elif self._context is not None:
             try:
                 self._context.close()
             except Exception:
@@ -235,6 +320,9 @@ class BrowserSessionManager:
                 pass
             self._playwright = None
         self._page = None
+        self.cdp_attached = False
+        self.cdp_url = ""
+        self.background = False
         self.state = SessionState.CLOSED
         self.pause_info = None
         self._pending_resume_token = ""

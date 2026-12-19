@@ -1168,12 +1168,12 @@ class DesktopActuator:
             return {"ok": False, "status": "emergency_stopped", "message": str(exc)}
         if self._is_escape_pressed():
             return {"ok": False, "status": "human_takeover_abort", "message": "Aborted: Esc key pressed by user"}
-        fg_err = self._check_fg(0 if target_hwnd is None else int(target_hwnd))
-        if fg_err is not None:
-            return fg_err
         canonical, vk_or_err = normalize_hotkey_combo(keys)
         if canonical is None:
             return {"ok": False, "status": "denied", "message": str(vk_or_err)}
+        fg_err = self._check_fg(0 if target_hwnd is None else int(target_hwnd))
+        if fg_err is not None:
+            return fg_err
         self._send_hotkey(vk_or_err)  # type: ignore[arg-type]
         return {"ok": True, "status": "ok", "message": "hotkey_sent", "keys": canonical}
 

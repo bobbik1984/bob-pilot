@@ -25,6 +25,11 @@
   - `executor/desktop_actuator.py`（纯 Win32 穿透点击光环 & Tutor 高亮指引、`DWMWA_EXTENDED_FRAME_BOUNDS` 精确边界、先点击后光环修复 UWP 悬停问题、通用鼠标右键/拖拽/Unicode 输入/安全快捷键）
   - `mcp_server/server.py` + `runtime/agent_loop.py`（新增 6 个通用桌面视觉工具、操作后自动附带验证截图与 `screen_changed`、旧截图滑窗压缩、连续无变化防死循环提示、SSE `/api/chat/stream` + `/api/chat/cancel`、`/api/voice/transcribe`）
   - `router/brain_store.py`（`gemini-4-helium` 预设、真实 Token 计费、Gemini/OpenAI 语音转写）
+- `[x]` **P6.5.1 / P6.6**：
+  - 极简双键唤醒式悬浮球 HUD（左 `■` 停止 / 右 `×` 关闭，22px 对称悬停浮现；静息柔和、悬停/输入高亮发光；双主题高反差自反转输入框 + 点云球逐点反差描边 + Win32 四周亮度自适应探测）
+  - 右键自定义设置菜单（`打开设置 / 主面板`、`权限`、`资源`、`外观`、`语言`）+ 主面板 `/?settings=1` 自动展开设置抽屉并双向持久化同步
+  - 后台无感网页模式（`background=True` 不抢前台焦点）+ 本机回环 CDP 挂载用户浏览器（`cdp_url`，新建专属标签页且断开时不关用户浏览器）
+  - 本机鉴权操控/自检接口（`runtime.json` 句柄 + `POST /api/control/tool`）+ 可复用零成本可视化与多任务自检套件（`scripts/selftest_bobpilot.py`）
 
 ## 2. 立即体验
 
