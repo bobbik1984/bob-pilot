@@ -18,6 +18,7 @@ class FeishuChannelStatus:
     active_track: str  # "official_api" | "web_client"
     has_lark_cli: bool
     has_api_env: bool
+    api_credentials_ready: bool
     desktop_gui_allowed: bool
     web_fallback_url: str
 
@@ -25,12 +26,17 @@ class FeishuChannelStatus:
 def detect_feishu_channel() -> FeishuChannelStatus:
     """Detect available compliant Feishu channels without reading or logging secret values."""
     has_cli = shutil.which("lark-cli") is not None
-    has_env = any(bool(os.environ.get(name)) for name in _API_ENV_VARS)
-    active = "official_api" if (has_cli or has_env) else "web_client"
+    has_user_token = bool(os.environ.get("FEISHU_USER_ACCESS_TOKEN"))
+    has_app_pair = bool(os.environ.get("FEISHU_APP_ID") and os.environ.get("FEISHU_APP_SECRET"))
+    has_lark_pair = bool(os.environ.get("LARK_APP_ID") and os.environ.get("LARK_APP_SECRET"))
+    api_ready = has_user_token or has_app_pair or has_lark_pair
+    has_any_env = any(bool(os.environ.get(name)) for name in _API_ENV_VARS)
+    active = "official_api" if (api_ready or has_cli) else "web_client"
     return FeishuChannelStatus(
         active_track=active,
         has_lark_cli=has_cli,
-        has_api_env=has_env,
+        has_api_env=has_any_env,
+        api_credentials_ready=api_ready,
         desktop_gui_allowed=False,
         web_fallback_url=FEISHU_WEB_MESSENGER_URL,
     )
@@ -48,6 +54,7 @@ class FeishuDualTrackAdapter:
             "active_track": st.active_track,
             "has_lark_cli": st.has_lark_cli,
             "has_api_env": st.has_api_env,
+            "api_credentials_ready": st.api_credentials_ready,
             "desktop_gui_allowed": st.desktop_gui_allowed,
             "web_fallback_url": st.web_fallback_url,
         }

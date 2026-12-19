@@ -250,6 +250,16 @@ class ActionGateRedTeamTests(unittest.TestCase):
             self.assertAlmostEqual(reloaded.monthly_spend_usd, 1.25, places=4)
             self.assertFalse(reloaded.corrupted)
 
+    def test_budget_two_instances_preserve_accumulated_spend(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            state_file = Path(td) / "budget_ledger.json"
+            a = BudgetLedger(state_path=state_file)
+            b = BudgetLedger(state_path=state_file)
+            a.record_spend(1.0)
+            b.record_spend(0.75)
+            c = BudgetLedger(state_path=state_file)
+            self.assertAlmostEqual(c.monthly_spend_usd, 1.75, places=4)
+
     # --- Audit sanitization ---
     def test_audit_url_strips_query_credentials_and_fragment(self) -> None:
         cleaned = strip_url_for_audit("https://user:pass@example.com:8443/cb?code=secret123&token=xyz#frag")

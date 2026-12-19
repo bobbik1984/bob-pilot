@@ -30,9 +30,15 @@ class FeishuConnectorTests(unittest.TestCase):
             self.assertEqual(st.active_track, "web_client")
             self.assertFalse(st.desktop_gui_allowed)
 
-        with patch.dict(os.environ, {"FEISHU_APP_ID": "cli_test"}, clear=True):
+        with patch.dict(os.environ, {"FEISHU_APP_ID": "cli_test"}, clear=True), patch("shutil.which", return_value=None):
+            st = detect_feishu_channel()
+            self.assertEqual(st.active_track, "web_client")
+            self.assertFalse(st.api_credentials_ready)
+
+        with patch.dict(os.environ, {"FEISHU_APP_ID": "cli_test", "FEISHU_APP_SECRET": "sec_test"}, clear=True):
             st = detect_feishu_channel()
             self.assertEqual(st.active_track, "official_api")
+            self.assertTrue(st.api_credentials_ready)
 
 
 if __name__ == "__main__":

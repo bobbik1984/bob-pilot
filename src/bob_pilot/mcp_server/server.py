@@ -176,8 +176,8 @@ class BobPilotMcpService:
             return {"ok": False, "status": "invalid_args", "message": f"Unsupported or incomplete action: {action}"}
         return {"ok": res.ok, "status": res.status, "message": res.message, "data": res.data}
 
-    def hitl_resume(self) -> dict[str, Any]:
-        res = self.web_executor.resume()
+    def hitl_resume(self, *, resume_token: str = "") -> dict[str, Any]:
+        res = self.web_executor.resume(resume_token=resume_token or None, require_token=True)
         return {"ok": res.ok, "status": res.status, "message": res.message, "data": res.data}
 
     def wechat_capture_readonly(self, *, window_title_hint: str = "微信", wait_seconds: float = 0.0) -> dict[str, Any]:
@@ -409,9 +409,9 @@ def build_mcp_server(service: BobPilotMcpService | None = None):
         )
 
     @mcp.tool()
-    def pilot_hitl_resume() -> str:
-        """Resume a browser session after human completion of login/CAPTCHA/confirmation."""
-        return json.dumps(svc.hitl_resume(), ensure_ascii=False)
+    def pilot_hitl_resume(resume_token: str = "") -> str:
+        """Resume a paused browser session using a single-use local human resume_token."""
+        return json.dumps(svc.hitl_resume(resume_token=resume_token), ensure_ascii=False)
 
     @mcp.tool()
     def pilot_wechat_capture_readonly(window_title_hint: str = "微信") -> str:

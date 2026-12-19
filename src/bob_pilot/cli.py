@@ -31,6 +31,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("feishu-status", help="Show compliant Feishu dual-track channel status.")
     sub.add_parser("recipe-list", help="List saved $0 deterministic web recipes.")
     sub.add_parser("budget-status", help="Show current daily/monthly API budget ledger.")
+    sub.add_parser("hitl-approve", help="Display pending HITL pause info and single-use local resume_token.")
+    sub.add_parser("hud-preview", help="Preview a sample Even Realities G2 3-line HUD approval card.")
 
     args = parser.parse_args(argv)
 
@@ -89,6 +91,27 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "budget-status":
         print(json.dumps(svc.budget_status(), ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "hitl-approve":
+        hitl_path = svc.state_root / "hitl_pending.json"
+        if not hitl_path.exists():
+            print("当前没有挂起等待人工接力的 HITL 任务。")
+            return 0
+        print(hitl_path.read_text(encoding="utf-8"))
+        return 0
+
+    if args.command == "hud-preview":
+        from bob_pilot.host.hud_bridge import format_g2_hud_card
+
+        card = format_g2_hud_card(
+            title="[BobPilot 审批] RED",
+            body="提交表单: 报销草稿确认",
+            hint="轻触放行 | 双击急停",
+            approval_id="appr-demo",
+            severity="red",
+        )
+        print(card.to_text())
         return 0
 
     return 1

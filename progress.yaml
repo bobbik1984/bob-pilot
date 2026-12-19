@@ -1,8 +1,8 @@
 project_id: bob_pilot
 name: bob-pilot
 stage: dev
-current_phase: P2
-overall_percent: 78
+current_phase: P3
+overall_percent: 92
 updated_at: "2026-12-19"
 
 milestones:
@@ -10,27 +10,24 @@ milestones:
     title: "立项与环境基线"
     status: done
   - id: P1
-    title: "Web 原生主干 + 统一安全底盘 + MCP + 微信零 UIA 副驾"
+    title: "Web 原生主干 + 统一安全底盘 + MCP + 微信零 UIA 副驾（实机验收通过）"
     status: done
   - id: P2
-    title: "通用桌面视觉兜底 + 飞书双轨 + 配方重放 + 多池路由 + MCP 双端接入"
+    title: "通用桌面视觉兜底 + 飞书双轨 + 配方重放 + 多池路由 + MCP 双端接入（实机验证通过）"
+    status: done
+  - id: P3
+    title: "浅层 UIA + PTT 语音 + Even G2 HUD 桥接 + 纵深加固"
     status: in_progress
     tasks:
-      - id: P2-MCP
-        title: "接入 Antigravity 与 Codex CLI 全局 MCP 配置并验证 stdio 15 工具握手"
+      - id: P3-Hardening
+        title: "跨进程预算锁、HITL 单次令牌私有化、飞书凭据完整性校验"
         status: done
-      - id: P2-Deps
-        title: "安装 imagehash、dxcam 与 mss"
+      - id: P3-Modules
+        title: "隔离浅层 UIA、零独显 PTT 语音状态机、Even G2 HUD 审批桥接"
         status: done
-      - id: P2-Core
-        title: "完成桌面视觉、飞书双轨、$0 配方重放、多池路由与友好 CLI"
+      - id: P3-Audit
+        title: "Gemini Neon 4 High + Codex Astra 6.3 双独立审查与修复"
         status: done
-      - id: P2-Audit
-        title: "Gemini Neon 4 High + Codex Astra 6.3 双独立审查与 P0/P1 修复"
-        status: done
-      - id: P2-HumanAccept
-        title: "实机体验常用网页 Work Profile 与前台微信 PC 4.0 wechat-check"
+      - id: P3-Hardware
+        title: "Even G2 真机 .ehpk 配对、麦克风 STT 与 Bob 1/X 挂载（可选）"
         status: pending
-  - id: P3
-    title: "浅层 UIA 辅助 + 按键语音 + Bob 1/X & Even G2 HUD 协同"
-    status: pending

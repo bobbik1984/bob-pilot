@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
+import sys
+import threading
 import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -92,6 +96,7 @@ class BudgetLedger:
         self.monthly_spend_usd = 0.0
         self.corrupted: bool = False
         self.corrupted_reason: str = ""
+        self._thread_lock = threading.Lock()
         if self.state_path and self.state_path.exists():
             self._load()
 
@@ -163,10 +168,16 @@ class BudgetLedger:
         task_state: TaskBudgetState | None = None,
     ) -> tuple[bool, bool, str]:
         """Return (allowed, degrade_model, reason)."""
-        if self.corrupted:
-            return False, True, self.corrupted_reason or "corrupted_budget_state_fail_closed"
-        self._roll_periods()
-        projected_monthly = self.monthly_spend_usd + max(0.0, estimated_cost_usd)
+        est_raw = float(estimated_cost_usd)
+        if not math.isfinite(est_raw) or est_raw < 0.0:
+            return False, True, "invalid_estimated_cost"
+        with self._thread_lock:
+            self._roll_periods()
+            if self.state_path and self.state_path.exists():
+                self._load()
+            if self.corrupted:
+                return False, True, self.corrupted_reason or "corrupted_budget_state_fail_closed"
+            projected_monthly = self.monthly_spend_usd + est_raw
         if projected_monthly > self.monthly_hard_stop_usd:
             return False, True, (
                 f"monthly budget hard stop reached ({projected_monthly:.4f} > {self.monthly_hard_stop_usd:.2f} USD)"
@@ -191,19 +202,58 @@ class BudgetLedger:
         reason = "budget_degrade" if degrade else "budget_ok"
         return True, degrade, reason
 
+    @contextmanager
+    def _file_lock(self):
+        """Cross-process advisory file lock guarding reload -> update -> atomic save."""
+        if not self.state_path:
+            yield
+            return
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        lock_path = self.state_path.with_suffix(self.state_path.suffix + ".lock")
+        with lock_path.open("a+b") as lf:
+            if sys.platform == "win32":
+                import msvcrt
+
+                lf.seek(0)
+                if lf.tell() == 0 and lock_path.stat().st_size == 0:
+                    lf.write(b"0")
+                    lf.flush()
+                lf.seek(0)
+                msvcrt.locking(lf.fileno(), msvcrt.LK_LOCK, 1)
+                try:
+                    yield
+                finally:
+                    lf.seek(0)
+                    msvcrt.locking(lf.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+                try:
+                    yield
+                finally:
+                    fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+
     def record_spend(self, cost_usd: float, task_state: TaskBudgetState | None = None) -> None:
-        if self.corrupted:
+        raw_cost = float(cost_usd)
+        if not math.isfinite(raw_cost) or raw_cost < 0.0:
             return
-        self._roll_periods()
-        delta = max(0.0, float(cost_usd))
-        if not math.isfinite(delta):
-            return
-        self.daily_spend_usd += delta
-        self.monthly_spend_usd += delta
-        if task_state is not None:
-            task_state.steps += 1
-            task_state.cost_usd += delta
-        self._save()
+        with self._thread_lock:
+            if self.corrupted:
+                return
+            with self._file_lock():
+                # Roll periods FIRST so a long-lived process loads the current day/month keys.
+                self._roll_periods()
+                if self.state_path and self.state_path.exists():
+                    self._load()
+                    if self.corrupted:
+                        return
+                self.daily_spend_usd += raw_cost
+                self.monthly_spend_usd += raw_cost
+                if task_state is not None:
+                    task_state.steps += 1
+                    task_state.cost_usd += raw_cost
+                self._save()
 
 
 def load_policy(policy_path: Path | None = None) -> dict[str, Any]:

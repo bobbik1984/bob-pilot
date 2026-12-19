@@ -422,8 +422,12 @@ class WebExecutor:
         self.audit_logger.record("web_roi_capture", som_id=som_id, bytes=len(img))
         return ExecutionResult(ok=True, status="ok", message="roi_captured", data={"bytes": len(img)})
 
-    def resume(self) -> ExecutionResult:
-        info = self.session.resume_from_human()
+    def resume(self, *, resume_token: str | None = None, require_token: bool = False) -> ExecutionResult:
+        try:
+            info = self.session.resume_from_human(resume_token=resume_token, require_token=require_token)
+        except PermissionError as exc:
+            self.audit_logger.record("hitl_resume_denied", reason=str(exc))
+            return ExecutionResult(ok=False, status="denied", message=str(exc))
         self._pin_focus()
-        self.audit_logger.record("hitl_resume", **info)
+        self.audit_logger.record("hitl_resume", state=info.get("state", ""), url=info.get("url", ""))
         return ExecutionResult(ok=True, status="ok", message="resumed", data=info)

@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import json
 import re
+import secrets
 import uuid
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import Any
+
+from bob_pilot.security.audit import strip_url_for_audit
 
 _SAFE_PROFILE_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,48}$")
 
@@ -46,6 +50,7 @@ class BrowserSessionManager:
         self.channel_used: str = ""
         self.state: SessionState = SessionState.CLOSED
         self.pause_info: HitlPauseInfo | None = None
+        self._pending_resume_token: str = ""
 
     def profile_dir(self, profile_name: str) -> Path:
         if not _SAFE_PROFILE_RE.match(profile_name):
@@ -124,28 +129,74 @@ class BrowserSessionManager:
         self.channel_used = used
         self.state = SessionState.RUNNING
         self.pause_info = None
+        self._pending_resume_token = ""
+        try:
+            self._hitl_file().unlink(missing_ok=True)
+        except OSError:
+            pass
         return self._page
+
+    def _hitl_file(self) -> Path:
+        return self.state_root / "hitl_pending.json"
+
+    def peek_resume_token_for_local_human(self) -> str:
+        """Local-only accessor (never exposed over MCP tools)."""
+        return self._pending_resume_token
 
     def pause_for_human(self, reason: str, *, pending_action: str = "") -> HitlPauseInfo:
         url = ""
         try:
             if self._page is not None:
-                url = str(self._page.url)
+                url = strip_url_for_audit(str(self._page.url))
         except Exception:
             pass
+        token = secrets.token_urlsafe(12)
+        self._pending_resume_token = token
+        # HitlPauseInfo intentionally omits resume_token so tool responses never leak it.
         info = HitlPauseInfo(reason=reason, url=url, pending_action=pending_action)
         self.state = SessionState.PAUSED_FOR_HUMAN
         self.pause_info = info
+        try:
+            self.state_root.mkdir(parents=True, exist_ok=True)
+            tmp_path = self._hitl_file().with_suffix(".tmp")
+            tmp_path.write_text(
+                json.dumps(
+                    {
+                        "reason": reason,
+                        "url": url,
+                        "pending_action": pending_action,
+                        "resume_token": token,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            tmp_path.replace(self._hitl_file())
+        except OSError:
+            pass
         return info
 
-    def resume_from_human(self) -> dict[str, str]:
+    def resume_from_human(self, resume_token: str | None = None, *, require_token: bool = False) -> dict[str, str]:
         if not self.is_open:
             raise RuntimeError("Cannot resume: browser session is closed")
+        if require_token:
+            expected = self._pending_resume_token
+            provided = str(resume_token) if isinstance(resume_token, str) else ""
+            if not expected or not provided or not secrets.compare_digest(
+                provided.encode("utf-8"), expected.encode("utf-8")
+            ):
+                raise PermissionError("Valid local human resume_token required to exit PAUSED_FOR_HUMAN")
         self.state = SessionState.RUNNING
         self.pause_info = None
+        self._pending_resume_token = ""
+        try:
+            self._hitl_file().unlink(missing_ok=True)
+        except OSError:
+            pass
         return {
             "state": self.state.value,
-            "url": str(self._page.url),
+            "url": strip_url_for_audit(str(self._page.url)),
             "title": str(self._page.title()),
         }
 
@@ -165,3 +216,8 @@ class BrowserSessionManager:
         self._page = None
         self.state = SessionState.CLOSED
         self.pause_info = None
+        self._pending_resume_token = ""
+        try:
+            self._hitl_file().unlink(missing_ok=True)
+        except OSError:
+            pass

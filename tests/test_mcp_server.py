@@ -73,6 +73,31 @@ class McpServerTests(unittest.TestCase):
             self.assertEqual(res.status, "timeout")
             self.assertIn("browser stays open", res.message)
 
+    def test_hitl_resume_requires_single_use_token_over_mcp(self) -> None:
+        from unittest.mock import MagicMock
+
+        with tempfile.TemporaryDirectory() as td:
+            svc = BobPilotMcpService(state_root=Path(td))
+            fake_page = MagicMock()
+            fake_page.url = "https://example.com/captcha"
+            fake_page.title.return_value = "Verify"
+            svc.session._context = MagicMock()
+            svc.session._page = fake_page
+            svc.session.context_id = "ctx-1"
+            svc.session.page_id = "pg-1"
+            svc.session.pause_for_human("captcha")
+            local_token = svc.session.peek_resume_token_for_local_human()
+
+            denied = svc.hitl_resume(resume_token="")
+            self.assertFalse(denied["ok"])
+            self.assertEqual(denied["status"], "denied")
+
+            wrong = svc.hitl_resume(resume_token="wrong-token")
+            self.assertFalse(wrong["ok"])
+
+            ok = svc.hitl_resume(resume_token=local_token)
+            self.assertTrue(ok["ok"])
+
     def test_fastmcp_server_builds(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             svc = BobPilotMcpService(state_root=Path(td))
