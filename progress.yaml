@@ -2,7 +2,7 @@ project_id: bob_pilot
 name: bob-pilot
 stage: dev
 current_phase: P0
-overall_percent: 5
+overall_percent: 10
 updated_at: "2026-12-19"
 
 milestones:
@@ -17,10 +17,10 @@ milestones:
         title: "实现零依赖 bob_pilot.doctor 探针并通过单元测试"
         status: done
       - id: P0-3
-        title: "绑定 GitHub 远端仓库"
-        status: pending
+        title: "绑定 GitHub 远端仓库 bobbik1984/bob-pilot 并推送 main"
+        status: done
       - id: P0-4
-        title: "确认首批 5 个目标软件、外部 venv 依赖授权与 OpenAI 可用模型"
+        title: "确认首批 5 个目标软件与 OpenAI 可用模型（当前 Python 3.13 + uiautomation 已就绪）"
         status: pending
   - id: P1
     title: "确定性手脚（UIA Worker + CDP + 急停）"

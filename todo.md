@@ -3,8 +3,8 @@
 > 尚未进入当前施工合同的需求、待确认项与后续改进。当前活动任务只看 [docs/CURRENT_STAGE.md](docs/CURRENT_STAGE.md)。
 
 ## P0 待确认
-- [ ] 创建 GitHub 远端私有仓库 `bob-pilot` 并绑定 `origin` 推送（可选：授权安装 `gh` CLI）
-- [ ] 授权创建外部虚拟环境 `~/work/code/venvs/bob-pilot` 并安装 P1 核心依赖
+- [x] 创建 GitHub 远端私有仓库 `bob-pilot` 并绑定 `origin` 推送
+- [x] 暂时复用当前 Python 3.13 环境并安装 P1 依赖 `uiautomation`（`2.0.29`）
 - [ ] 确定首批优先适配与回归评测的 5 个高频 Windows 软件
 - [ ] 在获得授权后只读核实 OpenAI `$100` API 账户实际可用模型与定价（`/v1/models`）
 - [ ] （可选）1 天零开发验证：试用 Dive Makeup 的 `127.0.0.1` MCP 模式作为交互参照

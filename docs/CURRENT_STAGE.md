@@ -9,11 +9,11 @@
 - `[x]` 建立初始确定性安全策略与预算配置文件 [policies/default_policy.yaml](../policies/default_policy.yaml)
 - `[x]` 完成零第三方依赖 Windows 环境探针 `src/bob_pilot/doctor.py`（DPIv2、虚拟桌面负坐标、CLI 与可选依赖检测）及单元测试 `tests/test_doctor.py`
 - `[x]` 初始化本地 `main` 分支并登记至工作区 `project_registry.yaml`
+- `[x]` 绑定 GitHub 远端仓库 `bobbik1984/bob-pilot` 并完成首次推送
+- `[x]` 按用户确认暂时复用当前 Python 3.13 环境，并完成 P1 依赖 `uiautomation`（`2.0.29`）安装与 `doctor` / `unittest` 复验
 
 ## 2. P0 待用户拍板 / 待验证项（进入 P1 前）
 
-- `[ ]` **GitHub 远端绑定**：本机未安装 `gh` CLI，待用户选择手动建库绑定 `origin` 或授权安装 `gh` 后推送
-- `[ ]` **外部虚拟环境与 P1 依赖授权**：确认是否在 `~/work/code/venvs/bob-pilot` 创建 venv 并安装 `uiautomation`、`playwright`、`pyyaml`、`mcp`
 - `[ ]` **首批 5 个高频 Windows 目标软件清单**：确认优先适配与回归测试的 5 个桌面/网页软件
 - `[ ]` **OpenAI `$100` API 账户核实**：授权后只读查询 `/v1/models` 与单价，固化实际可用模型名到 `router/` 配置
 - `[ ]` **可选参考基准（1 天）**：按需试跑 Dive Makeup MCP 模式作为交互参照系
