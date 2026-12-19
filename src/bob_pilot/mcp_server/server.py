@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
 from typing import Any
 
@@ -124,7 +125,14 @@ class BobPilotMcpService:
             self.audit_logger.record("kill_switch_reset")
         return self.kill_switch.status()
 
-    def browser_open(self, *, profile_name: str = "work", url: str = "", headless: bool = False) -> dict[str, Any]:
+    def browser_open(
+        self,
+        *,
+        profile_name: str = "work",
+        url: str = "",
+        headless: bool = False,
+        timeout_ms: int = 45000,
+    ) -> dict[str, Any]:
         if self.kill_switch.is_triggered:
             return {"ok": False, "status": "emergency_stopped", "message": self.kill_switch.reason}
         if self.session.state == SessionState.PAUSED_FOR_HUMAN:
@@ -136,7 +144,7 @@ class BobPilotMcpService:
         self.session.open(profile_name=profile_name, headless=headless)
         self.audit_logger.record("browser_open", profile=profile_name, channel=self.session.channel_used)
         if url:
-            res = self.web_executor.goto(url)
+            res = self.web_executor.goto(url, timeout_ms=timeout_ms)
             return {"ok": res.ok, "status": res.status, "message": res.message, "data": res.data}
         return {"ok": True, "status": "ok", "channel": self.session.channel_used, "profile": profile_name}
 
@@ -172,9 +180,13 @@ class BobPilotMcpService:
         res = self.web_executor.resume()
         return {"ok": res.ok, "status": res.status, "message": res.message, "data": res.data}
 
-    def wechat_capture_readonly(self, *, window_title_hint: str = "微信") -> dict[str, Any]:
+    def wechat_capture_readonly(self, *, window_title_hint: str = "微信", wait_seconds: float = 0.0) -> dict[str, Any]:
         if self.kill_switch.is_triggered:
             return {"ok": False, "status": "emergency_stopped", "message": self.kill_switch.reason}
+
+        clamped_wait = max(0.0, min(10.0, float(wait_seconds)))
+        if clamped_wait > 0.0:
+            time.sleep(clamped_wait)
 
         rect = find_visible_window_rect((window_title_hint, "WeChat"))
         if rect is None:
@@ -196,7 +208,10 @@ class BobPilotMcpService:
             return {
                 "ok": False,
                 "status": "denied",
-                "message": "WeChat window must be in the foreground (not occluded) before screen capture",
+                "message": (
+                    "WeChat window must be in the foreground (not occluded); "
+                    "switch focus to WeChat (e.g. click WeChat during --wait-seconds countdown) and retry"
+                ),
             }
 
         # Evaluate BOTH actual matched process and window title against ActionGate before capturing pixels.

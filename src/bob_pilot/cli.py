@@ -22,9 +22,11 @@ def main(argv: list[str] | None = None) -> int:
     p_br = sub.add_parser("browser-open", help="Open dedicated Edge/Chrome Work Profile for interactive login.")
     p_br.add_argument("--profile", default="work")
     p_br.add_argument("--url", default="https://example.com")
+    p_br.add_argument("--timeout-ms", type=int, default=45000)
 
     p_wx = sub.add_parser("wechat-check", help="Test zero-UIA WeChat read-only capture & optional clipboard draft.")
     p_wx.add_argument("--stage-draft", default="", help="Optional draft text to place in privacy clipboard.")
+    p_wx.add_argument("--wait-seconds", type=float, default=3.0, help="Countdown seconds to click WeChat foreground.")
 
     sub.add_parser("feishu-status", help="Show compliant Feishu dual-track channel status.")
     sub.add_parser("recipe-list", help="List saved $0 deterministic web recipes.")
@@ -48,18 +50,29 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "browser-open":
         print(f"正在打开专用工作浏览器 Profile='{args.profile}' -> {args.url}")
         print("说明：此目录与你日常 Edge 完全隔离，登录后 Cookie 会自动持久化保留。")
-        res = svc.browser_open(profile_name=args.profile, url=args.url, headless=False)
-        print(json.dumps({"ok": res.get("ok"), "status": res.get("status")}, ensure_ascii=False))
         try:
-            input("完成登录或查看后，在此按 Enter 安全关闭浏览器...")
-        except EOFError:
-            pass
+            res = svc.browser_open(
+                profile_name=args.profile,
+                url=args.url,
+                headless=False,
+                timeout_ms=args.timeout_ms,
+            )
+            print(json.dumps({"ok": res.get("ok"), "status": res.get("status"), "message": res.get("message")}, ensure_ascii=False))
+            if res.get("status") == "timeout":
+                print("提示：初始页面加载超时，但浏览器已保持打开；你可以直接在窗口中继续等待加载、输入网址或登录。")
+            try:
+                input("完成登录或查看后，在此按 Enter 安全关闭浏览器...")
+            except EOFError:
+                pass
         finally:
             svc.session.close()
         return 0
 
     if args.command == "wechat-check":
-        res = svc.wechat_capture_readonly(window_title_hint="微信")
+        wait_s = max(0.0, min(10.0, float(args.wait_seconds)))
+        if wait_s > 0.0:
+            print(f"请在 {wait_s:.1f} 秒内点击微信窗口将其置顶到前台...")
+        res = svc.wechat_capture_readonly(window_title_hint="微信", wait_seconds=wait_s)
         print("微信只读检测结果:", json.dumps(res, ensure_ascii=False))
         if args.stage_draft:
             dr = svc.clipboard_stage_draft(text=args.stage_draft)

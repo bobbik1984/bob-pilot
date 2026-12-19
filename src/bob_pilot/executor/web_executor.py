@@ -213,13 +213,25 @@ class WebExecutor:
         live = first.evaluate(_LIVE_ELEMENT_CHECK_JS)
         return first, dict(live), ""
 
-    def goto(self, url: str) -> ExecutionResult:
+    def goto(self, url: str, *, timeout_ms: int = 30000, wait_until: str = "domcontentloaded") -> ExecutionResult:
         blocked = self._check_preconditions("navigate", target=url, verify_focus=False)
         if blocked is not None:
             return blocked
 
         page = self.session.page
-        page.goto(url, wait_until="domcontentloaded", timeout=15000)
+        try:
+            page.goto(url, wait_until=wait_until, timeout=int(timeout_ms))
+        except Exception as exc:
+            if isinstance(exc, TimeoutError) or type(exc).__name__ == "TimeoutError":
+                self._pin_focus()
+                self.audit_logger.record("web_goto_timeout", url=url, timeout_ms=int(timeout_ms))
+                return ExecutionResult(
+                    ok=False,
+                    status="timeout",
+                    message=f"Navigation timed out after {int(timeout_ms)}ms (browser stays open)",
+                )
+            raise
+
         self._pin_focus()
         snap = extract_page_snapshot(page)
         dest_block = self._validate_destination_privacy(snap)

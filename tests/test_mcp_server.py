@@ -41,6 +41,38 @@ class McpServerTests(unittest.TestCase):
             entries = svc.audit_tail(limit=10)
             self.assertGreaterEqual(len(entries), 3)
 
+    def test_web_executor_goto_timeout_returns_structured_status(self) -> None:
+        from unittest.mock import MagicMock
+
+        from bob_pilot.executor.web_executor import WebExecutor
+        from bob_pilot.host.safety import KillSwitch
+        from bob_pilot.perception.browser_session import SessionState
+        from bob_pilot.security.audit import AuditLogger
+        from bob_pilot.security.policy import ActionGate
+
+        with tempfile.TemporaryDirectory() as td:
+            fake_page = MagicMock()
+            fake_page.url = "https://example.com"
+            fake_page.title.return_value = "Example"
+            fake_page.goto.side_effect = TimeoutError("timed out")
+
+            fake_session = MagicMock()
+            fake_session.state = SessionState.RUNNING
+            fake_session.page = fake_page
+            fake_session.context_id = "ctx-1"
+            fake_session.page_id = "pg-1"
+
+            ex = WebExecutor(
+                session=fake_session,
+                action_gate=ActionGate(),
+                kill_switch=KillSwitch(),
+                audit_logger=AuditLogger(Path(td) / "audit.jsonl"),
+            )
+            res = ex.goto("https://example.com/slow", timeout_ms=1000)
+            self.assertFalse(res.ok)
+            self.assertEqual(res.status, "timeout")
+            self.assertIn("browser stays open", res.message)
+
     def test_fastmcp_server_builds(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             svc = BobPilotMcpService(state_root=Path(td))

@@ -28,6 +28,20 @@ class CliAndMcpStdioTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, msg=proc.stderr)
             json.loads(proc.stdout)
 
+    def test_cli_wechat_check_wait_zero_runs_cleanly(self) -> None:
+        env = os.environ.copy()
+        env["PYTHONPATH"] = _SRC_DIR
+        proc = subprocess.run(
+            [sys.executable, "-X", "utf8", "-m", "bob_pilot.cli", "wechat-check", "--wait-seconds", "0"],
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=15,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        self.assertIn("微信只读检测结果", proc.stdout)
+
     def test_real_mcp_stdio_handshake_and_tools_list(self) -> None:
         env = os.environ.copy()
         env["PYTHONPATH"] = _SRC_DIR
