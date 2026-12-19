@@ -61,11 +61,38 @@ class EnvironmentReport:
     python_executable_name: str
     virtual_desktop: VirtualDesktopMetrics | None
     cli_tools: dict[str, bool] = field(default_factory=dict)
+    browsers: dict[str, bool] = field(default_factory=dict)
     optional_modules: dict[str, bool] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def _probe_browsers() -> dict[str, bool]:
+    """Detect installed Chromium-family browsers without hardcoding user-specific paths."""
+    result = {
+        "msedge": shutil.which("msedge") is not None,
+        "chrome": shutil.which("chrome") is not None,
+    }
+    if sys.platform != "win32":
+        return result
+
+    prog_files = [
+        os.environ.get("PROGRAMFILES", ""),
+        os.environ.get("PROGRAMFILES(X86)", ""),
+        os.environ.get("LOCALAPPDATA", ""),
+    ]
+    edge_rel = os.path.join("Microsoft", "Edge", "Application", "msedge.exe")
+    chrome_rel = os.path.join("Google", "Chrome", "Application", "chrome.exe")
+    for root in prog_files:
+        if not root:
+            continue
+        if not result["msedge"] and os.path.isfile(os.path.join(root, edge_rel)):
+            result["msedge"] = True
+        if not result["chrome"] and os.path.isfile(os.path.join(root, chrome_rel)):
+            result["chrome"] = True
+    return result
 
 
 def _probe_windows_desktop() -> tuple[VirtualDesktopMetrics | None, list[str]]:
@@ -116,6 +143,7 @@ def collect_environment_report(
     """Collect a read-only, zero-dependency baseline report of the current machine."""
     virtual_desktop, notes = _probe_windows_desktop()
     cli_status = {tool: (shutil.which(tool) is not None) for tool in cli_tools}
+    browser_status = _probe_browsers()
     module_status = {mod: _check_module(mod) for mod in optional_modules}
 
     if not cli_status.get("gh", True):
@@ -129,6 +157,7 @@ def collect_environment_report(
         python_executable_name=os.path.basename(sys.executable),
         virtual_desktop=virtual_desktop,
         cli_tools=cli_status,
+        browsers=browser_status,
         optional_modules=module_status,
         notes=notes,
     )
@@ -153,6 +182,9 @@ def format_report(report: EnvironmentReport) -> str:
 
     cli_summary = ", ".join(f"{k}={'OK' if v else 'missing'}" for k, v in report.cli_tools.items())
     lines.append(f"CLI: {cli_summary}")
+
+    browser_summary = ", ".join(f"{k}={'OK' if v else 'missing'}" for k, v in report.browsers.items())
+    lines.append(f"Browsers: {browser_summary}")
 
     installed = [k for k, v in report.optional_modules.items() if v]
     missing = [k for k, v in report.optional_modules.items() if not v]

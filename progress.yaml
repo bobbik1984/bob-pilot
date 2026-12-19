@@ -1,14 +1,14 @@
 project_id: bob_pilot
 name: bob-pilot
 stage: dev
-current_phase: P0
-overall_percent: 10
+current_phase: P1
+overall_percent: 45
 updated_at: "2026-12-19"
 
 milestones:
   - id: P0
     title: "立项与环境基线"
-    status: in_progress
+    status: done
     tasks:
       - id: P0-1
         title: "创建独立仓库骨架、PDLC 文档与默认安全策略"
@@ -20,17 +20,39 @@ milestones:
         title: "绑定 GitHub 远端仓库 bobbik1984/bob-pilot 并推送 main"
         status: done
       - id: P0-4
-        title: "确认首批 5 个目标软件与 OpenAI 可用模型（当前 Python 3.13 + uiautomation 已就绪）"
-        status: pending
+        title: "复用当前 Python 3.13 环境并安装 uiautomation"
+        status: done
   - id: P1
-    title: "确定性手脚（UIA Worker + CDP + 急停）"
-    status: pending
+    title: "Web 原生主干 + 统一安全底盘 + MCP + 微信零 UIA 副驾"
+    status: in_progress
+    tasks:
+      - id: P1-D1
+        title: "归并 BP-D-005、验证 Edge 持久化上下文"
+        status: done
+      - id: P1-D2
+        title: "ActionGate 四级策略、预算账本与脱敏审计（34 项单测）"
+        status: done
+      - id: P1-D3
+        title: "双轨焦点锁、KillSwitch 急停与防死循环状态机"
+        status: done
+      - id: P1-D4-D5
+        title: "Work Profile 持久化会话、混合感知、HITL 与 WebExecutor（真实 Edge E2E）"
+        status: done
+      - id: P1-D6
+        title: "localhost stdio Desktop MCP Server（含安全加固）"
+        status: done
+      - id: P1-D7
+        title: "零 UIA 微信只读副驾与隐私标记剪贴板草稿（AST 不变量测试）"
+        status: done
+      - id: P1-Audit
+        title: "Codex Astra 6.3 独立对抗审查与 P0/P1 修复"
+        status: done
+      - id: P1-HumanGate
+        title: "真实办公站点与前台微信 PC 4.0 人工验收"
+        status: pending
   - id: P2
-    title: "视觉补位、分层路由与防死循环"
+    title: "通用桌面视觉兜底 + 飞书双轨 + 配方重放 + OpenAI $100 分层路由"
     status: pending
   - id: P3
-    title: "确定性 Action Gate 与 Desktop MCP Server"
-    status: pending
-  - id: P4
-    title: "配方重放、PTT 语音与 Even G2 HUD 桥接"
+    title: "浅层 UIA 辅助 + 按键语音 + Bob 1/X & Even G2 HUD 协同"
     status: pending

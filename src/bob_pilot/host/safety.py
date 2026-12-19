@@ -1,0 +1,165 @@
+"""Dual-track focus locks and emergency kill switch for BobPilot."""
+
+from __future__ import annotations
+
+import ctypes
+import sys
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from urllib.parse import urlparse
+
+
+class EmergencyStopError(RuntimeError):
+    """Raised whenever an action is attempted while the kill switch is active."""
+
+
+class FocusLostError(RuntimeError):
+    """Raised when the target Web page/origin or Desktop HWND/PID shifted unexpectedly."""
+
+
+@dataclass(frozen=True)
+class ForegroundWindowInfo:
+    """Minimal snapshot of the active foreground desktop window."""
+
+    hwnd: int
+    pid: int
+    process_name: str = ""
+    is_elevated: bool = False
+
+
+class DoubleEscDetector:
+    """Pure state machine detecting a double Escape press inside a short window."""
+
+    def __init__(self, window_ms: int = 400) -> None:
+        self.window_s = window_ms / 1000.0
+        self._last_press_at: float | None = None
+
+    def register_esc(self, now: float | None = None) -> bool:
+        ts = time.monotonic() if now is None else now
+        if self._last_press_at is not None and (ts - self._last_press_at) <= self.window_s:
+            self._last_press_at = None
+            return True
+        self._last_press_at = ts
+        return False
+
+
+class KillSwitch:
+    """Thread-safe emergency stop (<1ms propagation in-process, <200ms SLA)."""
+
+    def __init__(self) -> None:
+        self._event = threading.Event()
+        self._lock = threading.Lock()
+        self._reason: str = ""
+        self._triggered_at: float | None = None
+
+    @property
+    def is_triggered(self) -> bool:
+        return self._event.is_set()
+
+    @property
+    def reason(self) -> str:
+        with self._lock:
+            return self._reason
+
+    def trigger(self, reason: str = "manual_emergency_stop") -> None:
+        with self._lock:
+            self._reason = reason
+            self._triggered_at = time.monotonic()
+            self._event.set()
+
+    def reset(self) -> None:
+        with self._lock:
+            self._event.clear()
+            self._reason = ""
+            self._triggered_at = None
+
+    def assert_active(self) -> None:
+        if self._event.is_set():
+            raise EmergencyStopError(f"Emergency stop active: {self.reason or 'triggered'}")
+
+    def status(self) -> dict[str, object]:
+        with self._lock:
+            return {
+                "triggered": self._event.is_set(),
+                "reason": self._reason,
+            }
+
+
+def extract_origin(url: str) -> str:
+    """Normalize URL to scheme://netloc origin."""
+    parsed = urlparse(url)
+    if not parsed.scheme or not parsed.netloc:
+        return ""
+    return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
+
+
+@dataclass
+class WebFocusLock:
+    """Pins a browser action to a specific context, page, and origin."""
+
+    context_id: str
+    page_id: str
+    expected_origin: str
+
+    def verify(self, *, current_context_id: str, current_page_id: str, current_url: str) -> None:
+        if current_context_id != self.context_id:
+            raise FocusLostError(
+                f"Web context drifted: expected={self.context_id} actual={current_context_id}"
+            )
+        if current_page_id != self.page_id:
+            raise FocusLostError(
+                f"Web page drifted: expected={self.page_id} actual={current_page_id}"
+            )
+        actual_origin = extract_origin(current_url)
+        if self.expected_origin and actual_origin != self.expected_origin.lower():
+            raise FocusLostError(
+                f"Web origin drifted: expected={self.expected_origin} actual={actual_origin or current_url}"
+            )
+
+
+def default_foreground_probe() -> ForegroundWindowInfo:
+    """Read-only Win32 foreground window probe (no UIA calls)."""
+    if sys.platform != "win32":
+        return ForegroundWindowInfo(hwnd=0, pid=0, process_name="")
+    user32 = ctypes.windll.user32
+    hwnd = int(user32.GetForegroundWindow())
+    pid = ctypes.c_ulong(0)
+    if hwnd:
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return ForegroundWindowInfo(hwnd=hwnd, pid=int(pid.value))
+
+
+@dataclass
+class DesktopFocusLock:
+    """Pins a physical desktop action to an explicit HWND/PID foreground window."""
+
+    expected_hwnd: int
+    expected_pid: int
+    expected_process_name: str = ""
+
+    def verify(
+        self,
+        *,
+        foreground_probe: Callable[[], ForegroundWindowInfo] = default_foreground_probe,
+    ) -> None:
+        info = foreground_probe()
+        if info.is_elevated:
+            raise FocusLostError("Foreground window is elevated (UAC/admin); pausing for human handoff")
+        if info.hwnd != self.expected_hwnd:
+            raise FocusLostError(
+                f"Desktop HWND drifted: expected={self.expected_hwnd} actual={info.hwnd}"
+            )
+        if info.pid != self.expected_pid:
+            raise FocusLostError(
+                f"Desktop PID drifted: expected={self.expected_pid} actual={info.pid}"
+            )
+        if (
+            self.expected_process_name
+            and info.process_name
+            and info.process_name.lower() != self.expected_process_name.lower()
+        ):
+            raise FocusLostError(
+                f"Desktop process drifted: expected={self.expected_process_name} actual={info.process_name}"
+            )

@@ -5,14 +5,17 @@
 | 路径 | 职责 | 当前状态 |
 |---|---|---|
 | `src/bob_pilot/__init__.py` | 包版本入口 | `implemented` |
-| `src/bob_pilot/doctor.py` | 零依赖 Windows 环境探针（DPIv2、虚拟桌面多屏坐标、CLI 与可选库检查） | `implemented` |
-| `src/bob_pilot/host/__init__.py` | 托盘、热键命令栏、低级钩子急停、鼠标让出、状态悬浮条 | `stub` (P1/P4) |
-| `src/bob_pilot/perception/__init__.py` | L0 CDP/Playwright、L1 独立 UIA Worker、L2 DXGI/OCR、L3 ROI/SoM | `stub` (P1/P2) |
-| `src/bob_pilot/executor/__init__.py` | 语义动作优先、焦点锁、物理点击前 `ElementFromPoint` 校验 | `stub` (P1) |
-| `src/bob_pilot/runtime/__init__.py` | 决策状态机、滑动窗口旧图清理、状态指纹防死循环、动作后校验、配方重放 | `stub` (P2/P4) |
-| `src/bob_pilot/router/__init__.py` | OpenAI 分层模型路由与预算硬熔断账本 | `stub` (P2) |
-| `src/bob_pilot/security/__init__.py` | 确定性 YAML Action Gate、密码框与敏感窗隐私脱敏 | `stub` (P3) |
-| `src/bob_pilot/mcp_server/__init__.py` | 仅监听 `127.0.0.1` 的受控 Desktop MCP Server | `stub` (P3) |
-| `policies/default_policy.yaml` | 默认预算、四级风险动作策略与隐私黑名单配置 | `implemented` |
-| `tests/test_doctor.py` | `doctor` 探针单元测试（`unittest` 零依赖） | `implemented` |
-| `docs/evidence/` | 脱敏测试与验收证据目录 | `ready` |
+| `src/bob_pilot/doctor.py` | 零依赖 Windows 环境探针（DPIv2、虚拟桌面、Edge/Chrome、CLI 与可选库） | `implemented` |
+| `src/bob_pilot/security/policy.py` | 确定性四级 YAML `ActionGate`、IM 红线、隐私黑名单、`BudgetLedger` | `implemented` |
+| `src/bob_pilot/security/audit.py` | 脱敏追加式 JSONL 审计日志（含 `strip_url_for_audit`） | `implemented` |
+| `src/bob_pilot/host/safety.py` | `KillSwitch`、双击 `Esc` 检测、`WebFocusLock`、`DesktopFocusLock` | `implemented` |
+| `src/bob_pilot/runtime/loop_breaker.py` | 状态指纹防死循环（`ESCALATE` / `HALT_STUCK` / `HALT_ABA_CYCLE`） | `implemented` |
+| `src/bob_pilot/perception/browser_session.py` | 隔离持久化 Edge/Chrome Work Profile 与 HITL 状态机 | `implemented` |
+| `src/bob_pilot/perception/hybrid_perceptor.py` | 压缩 AXTree/SoM、密码框脱敏、CAPTCHA 检测、按需 ROI、滑动窗口 | `implemented` |
+| `src/bob_pilot/perception/wechat_copilot.py` | 零 UIA 进程外窗口捕获与隐私标记剪贴板草稿 | `implemented` |
+| `src/bob_pilot/executor/web_executor.py` | 统一过门禁、实时 DOM 复核、目的地隐私复核与动作后校验执行器 | `implemented` |
+| `src/bob_pilot/mcp_server/server.py` | stdio FastMCP Server（无公网端口，防自批确认与自重置急停） | `implemented` |
+| `src/bob_pilot/router/__init__.py` | OpenAI 分层模型路由（P2 实现） | `stub` (P2) |
+| `policies/default_policy.yaml` | `schema_version: 2` 安全策略、微信/飞书红线与预算限额 | `implemented` |
+| `tests/test_*.py` | 6 套测试（探针、红队门禁、安全与防循环、真实 Edge E2E、MCP、微信 AST） | `implemented` |
+| `docs/evidence/` | 脱敏验证证据 | `active` |

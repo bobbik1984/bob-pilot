@@ -22,8 +22,10 @@ class DoctorProbeTests(unittest.TestCase):
         self.assertIn("os_name", payload)
         self.assertIn("python_version", payload)
         self.assertIn("cli_tools", payload)
+        self.assertIn("browsers", payload)
         self.assertIn("optional_modules", payload)
         self.assertEqual(set(payload["cli_tools"].keys()), set(DEFAULT_CLI_TOOLS))
+        self.assertEqual(set(payload["browsers"].keys()), {"msedge", "chrome"})
         self.assertEqual(set(payload["optional_modules"].keys()), set(DEFAULT_OPTIONAL_MODULES))
 
         encoded = json.dumps(payload, ensure_ascii=False)
