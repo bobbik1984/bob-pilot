@@ -266,6 +266,42 @@
       color: var(--accent-primary);
       font-weight: 600;
     }
+
+    .msg.md { white-space: normal; }
+    .md-h { font-weight: 700; margin: 8px 0 4px; color: var(--text-primary); }
+    .md-h.h1 { font-size: 16px; }
+    .md-h.h2 { font-size: 15px; }
+    .md-h.h3 { font-size: 14px; }
+    .md-p { margin: 4px 0; line-height: 1.6; }
+    .md-list { margin: 4px 0 4px 18px; display: flex; flex-direction: column; gap: 3px; }
+    .md-quote {
+      margin: 6px 0;
+      padding: 6px 10px;
+      border-left: 3px solid var(--accent-primary);
+      background: var(--bg-primary);
+      color: var(--text-secondary);
+      border-radius: 0 6px 6px 0;
+    }
+    .md-code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: var(--bg-tertiary);
+      color: var(--text-primary);
+    }
+    .md-pre {
+      margin: 6px 0;
+      padding: 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-primary);
+      overflow-x: auto;
+      font-size: 12px;
+    }
+    .ocr-details { margin-top: 6px; font-size: 12px; color: var(--text-secondary); }
+    .ocr-details summary { cursor: pointer; user-select: none; color: var(--text-secondary); }
+    .ocr-details pre { margin-top: 6px; max-height: 180px; overflow-y: auto; white-space: pre-wrap; }
   </style>
 </head>
 <body>
@@ -381,6 +417,7 @@
         visionYes: "支持视觉读图（可直接看微信/桌面截图）",
         visionNo: "纯文本 + 本地 OCR 模式（不直接传图）",
         recommendedLabel: "推荐模型快捷选择",
+        ocrToggle: "查看本地 OCR 文本",
       },
       en: {
         settings: "Settings / Brain",
@@ -412,6 +449,7 @@
         visionYes: "Vision supported (can inspect screenshots)",
         visionNo: "Text + local OCR mode (no image upload)",
         recommendedLabel: "Quick-pick recommended models",
+        ocrToggle: "Show local OCR text",
       }
     };
 
@@ -436,11 +474,130 @@
       }
     }
 
-    function addMsg(text, cls = "bot") {
+    function appendInlineMarkdown(parent, text) {
+      // Safe inline parser for **bold** and `code` using strictly textContent.
+      const re = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+      let last = 0;
+      let match;
+      while ((match = re.exec(text)) !== null) {
+        if (match.index > last) {
+          parent.appendChild(document.createTextNode(text.slice(last, match.index)));
+        }
+        const tok = match[0];
+        if (tok.startsWith("**") && tok.endsWith("**")) {
+          const strong = document.createElement("strong");
+          strong.textContent = tok.slice(2, -2);
+          parent.appendChild(strong);
+        } else if (tok.startsWith("`") && tok.endsWith("`")) {
+          const code = document.createElement("code");
+          code.className = "md-code";
+          code.textContent = tok.slice(1, -1);
+          parent.appendChild(code);
+        } else {
+          parent.appendChild(document.createTextNode(tok));
+        }
+        last = re.lastIndex;
+      }
+      if (last < text.length) {
+        parent.appendChild(document.createTextNode(text.slice(last)));
+      }
+    }
+
+    function renderMarkdownSafe(container, rawText) {
+      container.replaceChildren();
+      container.classList.add("md");
+      const lines = String(rawText || "").replace(/\r\n/g, "\n").split("\n");
+      let inCode = false;
+      let codeBuf = [];
+      let listEl = null;
+      let listTag = "";
+
+      const flushList = () => { listEl = null; listTag = ""; };
+
+      for (const line of lines) {
+        if (line.trim().startsWith("```")) {
+          flushList();
+          if (inCode) {
+            const pre = document.createElement("pre");
+            pre.className = "md-pre";
+            const code = document.createElement("code");
+            code.textContent = codeBuf.join("\n");
+            pre.appendChild(code);
+            container.appendChild(pre);
+            codeBuf = [];
+            inCode = false;
+          } else {
+            inCode = true;
+          }
+          continue;
+        }
+        if (inCode) {
+          codeBuf.push(line);
+          continue;
+        }
+        const trimmed = line.trim();
+        if (!trimmed) {
+          flushList();
+          continue;
+        }
+        const hMatch = trimmed.match(/^(#{1,3})\s+(.*)$/);
+        if (hMatch) {
+          flushList();
+          const h = document.createElement("div");
+          h.className = `md-h h${hMatch[1].length}`;
+          appendInlineMarkdown(h, hMatch[2]);
+          container.appendChild(h);
+          continue;
+        }
+        if (trimmed.startsWith("> ")) {
+          flushList();
+          const q = document.createElement("div");
+          q.className = "md-quote";
+          appendInlineMarkdown(q, trimmed.slice(2));
+          container.appendChild(q);
+          continue;
+        }
+        const ulMatch = trimmed.match(/^[-*]\s+(.*)$/);
+        const olMatch = trimmed.match(/^\d+\.\s+(.*)$/);
+        if (ulMatch || olMatch) {
+          const wantTag = ulMatch ? "ul" : "ol";
+          if (!listEl || listTag !== wantTag) {
+            listEl = document.createElement(wantTag);
+            listEl.className = "md-list";
+            listTag = wantTag;
+            container.appendChild(listEl);
+          }
+          const li = document.createElement("li");
+          appendInlineMarkdown(li, (ulMatch || olMatch)[1]);
+          listEl.appendChild(li);
+          continue;
+        }
+        flushList();
+        const p = document.createElement("div");
+        p.className = "md-p";
+        appendInlineMarkdown(p, line);
+        container.appendChild(p);
+      }
+
+      if (inCode && codeBuf.length) {
+        const pre = document.createElement("pre");
+        pre.className = "md-pre";
+        const code = document.createElement("code");
+        code.textContent = codeBuf.join("\n");
+        pre.appendChild(code);
+        container.appendChild(pre);
+      }
+    }
+
+    function addMsg(text, cls = "bot", isMarkdown = false) {
       const box = document.getElementById("chatBox");
       const el = document.createElement("div");
       el.className = `msg ${cls}`;
-      el.textContent = text;
+      if (isMarkdown && cls === "bot") {
+        renderMarkdownSafe(el, text);
+      } else {
+        el.textContent = text;
+      }
       box.appendChild(el);
       box.scrollTop = box.scrollHeight;
       return el;
@@ -554,7 +711,18 @@
         return;
       }
       lastWechatMeta = res;
-      const box = addMsg(`WeChat ${res.width}x${res.height} (${res.bytes} bytes, saved_to_disk=${res.saved_to_disk})\n${res.ocr_text ? "OCR: " + res.ocr_text : ""}`);
+      const box = addMsg(`WeChat ${res.width}x${res.height} (${res.bytes} bytes, saved_to_disk=${res.saved_to_disk})`);
+      if (res.ocr_text) {
+        const details = document.createElement("details");
+        details.className = "ocr-details";
+        const summary = document.createElement("summary");
+        summary.textContent = t("ocrToggle");
+        const pre = document.createElement("pre");
+        pre.textContent = res.ocr_text;
+        details.appendChild(summary);
+        details.appendChild(pre);
+        box.appendChild(details);
+      }
       if (res.image_base64) {
         const hint = document.createElement("div");
         hint.className = "muted";
@@ -729,7 +897,7 @@
       try {
         const res = await api("/api/chat", "POST", { message: text, attach_last_wechat_image: attachOnce });
         statusEl.remove();
-        const msgEl = addMsg(res.reply || res.message || res.error || "已完成。", res.ok ? "bot" : "warn");
+        const msgEl = addMsg(res.reply || res.message || res.error || "已完成。", res.ok ? "bot" : "warn", Boolean(res.ok));
         if (Array.isArray(res.tool_events) && res.tool_events.length) {
           const trace = document.createElement("div");
           trace.className = "muted";

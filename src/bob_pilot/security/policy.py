@@ -312,6 +312,20 @@ class ActionGate:
                 return f"window_title_blacklist:{pat.pattern}"
         return None
 
+    def is_privacy_blacklisted(self, origin_or_process: str = "", window_title: str = "") -> bool:
+        """Public check used to hide sensitive windows from semantic window listings."""
+        return (
+            self._matches_privacy_blacklist(
+                ActionRequest(
+                    channel="desktop",
+                    action="list_windows",
+                    origin_or_process=origin_or_process,
+                    window_title=window_title,
+                )
+            )
+            is not None
+        )
+
     def _check_im_guardrails(self, req: ActionRequest) -> GateDecision | None:
         proc_lower = (req.origin_or_process or "").lower()
         title_lower = (req.window_title or "").lower()
@@ -335,6 +349,14 @@ class ActionGate:
                         reason="WeChat automated input/send is forbidden; stage draft to clipboard instead",
                         rule_id="wechat_no_auto_input",
                     )
+            if action == "desktop_view_click" and not self._wechat_guard.get("allow_readonly_view_click", False):
+                return GateDecision(
+                    allowed=False,
+                    requires_human_confirm=False,
+                    tier="forbidden",
+                    reason="WeChat read-only view click is disabled by policy",
+                    rule_id="wechat_no_auto_input",
+                )
 
         is_feishu_desktop = (
             req.channel == "feishu_desktop"

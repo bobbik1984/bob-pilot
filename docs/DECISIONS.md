@@ -44,3 +44,12 @@
   2. 提供 `BrainConfigStore`（BYOK 多服务商预设，仅存本机状态目录、接口只返回掩码、切换服务商/Origin 自动清空旧 Key 防外泄）。
   3. 同步增强 `pilot_wechat_capture_readonly` 回传多模态 `FastMCP Image` + WinRT OCR，并新增 `pilot_wechat_crop_image` 内存框选裁图（全程零点击微信、零 UIA）。
   4. 提供 `plugins/deepseek-harness/` 标准 MCP 配置片段，直接兼容 DSH / PC `bob-agent` / Antigravity / Codex。
+
+## BP-D-007：P5 通用桌面语义唤窗、高 DPI 平滑光标与微信只读查看大图放行
+- **状态**：Accepted（2026-12-19，用户明确确认）
+- **背景**：用户实测 OpenAI Skydive 操作微信无异常，且期望 BobPilot 具备“语义找窗自动唤起到前台 → 真人曲线平滑鼠标移动 + 点击光环 → 点开微信缩略图看高清大图 → 按 `Esc` 关闭 → 切回 BobPilot”的完整桌面体验，同时补齐安全 Markdown 渲染与 WinRT 中文 OCR。
+- **结论**：
+  1. 在 `policies/default_policy.yaml` 增加 `wechat_guardrails.allow_readonly_view_click: true`，仅放行**低频只读查看动作**（`desktop_view_click` 点开大图、`desktop_scroll`、`desktop_press_escape` 关闭预览器）。
+  2. **继续永久禁止**：微信 UIA 遍历、Hook/DLL 注入、读内存/数据库、后台轮询、自动输入文字与自动发消息；隐私黑名单（微信支付/银行/密码管理器/`.env`）和飞书桌面客户端 GUI 仍保持硬拦截。
+  3. 桌面鼠标操作采用 Per-Monitor-V2 DPI 物理坐标、贝塞尔曲线缓动轨迹、非激活穿透点击光环、点击前 `GetForegroundWindow()` 焦点锁以及**人类抢回控制权毫秒级急停**（鼠标偏移 `> 45px` 或按 `Esc` 立刻中止且零点击）。
+  4. 新增纯 DOM 安全 Markdown 渲染器（零 `innerHTML`）与 WinRT OCR `zh-Hans-CN` 优先识别 + 默认折叠展示。

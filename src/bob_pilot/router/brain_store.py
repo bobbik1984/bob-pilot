@@ -269,7 +269,7 @@ class BrainConfigStore:
         return cfg.to_public_dict()
 
 
-def _shrink_png_for_vision(png_bytes: bytes, max_long_edge: int = 1280) -> bytes:
+def _shrink_png_for_vision(png_bytes: bytes, max_long_edge: int = 1600) -> bytes:
     import io
 
     from PIL import Image

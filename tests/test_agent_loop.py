@@ -274,6 +274,60 @@ class AgentLoopTests(unittest.TestCase):
             self.assertIn("Execution context was destroyed", tool_msg["content"])
             self.assertTrue(any("browser_snapshot" in p for p in progress_log))
 
+    def test_p5_desktop_wechat_view_image_loop(self) -> None:
+        from unittest.mock import patch
+
+        from bob_pilot.executor.desktop_actuator import DesktopWindowInfo
+
+        with tempfile.TemporaryDirectory() as td:
+            svc = BobPilotMcpService(state_root=Path(td))
+            store = BrainConfigStore(Path(td) / "brain.json")
+            store.update_config(provider="gemini", model="gemini-4-hydrogen", api_key="AIzaFake123456")
+
+            win_wechat = DesktopWindowInfo(
+                hwnd=101, title="微信", process_name="Weixin.exe", pid=1234,
+                left=0, top=0, right=1000, bottom=800, is_minimized=False, is_foreground=True,
+            )
+
+            def _fake_capture(**_kwargs):
+                svc._last_desktop_capture = (win_wechat, b"\x89PNG-desktop")
+                return {"ok": True, "hwnd": 101, "title": "微信", "width": 1000, "height": 800}
+
+            fake = _FakeBrain(
+                [
+                    {"ok": True, "content": "", "tool_calls": [{"id": "d1", "name": "desktop_list_windows", "arguments": "{}"}]},
+                    {"ok": True, "content": "", "tool_calls": [{"id": "d2", "name": "desktop_capture_window", "arguments": '{"hwnd": 101}'}]},
+                    {"ok": True, "content": "", "tool_calls": [{"id": "d3", "name": "desktop_view_click", "arguments": '{"hwnd": 101, "x_norm": 650, "y_norm": 320}'}]},
+                    {"ok": True, "content": "", "tool_calls": [{"id": "d4", "name": "desktop_capture_window", "arguments": "{}"}]},
+                    {"ok": True, "content": "", "tool_calls": [{"id": "d5", "name": "desktop_press_escape", "arguments": "{}"}]},
+                    {"ok": True, "content": "已查看微信大图并汇报数字。", "tool_calls": []},
+                ]
+            )
+            loop = StandaloneAgentLoop(svc, store, brain_client=fake)
+            with (
+                patch.object(svc, "desktop_list_windows", return_value={"ok": True, "windows": [win_wechat.to_dict()]}),
+                patch.object(svc, "desktop_capture_window", side_effect=_fake_capture),
+                patch.object(svc, "desktop_view_click", return_value={"ok": True, "status": "ok"}),
+                patch.object(svc, "desktop_press_escape", return_value={"ok": True, "status": "ok"}),
+            ):
+                res = loop.run("看看微信最新一句话并点开图片")
+
+            self.assertTrue(res["ok"])
+            self.assertEqual([ev["tool"] for ev in res["tool_events"]], [
+                "desktop_list_windows",
+                "desktop_capture_window",
+                "desktop_view_click",
+                "desktop_capture_window",
+                "desktop_press_escape",
+            ])
+            # Image attached immediately after both desktop_capture_window calls.
+            self.assertFalse(fake.calls[0]["has_image"])
+            self.assertFalse(fake.calls[1]["has_image"])
+            self.assertTrue(fake.calls[2]["has_image"])
+            self.assertFalse(fake.calls[3]["has_image"])
+            self.assertTrue(fake.calls[4]["has_image"])
+            self.assertFalse(fake.calls[5]["has_image"])
+
 
 if __name__ == "__main__":
     unittest.main()

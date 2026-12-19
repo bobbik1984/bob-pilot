@@ -14,6 +14,14 @@ from pathlib import Path
 from typing import Any
 
 from bob_pilot.doctor import collect_environment_report
+from bob_pilot.executor.desktop_actuator import (
+    DesktopActuator,
+    DesktopWindowInfo,
+    ensure_dpi_aware,
+    focus_desktop_window,
+    get_window_info,
+    list_desktop_windows,
+)
 from bob_pilot.executor.web_executor import WebExecutor
 from bob_pilot.host.safety import KillSwitch, default_foreground_probe
 from bob_pilot.perception.browser_session import BrowserSessionManager, SessionState
@@ -74,6 +82,10 @@ class BobPilotMcpService:
         self.recipe_store = RecipeStore(self.state_root / "recipes")
         self.recipe_replayer = RecipeReplayer(self.web_executor)
         self._last_wechat_capture: CaptureResult | None = None
+        ensure_dpi_aware()
+        self.desktop_actuator = DesktopActuator(self.kill_switch)
+        self._last_desktop_capture: tuple[DesktopWindowInfo, bytes] | None = None
+        self._last_desktop_zoom_png: bytes | None = None
 
     def clear_wechat_cache(self) -> None:
         self._last_wechat_capture = None
@@ -392,6 +404,232 @@ class BobPilotMcpService:
             "hamming_distance": diff.hamming_distance,
         }
 
+    def desktop_list_windows(self, *, max_windows: int = 30) -> dict[str, Any]:
+        """List visible desktop windows with privacy-blacklisted windows filtered out."""
+        if self.kill_switch.is_triggered:
+            return {"ok": False, "status": "emergency_stopped", "message": self.kill_switch.reason}
+        decision = self.action_gate.evaluate(ActionRequest(channel="desktop", action="list_windows"))
+        if not decision.allowed:
+            return {"ok": False, "status": "denied", "message": decision.reason}
+        wins = list_desktop_windows(self.action_gate, max_windows=max_windows)
+        self.audit_logger.record("desktop_list_windows", count=len(wins))
+        return {"ok": True, "count": len(wins), "windows": [w.to_dict() for w in wins]}
+
+    def desktop_focus_window(self, *, hwnd: int) -> dict[str, Any]:
+        """Restore and bring a target window to the foreground (gated by ActionGate)."""
+        if self.kill_switch.is_triggered:
+            return {"ok": False, "status": "emergency_stopped", "message": self.kill_switch.reason}
+        win = get_window_info(int(hwnd))
+        if win is None:
+            return {"ok": False, "status": "window_not_found", "message": f"Window {hwnd} not found"}
+        decision = self.action_gate.evaluate(
+            ActionRequest(
+                channel="desktop",
+                action="focus_window",
+                origin_or_process=win.process_name,
+                window_title=win.title,
+            )
+        )
+        if not decision.allowed:
+            self.audit_logger.record("desktop_focus_denied", hwnd=win.hwnd, rule_id=decision.rule_id)
+            return {"ok": False, "status": "denied", "message": decision.reason}
+        res = focus_desktop_window(win.hwnd)
+        self.audit_logger.record("desktop_focus_window", hwnd=win.hwnd, ok=res.get("ok"), process=win.process_name)
+        return res
+
+    def desktop_capture_window(
+        self,
+        *,
+        hwnd: int | None = None,
+        focus_first: bool = True,
+        max_long_edge: int = 1600,
+    ) -> dict[str, Any]:
+        """Capture a window (or current foreground window if hwnd is None) into memory."""
+        if self.kill_switch.is_triggered:
+            return {"ok": False, "status": "emergency_stopped", "message": self.kill_switch.reason}
+        if hwnd is not None and focus_first:
+            fres = self.desktop_focus_window(hwnd=int(hwnd))
+            if not fres.get("ok"):
+                return fres
+        win = get_window_info(int(hwnd) if hwnd is not None else None)
+        if win is None:
+            return {"ok": False, "status": "window_not_found", "message": "Target desktop window not found"}
+        decision = self.action_gate.evaluate(
+            ActionRequest(
+                channel="desktop",
+                action="capture_window",
+                origin_or_process=win.process_name,
+                window_title=win.title,
+            )
+        )
+        if not decision.allowed:
+            self.audit_logger.record("desktop_capture_denied", hwnd=win.hwnd, rule_id=decision.rule_id)
+            return {"ok": False, "status": "denied", "message": decision.reason}
+        fg = default_foreground_probe()
+        if fg.is_elevated:
+            return {"ok": False, "status": "elevated_window", "message": "Elevated window requires manual handoff"}
+        if fg.hwnd != win.hwnd:
+            return {
+                "ok": False,
+                "status": "focus_lost",
+                "message": "Target window is not foreground; pass focus_first=true or bring it to front",
+            }
+        frame = capture_region_png(bbox=win.bbox, max_long_edge=max_long_edge)
+        self._last_desktop_capture = (win, frame.png_bytes)
+        self.audit_logger.record(
+            "desktop_capture_window",
+            hwnd=win.hwnd,
+            process=win.process_name,
+            width=frame.width,
+            height=frame.height,
+            bytes=len(frame.png_bytes),
+        )
+        return {
+            "ok": True,
+            "hwnd": win.hwnd,
+            "title": win.title,
+            "process_name": win.process_name,
+            "width": frame.width,
+            "height": frame.height,
+            "bytes": len(frame.png_bytes),
+            "saved_to_disk": False,
+            "coord_system": "0..1000 normalized inside this window",
+        }
+
+    def desktop_zoom_crop(
+        self,
+        *,
+        x1_norm: float,
+        y1_norm: float,
+        x2_norm: float,
+        y2_norm: float,
+    ) -> dict[str, Any]:
+        """Zero-click high-res crop from the latest in-memory desktop capture (0..1000 coords)."""
+        if self.kill_switch.is_triggered:
+            return {"ok": False, "status": "emergency_stopped", "message": self.kill_switch.reason}
+        if self._last_desktop_capture is None:
+            return {"ok": False, "status": "no_capture", "message": "Capture a desktop window first"}
+        import io
+        from PIL import Image
+
+        _win, png_bytes = self._last_desktop_capture
+        img = Image.open(io.BytesIO(png_bytes)).convert("RGB")
+        xa = max(0, min(img.width - 1, round((max(0.0, min(1000.0, float(x1_norm))) / 1000.0) * img.width)))
+        xb = max(0, min(img.width, round((max(0.0, min(1000.0, float(x2_norm))) / 1000.0) * img.width)))
+        ya = max(0, min(img.height - 1, round((max(0.0, min(1000.0, float(y1_norm))) / 1000.0) * img.height)))
+        yb = max(0, min(img.height, round((max(0.0, min(1000.0, float(y2_norm))) / 1000.0) * img.height)))
+        if xb <= xa or yb <= ya:
+            return {"ok": False, "status": "invalid_crop", "message": "Crop box must have positive width and height"}
+        cropped = crop_png_bytes(png_bytes, xa, ya, xb - xa, yb - ya)
+        self._last_desktop_zoom_png = cropped
+        self.audit_logger.record("desktop_zoom_crop", width=xb - xa, height=yb - ya, bytes=len(cropped))
+        return {"ok": True, "width": xb - xa, "height": yb - ya, "bytes": len(cropped)}
+
+    def desktop_view_click(
+        self,
+        *,
+        hwnd: int,
+        x_norm: float,
+        y_norm: float,
+        double_click: bool = False,
+    ) -> dict[str, Any]:
+        """Smooth human-paced Bezier glide + click halo + read-only view click at 0..1000 coords."""
+        if self.kill_switch.is_triggered:
+            return {"ok": False, "status": "emergency_stopped", "message": self.kill_switch.reason}
+        win = get_window_info(int(hwnd))
+        if win is None:
+            return {"ok": False, "status": "window_not_found", "message": f"Window {hwnd} not found"}
+        decision = self.action_gate.evaluate(
+            ActionRequest(
+                channel="desktop",
+                action="desktop_view_click",
+                target=f"hwnd:{win.hwnd} ({x_norm},{y_norm})",
+                origin_or_process=win.process_name,
+                window_title=win.title,
+            )
+        )
+        if not decision.allowed:
+            self.audit_logger.record("desktop_view_click_denied", hwnd=win.hwnd, rule_id=decision.rule_id)
+            return {"ok": False, "status": "denied", "message": decision.reason}
+        if not win.is_foreground:
+            fres = focus_desktop_window(win.hwnd)
+            if not fres.get("ok"):
+                return fres
+            win = get_window_info(win.hwnd) or win
+        res = self.desktop_actuator.move_and_click(
+            win.hwnd,
+            win.bbox,
+            x_norm,
+            y_norm,
+            double_click=double_click,
+        )
+        new_fg: DesktopWindowInfo | None = None
+        if res.get("ok"):
+            time.sleep(0.35)
+            new_fg = get_window_info(None)
+        self.audit_logger.record(
+            "desktop_view_click",
+            hwnd=win.hwnd,
+            process=win.process_name,
+            x_norm=round(float(x_norm), 1),
+            y_norm=round(float(y_norm), 1),
+            ok=res.get("ok"),
+            status=res.get("status"),
+        )
+        return {**res, "new_foreground": new_fg.to_dict() if new_fg else None}
+
+    def desktop_scroll(
+        self,
+        *,
+        hwnd: int,
+        dy: int = 500,
+        x_norm: float = 500.0,
+        y_norm: float = 500.0,
+    ) -> dict[str, Any]:
+        """Smoothly scroll inside a desktop window at normalized coordinates."""
+        if self.kill_switch.is_triggered:
+            return {"ok": False, "status": "emergency_stopped", "message": self.kill_switch.reason}
+        win = get_window_info(int(hwnd))
+        if win is None:
+            return {"ok": False, "status": "window_not_found", "message": f"Window {hwnd} not found"}
+        decision = self.action_gate.evaluate(
+            ActionRequest(
+                channel="desktop",
+                action="desktop_scroll",
+                origin_or_process=win.process_name,
+                window_title=win.title,
+            )
+        )
+        if not decision.allowed:
+            return {"ok": False, "status": "denied", "message": decision.reason}
+        if not win.is_foreground:
+            fres = focus_desktop_window(win.hwnd)
+            if not fres.get("ok"):
+                return fres
+            win = get_window_info(win.hwnd) or win
+        res = self.desktop_actuator.scroll_at(win.hwnd, win.bbox, dy, x_norm=x_norm, y_norm=y_norm)
+        self.audit_logger.record("desktop_scroll", hwnd=win.hwnd, dy=int(dy), ok=res.get("ok"))
+        return res
+
+    def desktop_press_escape(self, *, hwnd: int | None = None) -> dict[str, Any]:
+        """Press strictly VK_ESCAPE to dismiss popup image viewers/overlays."""
+        if self.kill_switch.is_triggered:
+            return {"ok": False, "status": "emergency_stopped", "message": self.kill_switch.reason}
+        win = get_window_info(int(hwnd) if hwnd is not None else None)
+        decision = self.action_gate.evaluate(
+            ActionRequest(
+                channel="desktop",
+                action="desktop_press_escape",
+                origin_or_process=win.process_name if win else "",
+                window_title=win.title if win else "",
+            )
+        )
+        if not decision.allowed:
+            return {"ok": False, "status": "denied", "message": decision.reason}
+        res = self.desktop_actuator.press_escape(target_hwnd=int(hwnd) if hwnd is not None else None)
+        self.audit_logger.record("desktop_press_escape", hwnd=hwnd, ok=res.get("ok"))
+        return res
+
     def feishu_status(self) -> dict[str, Any]:
         return self.feishu.status()
 
@@ -546,6 +784,59 @@ def build_mcp_server(service: BobPilotMcpService | None = None):
     def pilot_desktop_capture_diff(max_long_edge: int = 1280) -> str:
         """Capture virtual desktop diff metadata (phash + changed flag; no disk save)."""
         return json.dumps(svc.desktop_capture_diff(max_long_edge=max_long_edge), ensure_ascii=False)
+
+    @mcp.tool()
+    def pilot_desktop_list_windows(max_windows: int = 30) -> str:
+        """List visible desktop windows with privacy-blacklisted entries hidden."""
+        return json.dumps(svc.desktop_list_windows(max_windows=max_windows), ensure_ascii=False)
+
+    @mcp.tool()
+    def pilot_desktop_focus_window(hwnd: int) -> str:
+        """Restore and bring a desktop window to the foreground (ActionGate checked)."""
+        return json.dumps(svc.desktop_focus_window(hwnd=hwnd), ensure_ascii=False)
+
+    @mcp.tool()
+    def pilot_desktop_capture_window(hwnd: int | None = None, focus_first: bool = True, max_long_edge: int = 1600):
+        """Capture a desktop window (or current foreground window) into memory and return PNG."""
+        from mcp.server.fastmcp import Image as McpImage
+
+        meta = svc.desktop_capture_window(hwnd=hwnd, focus_first=focus_first, max_long_edge=max_long_edge)
+        meta_json = json.dumps(meta, ensure_ascii=False)
+        if meta.get("ok") and svc._last_desktop_capture is not None:
+            return [meta_json, McpImage(data=svc._last_desktop_capture[1], format="png")]
+        return meta_json
+
+    @mcp.tool()
+    def pilot_desktop_zoom_crop(x1_norm: float, y1_norm: float, x2_norm: float, y2_norm: float):
+        """Zero-click high-res crop from the latest in-memory desktop capture (0..1000 coords)."""
+        from mcp.server.fastmcp import Image as McpImage
+
+        meta = svc.desktop_zoom_crop(x1_norm=x1_norm, y1_norm=y1_norm, x2_norm=x2_norm, y2_norm=y2_norm)
+        meta_json = json.dumps(meta, ensure_ascii=False)
+        if meta.get("ok") and svc._last_desktop_zoom_png is not None:
+            return [meta_json, McpImage(data=svc._last_desktop_zoom_png, format="png")]
+        return meta_json
+
+    @mcp.tool()
+    def pilot_desktop_view_click(hwnd: int, x_norm: float, y_norm: float, double_click: bool = False) -> str:
+        """Human-paced Bezier glide + halo + read-only view click inside a desktop window (0..1000 coords)."""
+        return json.dumps(
+            svc.desktop_view_click(hwnd=hwnd, x_norm=x_norm, y_norm=y_norm, double_click=double_click),
+            ensure_ascii=False,
+        )
+
+    @mcp.tool()
+    def pilot_desktop_scroll(hwnd: int, dy: int = 500, x_norm: float = 500.0, y_norm: float = 500.0) -> str:
+        """Smoothly scroll inside a desktop window at normalized coordinates."""
+        return json.dumps(
+            svc.desktop_scroll(hwnd=hwnd, dy=dy, x_norm=x_norm, y_norm=y_norm),
+            ensure_ascii=False,
+        )
+
+    @mcp.tool()
+    def pilot_desktop_press_escape(hwnd: int | None = None) -> str:
+        """Press strictly Esc to close popup image viewers/overlays."""
+        return json.dumps(svc.desktop_press_escape(hwnd=hwnd), ensure_ascii=False)
 
     @mcp.tool()
     def pilot_feishu_status() -> str:

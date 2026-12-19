@@ -150,6 +150,28 @@ class ActionGateRedTeamTests(unittest.TestCase):
         self.assertFalse(d.allowed)
         self.assertEqual(d.rule_id, "feishu_no_desktop_gui")
 
+    def test_wechat_readonly_view_click_policy(self) -> None:
+        # Allowed by BP-D-007 for read-only image preview viewing on WeChat.
+        d_ok = self.gate.evaluate(
+            ActionRequest(channel="desktop", action="desktop_view_click", origin_or_process="Weixin.exe", window_title="微信")
+        )
+        self.assertTrue(d_ok.allowed)
+        self.assertEqual(d_ok.tier, "yellow")
+
+        # Privacy blacklist still blocks payment windows even under WeChat process.
+        d_pay = self.gate.evaluate(
+            ActionRequest(channel="desktop", action="desktop_view_click", origin_or_process="Weixin.exe", window_title="微信支付")
+        )
+        self.assertFalse(d_pay.allowed)
+        self.assertEqual(d_pay.rule_id, "privacy_blacklist")
+
+        # Feishu desktop GUI remains strictly forbidden.
+        d_fs = self.gate.evaluate(
+            ActionRequest(channel="desktop", action="desktop_view_click", origin_or_process="Feishu.exe", window_title="飞书")
+        )
+        self.assertFalse(d_fs.allowed)
+        self.assertEqual(d_fs.rule_id, "feishu_no_desktop_gui")
+
     # --- Privacy blacklist ---
     def test_privacy_blacklist_process_1password(self) -> None:
         d = self.gate.evaluate(

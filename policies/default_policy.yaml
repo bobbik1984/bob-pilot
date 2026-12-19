@@ -35,6 +35,7 @@ wechat_guardrails:
   allow_db_read: false
   allow_bg_poll: false
   allow_auto_send: false
+  allow_readonly_view_click: true
   default_save_screenshot_to_disk: false
   clipboard_exclude_history: true
   clipboard_exclude_cloud: true
@@ -55,7 +56,9 @@ tiers:
       - capture_window
       - capture_roi
       - wechat_capture_readonly
+      - list_windows
       - focus_window
+      - desktop_press_escape
       - scroll
       - extract_text
       - list_tabs
@@ -66,6 +69,8 @@ tiers:
       - type_draft
       - save_draft
       - click_element
+      - desktop_view_click
+      - desktop_scroll
       - clipboard_stage_draft
       - navigate
       - create_file
