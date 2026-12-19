@@ -1,11 +1,10 @@
 # BobPilot — 开发路线图（DEVELOPMENT_ROUTE）
 
-> 修订：2026-12-19。本文件仅维护里程碑级阶段与 Exit Gate；当前施工任务只看 [CURRENT_STAGE.md](CURRENT_STAGE.md)。
+> 修订：2026-12-19（按 `BP-D-005` 更新为三阶段重心：**60% Web 主干 / 30% 视觉兜底与降本 / 10% 浅层 UIA 与生态协同**）。当前活动任务只看 [CURRENT_STAGE.md](CURRENT_STAGE.md)。
 
-| 阶段 | 周期参考 | 核心目标 | 关键交付 | Exit Gate |
-|---|---|---|---|---|
-| **P0：立项与环境基线** | 第 1 天 | 建仓、文档对齐、零依赖探针、参考基准调研 | 仓库骨架、PDLC 文档、`bob_pilot.doctor`、YAML 策略初稿、参考开源 MCP 实测、OpenAI 可用模型核对、首批 5 软件确认 | 本地 `doctor` 与 `unittest` 全绿；确定外部 venv 授权、远程 GitHub 绑定方式与首批 5 个目标软件 |
-| **P1：确定性手脚（0 视觉模型）** | 第 1 周 | 打通无独显 Windows 毫秒级感知与安全执行地基 | DPIv2 坐标库、独立 UIA Worker 子进程、Playwright/CDP 独立 Profile、语义执行、焦点锁、急停与审计日志 | 记事本/Edge/资源管理器等 10 个固定任务零模型跑通；多屏缩放误差 `< 2px` |
-| **P2：视觉补位与预算运行时** | 第 2 周 | 覆盖弱 UIA 界面并建立防爆成本的云端闭环 | `dxcam` Dirty Rects + WinRT OCR + ROI/SoM、滑动窗口旧图清理、OpenAI 分层路由与预算硬账本、状态指纹防死循环、动作后校验 | 20 个真实跨软件任务准确率 `≥ 90%`；常规任务均价 `≤ $0.03`；故障注入 100% 防死循环 |
-| **P3：安全门禁与 MCP 器官化** | 第 3 周 | 焊死安全红线并正式对接 Antigravity / Codex | YAML Action Gate 确认浮层、草稿默认模式、敏感窗口与 `IsPassword` 脱敏、本地 `127.0.0.1` Desktop MCP Server | 20 条注入/高危红队用例 100% 拦截；Antigravity 与 Codex CLI 通过 MCP 稳定完成真实工作流 |
-| **P4：体感丝滑与 Even G2 协同** | 第 4 周 | 提升日常顺手度并接通随身无感 HUD | 配方录制与 `$0` 重放、PTT 按键语音（Silero VAD CPU + 流式 STT + 10s 追问窗）、极简状态条、Even G2 WebSocket 审批桥接 | 连续 5 天真实办公实测 15 任务成功率 `≥ 85%`；空闲 `RAM < 180MB`、`CPU < 2%`；月折算 API `$65–$85`、Pro 周额度 `< 10%` |
+| 阶段 | 投入占比 | 核心目标 | 关键交付 | Exit Gate |
+|---|---:|---|---|---|
+| **P0：立项与环境基线** | — | 建仓、文档对齐、零依赖探针、远端绑定 | 仓库骨架、PDLC 文档、`bob_pilot.doctor`、GitHub 远端、`uiautomation` 安装校验 | 已完成（待用户最终接受即可收口） |
+| **P1：Web 原生主干 + 安全底盘 + MCP + 微信只读副驾（D1–D7）** | **60%** | 跑通最稳、最省额度、带统一门禁的 Web 执行核与微信零 UIA 副驾 | `BP-D-005` 归并、Playwright Work Profile 持久化会话与 HITL 挂起/Resume、压缩 AXTree/SoM + 按需 ROI、确定性 `ActionGate` & 预算账本 & JSONL 脱敏审计、双轨焦点锁 & 急停 & 防死循环、stdio Desktop MCP Server、微信进程外截屏/隐私剪贴板副驾 | 30+ 越权/注入红队用例 100% 拦截；急停 `< 200ms` 阻断；本地 E2E 持久化 Cookie 跨重启复用 & 双 Profile 隔离；微信副驾 AST 验证零 UIA/零注入；Codex 独立对抗审查通过 |
+| **P2：通用桌面视觉兜底 + 飞书双轨 + 配方与预算路由** | **30%** | 覆盖任意陌生桌面软件并把高频工作流压至 `$0` | `dxcam` DXGI Dirty Rects + WinRT CPU OCR + ROI/SoM、受控物理键鼠、飞书官方 OpenAPI/CLI + 网页版双轨、站点配方录制与 `$0` 重放、OpenAI `$100` API 分层路由实测 | 1080p ROI OCR P95 `≤ 500ms`；常规任务均价 `≤ $0.03`；高频配方 `$0` 重放 |
+| **P3：浅层 UIA + 按键语音 + Bob `1`/`X` & Even G2 HUD** | **10%** | 补齐边缘单点控件定位与随身无感审批体验 | 浅层单点 UIA 辅助（禁整树遍历）、PTT 语音（CPU Silero VAD + 流式 STT）、对接 `bob-agent-next` MCP 客户端与 Even Realities G2 WebSocket HUD 审批 | 连续 5 天日常实测成功率 `≥ 85%`；空闲 `RAM < 180MB`、`CPU < 2%`；Pro 周额度占用 `< 10%` |

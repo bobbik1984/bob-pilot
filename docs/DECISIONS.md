@@ -25,3 +25,13 @@
 - **背景**：用户同时拥有 OpenAI 每月赠送 `$100` API、Antigravity Ultra 100 订阅与 ChatGPT Pro 100 订阅。
 - **结论**：运行时无人值守自动化 100% 走 OpenAI 官方 API（带本地日/月预算硬熔断）；Antigravity 与 ChatGPT Pro（`codex-cli`）仅通过官方客户端与标准本地 `127.0.0.1` Desktop MCP Server 协作。
 - **理由**：彻底规避非官方 OAuth 抽取引发的封号与合规风险，同时保护 ChatGPT Pro / Codex 共享周额度不被高频视觉点击耗尽。
+
+## BP-D-005：路线翻转——Web 原生优先（60%）+ 视觉兜底与微信零 UIA 副驾（30%）+ 浅层 UIA（10%）
+- **状态**：Accepted（2026-12-19，三模型联审一致通过）
+- **背景**：经用户校准真实需求并核查微信 PC 4.0 与飞书客户端风控后确认：Web 浏览（Edge/Chrome）是头号高频刚需；Word/PPT/Excel 交由文件/代码 Agent 直接处理无需 GUI 点击；微信 PC 4.0 重构渲染层，高频深度遍历 UIA 易崩溃或触发“环境异常/自动退出登录”；飞书客户端字节风控极严但官方 API/CLI 与网页版完善。
+- **结论**：
+  1. 彻底移除 Office GUI 点击路线，将重型 UIA Worker 主线降级为 **P3 浅层按需辅助（10%）**。
+  2. **P1（60%）**聚焦 **Web 原生优先**（专用 Work Profile + `launch_persistent_context` + 压缩无障碍树/SoM + 按需局部裁图 + HITL 挂起/Resume）+ **统一确定性 Action Gate / 双轨焦点锁 / 急停** + **本地 stdio Desktop MCP Server** + **微信零 UIA 只读副驾**。
+  3. **永久禁止**：微信 UIA 遍历、Hook/DLL 注入、读本地数据库、后台轮询、自动发消息；飞书桌面客户端 GUI 点击（飞书走官方 API/CLI 主轨 + 网页版辅轨）。
+  4. **浏览器接管默认主线**：独立专用 Work Profile（不偷拷日常 Cookie、不争抢默认目录；应对 Chrome 136+ 禁用默认目录调试端口限制），遇到验证码/登录/敏感确认自动挂起交人工接力。
+- **理由**：把 80% 工程投入压在最高频、最稳定、不抢鼠标、零封号风险的 Web 主干，从根源避免重复造低价值 UIA 轮子。
