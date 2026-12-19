@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -60,6 +61,31 @@ def _classify_live_element_action(live: dict[str, Any], requested_action: str = 
     ):
         return "submit_form"
     return requested_action
+
+
+def _extract_snapshot_resilient(
+    page: Any,
+    *,
+    max_elements: int = 60,
+    max_chars: int = 6000,
+    retries: int = 3,
+) -> PageSnapshot:
+    """Retry snapshot extraction across transient navigation/context-destroyed errors."""
+    last_exc: Exception | None = None
+    attempts = max(1, int(retries))
+    for i in range(attempts):
+        try:
+            return extract_page_snapshot(page, max_elements=max_elements, max_chars=max_chars)
+        except Exception as exc:
+            last_exc = exc
+            if i == attempts - 1:
+                break
+            try:
+                page.wait_for_load_state("domcontentloaded", timeout=5000)
+            except Exception:
+                pass
+            time.sleep(0.6)
+    raise last_exc  # type: ignore[misc]
 
 
 @dataclass(frozen=True)
@@ -235,7 +261,10 @@ class WebExecutor:
             raise
 
         self._pin_focus()
-        snap = extract_page_snapshot(page)
+        try:
+            snap = _extract_snapshot_resilient(page)
+        except Exception as exc:
+            return ExecutionResult(ok=False, status="snapshot_error", message=str(exc))
         dest_block = self._validate_destination_privacy(snap)
         if dest_block is not None:
             return dest_block
@@ -262,7 +291,10 @@ class WebExecutor:
 
         page = self.session.page
         self._pin_focus()
-        snap = extract_page_snapshot(page, max_elements=max_elements, max_chars=max_chars)
+        try:
+            snap = _extract_snapshot_resilient(page, max_elements=max_elements, max_chars=max_chars)
+        except Exception as exc:
+            return ExecutionResult(ok=False, status="snapshot_error", message=str(exc))
         dest_block = self._validate_destination_privacy(snap)
         if dest_block is not None:
             return dest_block
@@ -297,7 +329,10 @@ class WebExecutor:
         before_fp: str,
         action_key: str,
     ) -> ExecutionResult:
-        after_snap = extract_page_snapshot(self.session.page)
+        try:
+            after_snap = _extract_snapshot_resilient(self.session.page)
+        except Exception as exc:
+            return ExecutionResult(ok=False, status="snapshot_error", message=str(exc))
         dest_block = self._validate_destination_privacy(after_snap)
         if dest_block is not None:
             return dest_block
@@ -381,8 +416,16 @@ class WebExecutor:
         before_fp = self._snapshot_fingerprint(snap)
         prev_pages = list(self.session.pages)
         animate = not bool(getattr(self.session, "headless", False))
-        self.visual_cursor.move_and_click(self.session.page, locator, animate=animate, click_timeout_ms=5000)
-        self.session.page.wait_for_timeout(450 if animate else 150)
+        click_exc: Exception | None = None
+        try:
+            self.visual_cursor.move_and_click(self.session.page, locator, animate=animate, click_timeout_ms=5000)
+        except Exception as exc:
+            click_exc = exc
+
+        try:
+            self.session.page.wait_for_timeout(450 if animate else 150)
+        except Exception:
+            pass
 
         new_pages = [p for p in self.session.pages if p not in prev_pages]
         if new_pages:
@@ -391,7 +434,13 @@ class WebExecutor:
                 target_page.wait_for_load_state("domcontentloaded", timeout=8000)
             except Exception:
                 pass
+            try:
+                target_page.wait_for_timeout(500 if animate else 100)
+            except Exception:
+                pass
             self.session.adopt_page(target_page)
+        elif click_exc is not None:
+            return ExecutionResult(ok=False, status="click_error", message=str(click_exc))
 
         self._pin_focus()
         return self._post_action_check(action_name="web_click", before_fp=before_fp, action_key=f"click:{som_id}")
@@ -403,7 +452,10 @@ class WebExecutor:
         animate = not bool(getattr(self.session, "headless", False))
         self.visual_cursor.smooth_scroll(self.session.page, int(dy), animate=animate)
         self.session.page.wait_for_timeout(200 if animate else 50)
-        snap = extract_page_snapshot(self.session.page)
+        try:
+            snap = _extract_snapshot_resilient(self.session.page)
+        except Exception as exc:
+            return ExecutionResult(ok=False, status="snapshot_error", message=str(exc))
         dest_block = self._validate_destination_privacy(snap)
         if dest_block is not None:
             return dest_block

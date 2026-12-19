@@ -26,6 +26,7 @@ from bob_pilot.doctor import collect_environment_report
 from bob_pilot.mcp_server.server import BobPilotMcpService
 from bob_pilot.router.brain_store import BrainClient, BrainConfigStore
 from bob_pilot.runtime.agent_loop import StandaloneAgentLoop
+from bob_pilot.security.audit import sanitize_text
 
 _STATIC_HTML = Path(__file__).resolve().parent / "static" / "index.html"
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost"})
@@ -78,10 +79,20 @@ class BobPilotUiApp:
         self.brain_client = brain_client or BrainClient(self.brain_store, self.service.budget_ledger)
         self.agent_loop = StandaloneAgentLoop(self.service, self.brain_store, brain_client=self.brain_client)
         self.session_token = session_token or secrets.token_urlsafe(24)
+        self._activity_lock = threading.Lock()
+        self.current_activity: str = ""
         self._browser_executor = concurrent.futures.ThreadPoolExecutor(
             max_workers=1,
             thread_name_prefix="bobpilot-pw",
         )
+
+    def set_activity(self, text: str) -> None:
+        with self._activity_lock:
+            self.current_activity = str(text or "")[:160]
+
+    def get_activity(self) -> str:
+        with self._activity_lock:
+            return self.current_activity
 
     def run_in_browser_thread(self, fn: Any, *args: Any, **kwargs: Any) -> Any:
         """Keep sync_playwright calls pinned to one dedicated OS thread."""
@@ -118,6 +129,7 @@ class BobPilotUiApp:
             "feishu": self.service.feishu_status(),
             "recipes": self.service.recipe_list(),
             "has_wechat_capture": self.service._last_wechat_capture is not None,
+            "activity": self.get_activity(),
             "plugins": _build_plugin_snippets(),
         }
 
@@ -218,6 +230,12 @@ def create_http_server(
                 self._send_json(200, app.get_state())
                 return
 
+            if self.path == "/api/activity":
+                if not self._check_auth():
+                    return
+                self._send_json(200, {"ok": True, "activity": app.get_activity()})
+                return
+
             self._send_json(404, {"ok": False, "error": "not_found"})
 
         def do_POST(self) -> None:  # noqa: N802
@@ -254,18 +272,37 @@ def create_http_server(
                 img_bytes = None
                 if attach_wechat and app.service._last_wechat_capture is not None:
                     img_bytes = app.service._last_wechat_capture.png_bytes
-                res = app.run_in_browser_thread(app.agent_loop.run, message, image_png_bytes=img_bytes)
-                self._send_json(200, res)
+                app.set_activity("正在思考下一步...")
+                try:
+                    res = app.run_in_browser_thread(
+                        app.agent_loop.run,
+                        message,
+                        image_png_bytes=img_bytes,
+                        on_progress=app.set_activity,
+                    )
+                    self._send_json(200, res)
+                except Exception as exc:
+                    err = sanitize_text(str(exc))
+                    self._send_json(
+                        200,
+                        {"ok": False, "status": "server_error", "reply": f"执行出错：{err}", "error": err},
+                    )
+                finally:
+                    app.set_activity("")
                 return
 
             if self.path == "/api/actions/wechat-capture":
-                res = app.service.wechat_capture_readonly(
-                    window_title_hint="微信",
-                    wait_seconds=float(body.get("wait_seconds", 3.0)),
-                    include_ocr=bool(body.get("include_ocr", True)),
-                    include_base64=True,
-                )
-                self._send_json(200, res)
+                try:
+                    res = app.service.wechat_capture_readonly(
+                        window_title_hint="微信",
+                        wait_seconds=float(body.get("wait_seconds", 3.0)),
+                        include_ocr=bool(body.get("include_ocr", True)),
+                        include_base64=True,
+                    )
+                    self._send_json(200, res)
+                except Exception as exc:
+                    err = sanitize_text(str(exc))
+                    self._send_json(200, {"ok": False, "status": "error", "message": err})
                 return
 
             if self.path == "/api/actions/wechat-crop":
@@ -295,10 +332,14 @@ def create_http_server(
             if self.path == "/api/actions/browser-open":
                 url = str(body.get("url", "https://www.feishu.cn/messenger/"))
                 profile = str(body.get("profile", "work"))
-                res = app.run_in_browser_thread(
-                    app.service.browser_open, profile_name=profile, url=url, headless=False
-                )
-                self._send_json(200, res)
+                try:
+                    res = app.run_in_browser_thread(
+                        app.service.browser_open, profile_name=profile, url=url, headless=False
+                    )
+                    self._send_json(200, res)
+                except Exception as exc:
+                    err = sanitize_text(str(exc))
+                    self._send_json(200, {"ok": False, "status": "error", "message": err})
                 return
 
             if self.path == "/api/actions/hitl-resume":
@@ -308,7 +349,11 @@ def create_http_server(
                     res = app.service.web_executor.resume(resume_token=tok, require_token=True)
                     return {"ok": res.ok, "status": res.status, "message": res.message}
 
-                self._send_json(200, app.run_in_browser_thread(_resume_on_pw_thread))
+                try:
+                    self._send_json(200, app.run_in_browser_thread(_resume_on_pw_thread))
+                except Exception as exc:
+                    err = sanitize_text(str(exc))
+                    self._send_json(200, {"ok": False, "status": "error", "message": err})
                 return
 
             if self.path == "/api/actions/kill-switch":

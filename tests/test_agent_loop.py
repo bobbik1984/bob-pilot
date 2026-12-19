@@ -242,6 +242,38 @@ class AgentLoopTests(unittest.TestCase):
         self.assertIn("[55] link: 深度报道：偏后文章标题", parsed["compact_text"])
         self.assertNotIn("tracking=1234567890", formatted)
 
+    def test_unexpected_tool_exception_caught_and_progress_reported(self) -> None:
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as td:
+            svc = BobPilotMcpService(state_root=Path(td))
+            store = BrainConfigStore(Path(td) / "brain.json")
+            store.update_config(provider="gemini", model="gemini-4-hydrogen", api_key="AIzaFake123456")
+            progress_log: list[str] = []
+            fake = _FakeBrain(
+                [
+                    {
+                        "ok": True,
+                        "content": "",
+                        "tool_calls": [{"id": "t1", "name": "browser_snapshot", "arguments": "{}"}],
+                    },
+                    {
+                        "ok": True,
+                        "content": "遇到页面跳转错误，已安全处理。",
+                        "tool_calls": [],
+                    },
+                ]
+            )
+            loop = StandaloneAgentLoop(svc, store, brain_client=fake)
+            with patch.object(svc, "browser_snapshot", side_effect=RuntimeError("Execution context was destroyed")):
+                res = loop.run("读取文章", on_progress=progress_log.append)
+
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["tool_events"][0]["status"], "tool_error")
+            tool_msg = next(m for m in fake.calls[1]["messages"] if m.get("role") == "tool")
+            self.assertIn("Execution context was destroyed", tool_msg["content"])
+            self.assertTrue(any("browser_snapshot" in p for p in progress_log))
+
 
 if __name__ == "__main__":
     unittest.main()

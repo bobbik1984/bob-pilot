@@ -428,7 +428,12 @@
         opts.body = JSON.stringify(body);
       }
       const resp = await fetch(path, opts);
-      return await resp.json();
+      const raw = await resp.text();
+      try {
+        return JSON.parse(raw);
+      } catch (_err) {
+        throw new Error(`HTTP ${resp.status}: ${raw.slice(0, 200) || "empty response"}`);
+      }
     }
 
     function addMsg(text, cls = "bot") {
@@ -700,27 +705,60 @@
 
     async function sendChat() {
       const input = document.getElementById("promptInput");
+      const sendBtn = document.getElementById("sendBtn");
       const text = input.value.trim();
-      if (!text) return;
+      if (!text || sendBtn.disabled) return;
       input.value = "";
       addMsg(text, "user");
       const attachOnce = Boolean(lastWechatMeta);
       lastWechatMeta = null;  // Never silently re-upload cached WeChat screenshots on subsequent chats.
-      const res = await api("/api/chat", "POST", { message: text, attach_last_wechat_image: attachOnce });
-      const msgEl = addMsg(res.reply || res.message || "", res.ok ? "bot" : "warn");
-      if (res.approval_card) {
-        const resumeBtn = document.createElement("button");
-        resumeBtn.className = "primary";
-        resumeBtn.style.marginTop = "8px";
-        resumeBtn.textContent = t("resumeBtn");
-        resumeBtn.onclick = async () => {
-          const r = await api("/api/actions/hitl-resume", "POST", {});
-          addMsg(r.ok ? "已恢复执行。" : `恢复失败: ${r.message}`);
-          await refreshState();
-        };
-        msgEl.appendChild(resumeBtn);
+
+      const statusEl = addMsg(lang === "zh" ? "正在思考与执行..." : "Thinking and executing...", "bot");
+      sendBtn.disabled = true;
+      const pollTimer = setInterval(async () => {
+        try {
+          const act = await api("/api/activity");
+          if (act && act.activity) {
+            statusEl.textContent = act.activity;
+          }
+        } catch (_e) {
+          // Ignore transient polling failures while main request runs.
+        }
+      }, 800);
+
+      try {
+        const res = await api("/api/chat", "POST", { message: text, attach_last_wechat_image: attachOnce });
+        statusEl.remove();
+        const msgEl = addMsg(res.reply || res.message || res.error || "已完成。", res.ok ? "bot" : "warn");
+        if (Array.isArray(res.tool_events) && res.tool_events.length) {
+          const trace = document.createElement("div");
+          trace.className = "muted";
+          trace.style.marginTop = "6px";
+          const prefix = lang === "zh" ? "步骤: " : "Steps: ";
+          trace.textContent = prefix + res.tool_events.map((ev) => ev.tool).join(" → ");
+          msgEl.appendChild(trace);
+        }
+        if (res.approval_card) {
+          const resumeBtn = document.createElement("button");
+          resumeBtn.className = "primary";
+          resumeBtn.style.marginTop = "8px";
+          resumeBtn.textContent = t("resumeBtn");
+          resumeBtn.onclick = async () => {
+            const r = await api("/api/actions/hitl-resume", "POST", {});
+            addMsg(r.ok ? "已恢复执行。" : `恢复失败: ${r.message}`);
+            await refreshState();
+          };
+          msgEl.appendChild(resumeBtn);
+        }
+      } catch (err) {
+        statusEl.remove();
+        const prefix = lang === "zh" ? "请求失败：" : "Request failed: ";
+        addMsg(prefix + (err && err.message ? err.message : String(err)), "warn");
+      } finally {
+        clearInterval(pollTimer);
+        sendBtn.disabled = false;
+        await refreshState();
       }
-      await refreshState();
     }
 
     document.getElementById("sendBtn").onclick = sendChat;

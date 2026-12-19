@@ -127,8 +127,12 @@ class _FixtureHandler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(
                 (
                     "<html><head><title>深度报道：底层架构演进</title></head><body>"
+                    "<aside>侧边栏噪音：广告 1 广告 2 排行榜 1 排行榜 2</aside>"
+                    "<article>"
                     "<h1>深度报道：底层架构演进</h1>"
-                    "<p>这里是文章正文：混合感知与可视化光标让网页操作更透明可靠。</p>"
+                    "<p>这里是文章正文：混合感知与可视化光标让网页操作更透明可靠，同时在面对复杂重定向与多标签页跳转时也能稳定抓取正文核心内容。"
+                    "在实际使用中，配合视口优先的元素提取、重试机制以及实时状态反馈，用户能够清楚地看到每一步操作进度与最终阅读摘要。</p>"
+                    "</article>"
                     "</body></html>"
                 ).encode("utf-8")
             )
@@ -262,7 +266,9 @@ class LocalWebE2ETests(unittest.TestCase):
             r_click = ex.click_som(target["som_id"])
             self.assertTrue(r_click.ok)
             self.assertTrue(r_click.data["url"].endswith("/article/42"))
-            self.assertIn("混合感知与可视化光标", r_click.data["snapshot"]["text_summary"])
+            summary = r_click.data["snapshot"]["text_summary"]
+            self.assertIn("混合感知与可视化光标", summary)
+            self.assertNotIn("侧边栏噪音", summary)
         finally:
             session.close()
 

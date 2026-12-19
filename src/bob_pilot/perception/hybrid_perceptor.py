@@ -17,6 +17,9 @@ _EXTRACT_JS = """
 
   const captchaMarkers = /captcha|recaptcha|hcaptcha|turnstile|验证码|安全验证/i;
   const bodyTextAll = (document.body && document.body.innerText) ? document.body.innerText : '';
+  const mainNode = document.querySelector('article, main, [role="main"], [data-testid="article"], .index-module_articleWrap, .article-content');
+  const mainText = (mainNode && mainNode.innerText) ? mainNode.innerText.replace(/\\s+/g, ' ').trim() : '';
+  const primarySummary = mainText.length >= 80 ? mainText : bodyTextAll.replace(/\\s+/g, ' ').trim();
   const captchaDetected = captchaMarkers.test(bodyTextAll) ||
     Boolean(document.querySelector('iframe[src*="captcha"], iframe[src*="turnstile"], .g-recaptcha, .h-captcha'));
 
@@ -102,7 +105,7 @@ _EXTRACT_JS = """
     scroll_y: Math.round(window.scrollY || 0),
     scroll_height: Math.round((document.documentElement && document.documentElement.scrollHeight) || 0),
     viewport_height: Math.round(vh),
-    text_summary: bodyTextAll.replace(/\\s+/g, ' ').trim().slice(0, 2000),
+    text_summary: primarySummary.slice(0, 2600),
     elements
   };
 }
@@ -161,7 +164,7 @@ class PageSnapshot:
             lbl = el.label or "(unlabeled)"
             lines.append(f"  [{el.som_id}] {el.role}: {lbl}{val}")
         if self.text_summary:
-            lines.append(f"TEXT: {self.text_summary[:1200]}")
+            lines.append(f"TEXT: {self.text_summary[:2200]}")
         joined = "\n".join(lines)
         return joined[:max_chars]
 
@@ -222,7 +225,7 @@ def extract_page_snapshot(
     snap = PageSnapshot(
         url=str(raw.get("url", "")),
         title=str(raw.get("title", "")),
-        text_summary=str(raw.get("text_summary", ""))[:1800],
+        text_summary=str(raw.get("text_summary", ""))[:2600],
         elements=elements,
         has_password_field=bool(raw.get("has_password_field", False)),
         captcha_detected=bool(raw.get("captcha_detected", False)),

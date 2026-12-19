@@ -295,7 +295,7 @@ class BrainClient:
         *,
         image_png_bytes: bytes | None = None,
         estimated_cost_usd: float = 0.005,
-        timeout: float = 30.0,
+        timeout: float = 90.0,
     ) -> dict[str, Any]:
         cfg = self.store.load()
         if not cfg.api_key:

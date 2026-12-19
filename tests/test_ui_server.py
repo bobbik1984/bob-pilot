@@ -138,6 +138,31 @@ class UiServerTests(unittest.TestCase):
         t2 = self.app.run_in_browser_thread(threading.get_ident)
         self.assertEqual(t1, t2)
 
+    def test_activity_endpoint_and_chat_error_payload(self) -> None:
+        from unittest.mock import patch
+
+        code_no_tok, _ = self._req("/api/activity")
+        self.assertEqual(code_no_tok, 403)
+
+        self.app.set_activity("正在执行 browser_open...")
+        code_ok, raw = self._req("/api/activity", token=self.app.session_token)
+        self.assertEqual(code_ok, 200)
+        self.assertEqual(json.loads(raw)["activity"], "正在执行 browser_open...")
+
+        with patch.object(self.app.agent_loop, "run", side_effect=RuntimeError("boom context lost")):
+            code_chat, raw_chat = self._req(
+                "/api/chat",
+                method="POST",
+                body={"message": "测试"},
+                token=self.app.session_token,
+            )
+        self.assertEqual(code_chat, 200)
+        payload = json.loads(raw_chat)
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["status"], "server_error")
+        self.assertIn("boom context lost", payload["reply"])
+        self.assertEqual(self.app.get_activity(), "")
+
 
 if __name__ == "__main__":
     unittest.main()

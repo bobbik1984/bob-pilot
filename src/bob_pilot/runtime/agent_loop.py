@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from typing import Any
 
 from bob_pilot.mcp_server.server import BobPilotMcpService
 from bob_pilot.router.brain_store import BrainClient, BrainConfigStore
+from bob_pilot.security.audit import sanitize_text
 
 _SYSTEM_PROMPT = (
     "你是 BobPilot，一个安全、克制的 Windows 桌面执行助理。"
@@ -141,7 +143,7 @@ def _format_tool_result_for_llm(tool_name: str, result: dict[str, Any], *, max_c
                 lines.append(f"  [{el.get('som_id')}] {el.get('role')}: {lbl}")
             summary = str(snap.get("text_summary", "") or "")
             if summary:
-                lines.append(f"TEXT: {summary[:1200]}")
+                lines.append(f"TEXT: {summary[:2200]}")
             compact_text = "\n".join(lines)
         payload = {
             "ok": result.get("ok"),
@@ -214,7 +216,20 @@ class StandaloneAgentLoop:
             return self.service.budget_status()
         return {"ok": False, "status": "unknown_tool", "message": f"Unknown tool: {name}"}
 
-    def run(self, user_message: str, *, image_png_bytes: bytes | None = None) -> dict[str, Any]:
+    def run(
+        self,
+        user_message: str,
+        *,
+        image_png_bytes: bytes | None = None,
+        on_progress: Callable[[str], None] | None = None,
+    ) -> dict[str, Any]:
+        def _emit(msg: str) -> None:
+            if on_progress is not None:
+                try:
+                    on_progress(msg)
+                except Exception:
+                    pass
+
         text = user_message.strip()
         if not text:
             return {"ok": False, "reply": "请输入指令。", "tool_events": []}
@@ -246,7 +261,7 @@ class StandaloneAgentLoop:
         tool_events: list[dict[str, Any]] = []
         pending_image = image_png_bytes
 
-        for _ in range(self.max_turns):
+        for turn_idx in range(self.max_turns):
             if self.service.kill_switch.is_triggered:
                 return {
                     "ok": False,
@@ -254,6 +269,7 @@ class StandaloneAgentLoop:
                     "reply": f"已触发急停（{self.service.kill_switch.reason}），停止后续模型调用。",
                     "tool_events": tool_events,
                 }
+            _emit("正在思考下一步..." if turn_idx == 0 else "正在读取内容并整理回复...")
             resp = self.brain_client.chat_with_tools(
                 messages,
                 tools=_TOOL_SCHEMAS,
@@ -314,10 +330,16 @@ class StandaloneAgentLoop:
                 except json.JSONDecodeError:
                     parsed_args = {}
 
+                action_hint = parsed_args.get("action")
+                _emit(
+                    f"正在执行 {tc['name']} ({action_hint})..."
+                    if action_hint
+                    else f"正在执行 {tc['name']}..."
+                )
                 try:
                     result = self._dispatch_tool(tc["name"], parsed_args)
-                except (ValueError, TypeError) as exc:
-                    result = {"ok": False, "status": "invalid_args", "message": str(exc)}
+                except Exception as exc:
+                    result = {"ok": False, "status": "tool_error", "message": sanitize_text(str(exc))}
                 tool_events.append({"tool": tc["name"], "ok": result.get("ok"), "status": result.get("status", "ok")})
 
                 if (
