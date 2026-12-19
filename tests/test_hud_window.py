@@ -44,6 +44,23 @@ class HudWindowTests(unittest.TestCase):
         self.assertGreaterEqual(nx, 16)
         self.assertGreaterEqual(ny, 16)
 
+    def test_logical_screen_size_matches_win32_dpi_scaling(self) -> None:
+        import ctypes
+        import sys
+
+        from bob_pilot.ui.hud_window import _get_logical_screen_size
+
+        lw, lh = _get_logical_screen_size()
+        self.assertGreaterEqual(lw, 400)
+        self.assertGreaterEqual(lh, 300)
+        if sys.platform == "win32":
+            user32 = ctypes.windll.user32
+            phys_w = int(user32.GetSystemMetrics(0) or 1920)
+            dpi = int(user32.GetDpiForSystem() or 96)
+            scale = max(1.0, dpi / 96.0)
+            expected_w = int(round(phys_w / scale))
+            self.assertEqual(lw, expected_w)
+
 
 if __name__ == "__main__":
     unittest.main()

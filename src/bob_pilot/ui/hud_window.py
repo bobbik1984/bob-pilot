@@ -127,16 +127,16 @@ def compute_clamped_geometry(
 
 
 def _get_logical_screen_size() -> tuple[int, int]:
-    """Return primary screen size in LOGICAL pixels (matches pywebview coordinates)."""
-    try:
-        import webview
-
-        screens = getattr(webview, "screens", None) or []
-        if screens:
-            return int(screens[0].width), int(screens[0].height)
-    except Exception:
-        pass
+    """Return primary screen size in LOGICAL pixels (never trust webview.screens under DPIv2)."""
     if sys.platform != "win32":
+        try:
+            import webview
+
+            screens = getattr(webview, "screens", None) or []
+            if screens:
+                return int(screens[0].width), int(screens[0].height)
+        except Exception:
+            pass
         return 1920, 1080
     user32 = ctypes.windll.user32
     phys_w = int(user32.GetSystemMetrics(0) or 1920)
@@ -149,6 +149,37 @@ def _get_logical_screen_size() -> tuple[int, int]:
     except Exception:
         pass
     return max(400, int(round(phys_w / scale))), max(300, int(round(phys_h / scale)))
+
+
+def ensure_hwnd_on_screen(hwnd: int, *, margin: int = 24) -> bool:
+    """Belt-and-suspenders physical Win32 bounds check guaranteeing the HUD is visible on screen."""
+    if sys.platform != "win32" or not hwnd:
+        return False
+    target = int(hwnd)
+    user32 = ctypes.windll.user32
+
+    class _RECT(ctypes.Structure):
+        _fields_ = [
+            ("left", ctypes.c_long),
+            ("top", ctypes.c_long),
+            ("right", ctypes.c_long),
+            ("bottom", ctypes.c_long),
+        ]
+
+    rect = _RECT()
+    if not user32.GetWindowRect(target, ctypes.byref(rect)):
+        return False
+    phys_w = int(user32.GetSystemMetrics(0) or 1920)
+    phys_h = int(user32.GetSystemMetrics(1) or 1080)
+    w = max(1, int(rect.right - rect.left))
+    h = max(1, int(rect.bottom - rect.top))
+    if rect.left >= 0 and rect.top >= 0 and rect.right <= phys_w and rect.bottom <= phys_h:
+        return False
+    nx = max(margin, min(max(margin, phys_w - w - margin), int(rect.left)))
+    ny = max(margin, min(max(margin, phys_h - h - margin), int(rect.top)))
+    # HWND_TOPMOST = -1, SWP_NOSIZE = 0x0001, SWP_SHOWWINDOW = 0x0040
+    user32.SetWindowPos(ctypes.c_void_p(target), ctypes.c_void_p(-1), nx, ny, 0, 0, 0x0001 | 0x0040)
+    return True
 
 
 def apply_hud_window_styles(hwnd: int) -> dict[str, bool]:
@@ -299,6 +330,9 @@ class HudWindowBridge:
             self._window.move(nx, ny)
         except Exception:
             return {"ok": False, "mode": clean}
+        hwnd = _find_hud_hwnd("BobPilot HUD")
+        if hwnd:
+            ensure_hwnd_on_screen(hwnd)
         return {"ok": True, "mode": clean, "geometry": [nx, ny, nw, nh]}
 
     def open_full_window(self) -> dict[str, bool]:
@@ -385,6 +419,7 @@ def launch_hud_window(
         hwnd = _find_hud_hwnd(title)
         if hwnd:
             apply_hud_window_styles(hwnd)
+            ensure_hwnd_on_screen(hwnd)
         hotkey.start()
 
     def _on_geom(_arg1=None, _arg2=None) -> None:
