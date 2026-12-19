@@ -5,66 +5,78 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="bob-pilot-token" content="__BOB_PILOT_TOKEN__" />
   <title>BobPilot</title>
+  <script>
+    (() => {
+      const sys = matchMedia('(prefers-color-scheme: dark)');
+      const apply = (choice = 'auto') => {
+        const dark = choice === 'dark' || (choice === 'auto' && sys.matches);
+        document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+      };
+      window._bobApplyTheme = apply;
+      apply('auto');
+      sys.addEventListener('change', () => {
+        if ((window._bobThemeChoice || 'auto') === 'auto') apply('auto');
+      });
+    })();
+  </script>
   <style>
     /* Unified Bob Design Tokens (aligned with bob-bot/gateway/public/index.html) */
     :root {
       color-scheme: light;
-      --bg: #f5f6fa;
       --surface: #ffffff;
       --surface-2: #eef0f6;
       --surface-3: #e2e6ef;
       --text: #171c28;
-      --muted: #667085;
-      --line: #e4e7ee;
+      --muted: #5a6478;
+      --line: rgba(23, 28, 40, 0.12);
       --accent: #2f6bff;
-      --accent-text: #ffffff;
       --accent-soft: #e8efff;
-      --accent-ink: #2152cc;
       --danger: #d64545;
-      --danger-soft: #fdeceb;
-      --ok: #1f9d6b;
+      --danger-soft: rgba(214, 69, 69, 0.14);
       --warn: #a96a12;
       --orb-dot-base: #3c404a;
       --orb-dot-alert: #2776bb;
-      --shadow-1: 0 1px 2px rgba(16, 24, 40, .05);
-      --shadow: 0 1px 2px rgba(16, 24, 40, .04), 0 8px 24px rgba(16, 24, 40, .08);
+      --orb-mist: rgba(255, 255, 255, 0.34);
+      --pill-bg: rgba(255, 255, 255, 0.68);
+      --card-bg: rgba(255, 255, 255, 0.86);
+      --dock-bg: rgba(255, 255, 255, 0.72);
+      --shadow-soft: 0 6px 20px rgba(15, 23, 42, 0.12);
       --ease: cubic-bezier(.2, .8, .2, 1);
     }
 
     html[data-theme="dark"] {
       color-scheme: dark;
-      --bg: #0e1117;
       --surface: #161a22;
       --surface-2: #1f242e;
       --surface-3: #2b313d;
       --text: #e8ebf2;
-      --muted: #98a2b3;
-      --line: #272d39;
+      --muted: #a1abbd;
+      --line: rgba(255, 255, 255, 0.14);
       --accent: #4b7dff;
-      --accent-text: #ffffff;
       --accent-soft: #1a2748;
-      --accent-ink: #a3bcff;
       --danger: #f0736f;
-      --danger-soft: #3a1c1e;
-      --ok: #4cc38a;
+      --danger-soft: rgba(240, 115, 111, 0.18);
       --warn: #e3ad52;
-      --orb-dot-base: #d6d7de;
+      --orb-dot-base: #e2e6ef;
       --orb-dot-alert: #4da3ff;
-      --shadow-1: 0 1px 2px rgba(0, 0, 0, .4);
-      --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 8px 24px rgba(0, 0, 0, .4);
-    }
-
-    html, body {
-      height: 100%;
-      width: 100%;
-      scrollbar-gutter: stable;
-      font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      overflow: hidden;
+      --orb-mist: rgba(14, 17, 23, 0.28);
+      --pill-bg: rgba(22, 26, 34, 0.56);
+      --card-bg: rgba(22, 26, 34, 0.84);
+      --dock-bg: rgba(22, 26, 34, 0.68);
+      --shadow-soft: 0 8px 24px rgba(0, 0, 0, 0.38);
     }
 
     * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    /* True borderless transparent canvas: the orb floats straight over the desktop */
+    html, body {
+      height: 100%;
+      width: 100%;
+      background: transparent;
+      color: var(--text);
+      font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      overflow: hidden;
+    }
 
     ::-webkit-scrollbar { width: 5px; height: 5px; }
     ::-webkit-scrollbar-thumb { background: var(--surface-3); border-radius: 999px; }
@@ -74,15 +86,17 @@
       height: 100vh;
       display: flex;
       flex-direction: column;
-      padding: 10px 12px 10px;
+      align-items: center;
+      padding: 6px 10px 8px;
       gap: 8px;
-      border: 1px solid var(--line);
-      background: var(--bg);
+      background: transparent;
     }
 
+    /* Floating Orb Stage: zero persistent chrome, icons emerge gently only on hover */
     .orb-stage {
       position: relative;
-      height: 76px;
+      width: 100%;
+      height: 80px;
       flex-shrink: 0;
       display: flex;
       align-items: center;
@@ -92,68 +106,16 @@
     }
     .orb-stage:active { cursor: grabbing; }
 
-    .stage-left {
-      position: absolute;
-      left: 2px;
-      top: 4px;
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      font-size: 11px;
-      color: var(--muted);
-    }
-
-    .status-dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      background: var(--ok);
-    }
-    .status-dot.think { background: var(--orb-dot-alert); }
-    .status-dot.stopped { background: var(--danger); }
-
-    .stage-right {
-      position: absolute;
-      right: 0;
-      top: 0;
-      display: flex;
-      align-items: center;
-      gap: 4px;
-    }
-
-    .icon-btn {
-      width: 26px;
-      height: 26px;
-      padding: 0;
-      border-radius: 999px;
-      border: 1px solid transparent;
-      background: transparent;
-      color: var(--muted);
-      font-size: 12px;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      cursor: pointer;
-      transition: background 0.16s var(--ease), color 0.16s var(--ease), border-color 0.16s var(--ease);
-    }
-    .icon-btn:hover {
-      background: var(--surface-2);
-      color: var(--text);
-      border-color: var(--line);
-    }
-    .icon-btn.danger:hover { color: var(--danger); border-color: var(--danger); background: var(--danger-soft); }
-    .icon-btn.stopped { color: var(--danger); border-color: var(--danger); background: var(--danger-soft); }
-
-    /* Authentic Bob 3D Fibonacci Point Cloud Orb */
     .orb {
-      --s: 68px;
+      --s: 74px;
       position: relative;
       width: var(--s);
       height: var(--s);
-      flex: none;
       display: inline-flex;
       align-items: center;
       justify-content: center;
+      border-radius: 50%;
+      background: radial-gradient(circle, var(--orb-mist) 0%, transparent 72%);
       cursor: pointer;
     }
     .orb-fib {
@@ -161,29 +123,78 @@
       height: 100%;
       display: block;
       color: var(--orb-dot-base);
+      filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.16));
       transition: color 0.25s ease;
     }
     .orb[data-state="think"] .orb-fib,
     .orb[data-state="wait"] .orb-fib { color: var(--orb-dot-alert); }
     .orb[data-state="stopped"] .orb-fib { color: var(--danger); }
 
-    @media (prefers-reduced-motion: reduce) {
-      .orb-fib { transition: none !important; }
+    /* Hover-reveal icon dock using bob-bot 1.8px Feather SVG style */
+    .orb-controls {
+      position: absolute;
+      left: calc(50% + 44px);
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      padding: 3px 5px;
+      border-radius: 999px;
+      background: var(--dock-bg);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1px solid var(--line);
+      box-shadow: var(--shadow-soft);
+      opacity: 0;
+      pointer-events: none;
+      transform: translateX(-6px);
+      transition: opacity 0.2s var(--ease), transform 0.2s var(--ease);
+    }
+    .orb-stage:hover .orb-controls,
+    .orb-stage:focus-within .orb-controls,
+    .orb-controls.pinned {
+      opacity: 1;
+      pointer-events: auto;
+      transform: translateX(0);
     }
 
-    /* Command input dock */
+    .icon-btn {
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background 0.14s var(--ease), color 0.14s var(--ease);
+    }
+    .icon-btn svg { width: 15px; height: 15px; }
+    .icon-btn:hover { background: var(--surface-2); color: var(--text); }
+    .icon-btn.danger:hover { color: var(--danger); background: var(--danger-soft); }
+    .icon-btn.stopped { color: var(--danger); background: var(--danger-soft); }
+
+    /* Translucent floating command pill */
     .input-dock {
+      width: min(340px, 100%);
       flex-shrink: 0;
       display: flex;
       align-items: center;
-      gap: 6px;
-      padding: 6px 6px 6px 14px;
-      background: var(--surface);
+      gap: 4px;
+      padding: 6px 8px 6px 15px;
+      background: var(--pill-bg);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
       border: 1px solid var(--line);
       border-radius: 999px;
-      box-shadow: var(--shadow-1);
+      box-shadow: var(--shadow-soft);
+      transition: border-color 0.16s var(--ease), background 0.16s var(--ease);
     }
-    .input-dock:focus-within { border-color: var(--accent); }
+    .input-dock:focus-within {
+      background: var(--card-bg);
+      border-color: var(--accent);
+    }
     .input-dock input {
       flex: 1;
       border: none;
@@ -196,50 +207,62 @@
     }
     .input-dock input::placeholder { color: var(--muted); }
 
+    /* Quiet, refined send arrow matching bob-bot */
     .send-btn {
-      width: 30px;
-      height: 30px;
+      width: 28px;
+      height: 28px;
       border-radius: 50%;
       border: none;
-      background: var(--accent);
-      color: var(--accent-text);
-      font-size: 14px;
-      font-weight: 700;
+      background: transparent;
+      color: var(--muted);
       cursor: pointer;
       display: inline-flex;
       align-items: center;
       justify-content: center;
       flex-shrink: 0;
-      transition: transform 0.12s var(--ease), opacity 0.12s var(--ease);
+      transition: color 0.15s var(--ease), background 0.15s var(--ease), transform 0.1s var(--ease);
     }
-    .send-btn:active { transform: scale(0.95); }
-    .send-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .send-btn svg { width: 16px; height: 16px; }
+    .send-btn.ready { color: var(--accent); }
+    .send-btn:hover { background: var(--accent-soft); color: var(--accent); }
+    .send-btn:active { transform: scale(0.92); }
+    .send-btn:disabled { opacity: 0.35; cursor: not-allowed; }
 
-    /* Working live bar */
+    /* Live working subtitle pill */
     .working-bar {
       display: none;
+      width: min(360px, 100%);
       flex-shrink: 0;
       align-items: center;
-      gap: 8px;
-      padding: 8px 12px;
-      background: var(--surface-2);
+      justify-content: center;
+      padding: 6px 14px;
+      background: var(--pill-bg);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
       border: 1px solid var(--line);
-      border-radius: 14px;
+      border-radius: 999px;
+      box-shadow: var(--shadow-soft);
       font-size: 12px;
       color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
     .working-bar.open { display: flex; }
 
-    /* Expanding single-reply card */
+    /* Translucent expanding single-reply card */
     .reply-panel {
       display: none;
+      width: 100%;
       flex: 1;
       min-height: 0;
       flex-direction: column;
-      background: var(--surface);
+      background: var(--card-bg);
+      backdrop-filter: blur(22px);
+      -webkit-backdrop-filter: blur(22px);
       border: 1px solid var(--line);
       border-radius: 20px;
-      box-shadow: var(--shadow);
+      box-shadow: var(--shadow-soft);
       overflow: hidden;
     }
     .reply-panel.open { display: flex; }
@@ -250,25 +273,16 @@
       align-items: center;
       justify-content: space-between;
       gap: 6px;
-      padding: 6px 10px;
-      background: var(--surface-2);
+      padding: 6px 10px 6px 14px;
       border-bottom: 1px solid var(--line);
       font-size: 11px;
       color: var(--muted);
       cursor: grab;
       user-select: none;
     }
-    .reply-actions { display: flex; align-items: center; gap: 4px; }
-    .mini-btn {
-      padding: 2px 8px;
-      border-radius: 999px;
-      border: 1px solid var(--line);
-      background: var(--surface);
-      color: var(--muted);
-      font-size: 11px;
-      cursor: pointer;
-    }
-    .mini-btn:hover { background: var(--surface-3); color: var(--text); }
+    .reply-actions { display: flex; align-items: center; gap: 2px; }
+    .reply-actions .icon-btn { width: 24px; height: 24px; }
+    .reply-actions .icon-btn svg { width: 14px; height: 14px; }
 
     .reply-body {
       flex: 1;
@@ -283,9 +297,8 @@
 
     .reply-trace {
       flex-shrink: 0;
-      padding: 5px 12px;
+      padding: 5px 14px;
       border-top: 1px solid var(--line);
-      background: var(--surface-2);
       font-size: 11px;
       color: var(--muted);
       white-space: nowrap;
@@ -335,33 +348,40 @@
       vertical-align: top;
     }
     .md-table th { background: var(--surface-2); font-weight: 600; color: var(--text); }
+    .mini-btn {
+      padding: 3px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--line);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 12px;
+      cursor: pointer;
+    }
     .hidden { display: none !important; }
+    @media (prefers-reduced-motion: reduce) {
+      .orb-fib, .orb-controls { transition: none !important; }
+    }
   </style>
 </head>
 <body>
   <div class="shell">
     <div class="orb-stage pywebview-drag-region">
-      <div class="stage-left">
-        <span id="statusDot" class="status-dot"></span>
-        <span>Alt+Space</span>
-      </div>
-
       <div id="bob-atom-orb" class="orb" data-state="nap" title="BobPilot">
         <canvas class="orb-fib" aria-hidden="true"></canvas>
       </div>
 
-      <div class="stage-right">
-        <button id="killBtn" class="icon-btn danger" type="button" title="Kill Switch">■</button>
-        <button id="themeBtn" class="icon-btn" type="button" title="Theme">☾</button>
-        <button id="langBtn" class="icon-btn" type="button" title="Language">EN</button>
-        <button id="fullBtn" class="icon-btn" type="button" title="Settings / Full Window">⚙</button>
+      <div id="orbControls" class="orb-controls">
+        <button id="themeBtn" class="icon-btn" type="button"></button>
+        <button id="langBtn" class="icon-btn" type="button"></button>
+        <button id="fullBtn" class="icon-btn" type="button"></button>
+        <button id="killBtn" class="icon-btn danger" type="button"></button>
       </div>
     </div>
 
     <div class="input-dock">
       <input id="promptInput" type="text" autocomplete="off" />
-      <button id="toggleReplyBtn" class="icon-btn hidden" type="button" title="Toggle reply">▾</button>
-      <button id="sendBtn" class="send-btn" type="button" title="Send">↑</button>
+      <button id="toggleReplyBtn" class="icon-btn hidden" type="button"></button>
+      <button id="sendBtn" class="send-btn" type="button"></button>
     </div>
 
     <div id="workingBar" class="working-bar">
@@ -372,9 +392,9 @@
       <div class="reply-header pywebview-drag-region">
         <span id="replyMeta">Bob</span>
         <div class="reply-actions">
-          <button id="copyBtn" class="mini-btn" type="button"></button>
-          <button id="openFullBtn" class="mini-btn" type="button"></button>
-          <button id="shrinkBtn" class="mini-btn" type="button"></button>
+          <button id="copyBtn" class="icon-btn" type="button"></button>
+          <button id="openFullBtn" class="icon-btn" type="button"></button>
+          <button id="shrinkBtn" class="icon-btn" type="button"></button>
         </div>
       </div>
       <div id="replyBody" class="reply-body"></div>
@@ -384,35 +404,95 @@
 
   <script>
     const TOKEN = document.querySelector('meta[name="bob-pilot-token"]').content;
+    const SVG_NS = "http://www.w3.org/2000/svg";
+
+    // Exact 1.8px Feather SVG icon paths aligned with bob-bot/gateway/public/index.html
+    function makeIcon(paths) {
+      const svg = document.createElementNS(SVG_NS, "svg");
+      svg.setAttribute("viewBox", "0 0 24 24");
+      svg.setAttribute("fill", "none");
+      svg.setAttribute("stroke", "currentColor");
+      svg.setAttribute("stroke-width", "1.8");
+      svg.setAttribute("stroke-linecap", "round");
+      svg.setAttribute("stroke-linejoin", "round");
+      for (const spec of paths) {
+        const node = document.createElementNS(SVG_NS, spec.tag || "path");
+        for (const [k, v] of Object.entries(spec)) {
+          if (k !== "tag") node.setAttribute(k, String(v));
+        }
+        svg.appendChild(node);
+      }
+      return svg;
+    }
+
+    const ICON_DEFS = {
+      send: [{ d: "M12 19V5M5 12l7-7 7 7" }],
+      moon: [{ d: "M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" }],
+      sun: [
+        { tag: "circle", cx: 12, cy: 12, r: 4 },
+        { d: "M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" },
+      ],
+      globe: [
+        { tag: "circle", cx: 12, cy: 12, r: 10 },
+        { d: "M2 12h20M12 2a15 15 0 0 1 0 20M12 2a15 15 0 0 0 0 20" },
+      ],
+      sliders: [{ d: "M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6" }],
+      stop: [{ tag: "rect", x: 6, y: 6, width: 12, height: 12, rx: 2 }],
+      copy: [
+        { tag: "rect", x: 9, y: 9, width: 11, height: 11, rx: 2 },
+        { d: "M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" },
+      ],
+      tick: [{ d: "M20 6 9 17l-5-5" }],
+      fit: [{ d: "M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3" }],
+      cross: [{ d: "M18 6 6 18M6 6l12 12" }],
+      down: [{ d: "m6 9 6 6 6-6" }],
+      up: [{ d: "m18 15-6-6-6 6" }],
+    };
+
+    function setBtnIcon(id, iconName, titleText) {
+      const btn = document.getElementById(id);
+      if (!btn) return;
+      btn.replaceChildren(makeIcon(ICON_DEFS[iconName]));
+      if (titleText) { btn.title = titleText; btn.setAttribute("aria-label", titleText); }
+    }
+
     const I18N = {
       zh: {
-        placeholder: "告诉 BobPilot 你想做什么...",
-        working: "正在思考与执行...",
+        placeholder: "问点什么…",
+        working: "正在思考与执行…",
         copy: "复制",
-        copied: "已复制",
-        full: "大窗",
+        full: "打开完整面板",
         shrink: "收起",
+        theme: "切换明暗",
+        lang: "切换语言 (中/EN)",
+        killOn: "急停",
+        killOff: "解除急停",
+        send: "发送",
         tracePrefix: "步骤: ",
         resumeBtn: "我已完成，继续执行",
-        noKey: "未配置 Key，点右上角 ⚙ 设置大脑",
+        noKey: "点滑块图标配置大脑 Key",
         reqFail: "请求失败：",
       },
       en: {
-        placeholder: "Ask BobPilot to do something...",
-        working: "Thinking and executing...",
+        placeholder: "Ask anything…",
+        working: "Thinking and executing…",
         copy: "Copy",
-        copied: "Copied",
-        full: "Full",
+        full: "Open full panel",
         shrink: "Hide",
+        theme: "Toggle theme",
+        lang: "Switch language (EN/中)",
+        killOn: "Stop",
+        killOff: "Reset stop",
+        send: "Send",
         tracePrefix: "Steps: ",
         resumeBtn: "Done, Resume",
-        noKey: "No API key. Click ⚙ to configure Brain.",
+        noKey: "Click sliders icon to set Brain Key",
         reqFail: "Request failed: ",
       },
     };
 
     let lang = "zh";
-    let theme = "light";
+    let themeChoice = "auto";
     let appState = null;
     let lastReplyText = "";
     let hasReply = false;
@@ -422,12 +502,26 @@
 
     function t(k) { return (I18N[lang] && I18N[lang][k]) || k; }
     function pyApi() { return (window.pywebview && window.pywebview.api) ? window.pywebview.api : null; }
+    function isDarkNow() { return document.documentElement.dataset.theme === "dark"; }
+
+    function applyIconsAndI18n() {
+      document.getElementById("promptInput").placeholder = t("placeholder");
+      setBtnIcon("sendBtn", "send", t("send"));
+      setBtnIcon("themeBtn", isDarkNow() ? "sun" : "moon", t("theme"));
+      setBtnIcon("langBtn", "globe", t("lang"));
+      setBtnIcon("fullBtn", "sliders", t("full"));
+      const stopped = Boolean(appState && appState.kill_switch && appState.kill_switch.triggered);
+      setBtnIcon("killBtn", "stop", stopped ? t("killOff") : t("killOn"));
+      setBtnIcon("copyBtn", "copy", t("copy"));
+      setBtnIcon("openFullBtn", "fit", t("full"));
+      setBtnIcon("shrinkBtn", "cross", t("shrink"));
+      setBtnIcon("toggleReplyBtn", isExpanded ? "up" : "down", t("shrink"));
+    }
 
     /* Authentic 3D Fibonacci Point Cloud Orb renderer (aligned with bob-bot) */
     const bobOrb = (() => {
       const makeFib = (n) => {
-        const pts = [];
-        const g = Math.PI * (3 - Math.sqrt(5));
+        const pts = [], g = Math.PI * (3 - Math.sqrt(5));
         for (let i = 0; i < n; i++) {
           const y = 1 - (i / Math.max(1, n - 1)) * 2;
           const r = Math.sqrt(Math.max(0, 1 - y * y));
@@ -474,9 +568,9 @@
         ctx.fillStyle = getComputedStyle(cv).color;
         for (let i = 0; i < proj.length; i++) {
           const d = proj[i], depth = (d.z + 1) * 0.5;
-          ctx.globalAlpha = 0.16 + 0.80 * Math.pow(depth, 1.35);
+          ctx.globalAlpha = 0.18 + 0.78 * Math.pow(depth, 1.3);
           ctx.beginPath();
-          ctx.arc(d.x, d.y, 1.05 + 1.85 * depth, 0, Math.PI * 2);
+          ctx.arc(d.x, d.y, 1.05 + 1.9 * depth, 0, Math.PI * 2);
           ctx.fill();
         }
         ctx.globalAlpha = 1;
@@ -505,10 +599,7 @@
       document.addEventListener("visibilitychange", wake);
       new MutationObserver(wake).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
       requestAnimationFrame(wake);
-      return {
-        setState(s) { orbEl.dataset.state = s; wake(); },
-        poke() { pokeAt = performance.now(); wake(); },
-      };
+      return { setState(s) { orbEl.dataset.state = s; wake(); } };
     })();
 
     async function setHostMode(mode) {
@@ -530,32 +621,19 @@
       }
       const resp = await fetch(path, opts);
       const raw = await resp.text();
-      try {
-        return JSON.parse(raw);
-      } catch (_err) {
-        throw new Error(`HTTP ${resp.status}: ${raw.slice(0, 160) || "empty response"}`);
-      }
-    }
-
-    function applyI18n() {
-      document.getElementById("promptInput").placeholder = t("placeholder");
-      document.getElementById("copyBtn").textContent = t("copy");
-      document.getElementById("openFullBtn").textContent = t("full");
-      document.getElementById("shrinkBtn").textContent = t("shrink");
-      document.getElementById("langBtn").textContent = lang === "zh" ? "EN" : "中";
-      document.getElementById("themeBtn").textContent = theme === "dark" ? "☀" : "☾";
+      try { return JSON.parse(raw); }
+      catch (_err) { throw new Error(`HTTP ${resp.status}: ${raw.slice(0, 160) || "empty response"}`); }
     }
 
     function setOrbState(stateName) {
-      const dot = document.getElementById("statusDot");
       const killBtn = document.getElementById("killBtn");
-      dot.classList.remove("think", "stopped");
+      const dock = document.getElementById("orbControls");
       killBtn.classList.remove("stopped");
+      dock.classList.remove("pinned");
       bobOrb.setState(stateName);
-      if (stateName === "think") dot.classList.add("think");
       if (stateName === "stopped") {
-        dot.classList.add("stopped");
         killBtn.classList.add("stopped");
+        dock.classList.add("pinned");
       }
     }
 
@@ -673,7 +751,7 @@
       isExpanded = false;
       document.getElementById("workingBar").classList.remove("open");
       document.getElementById("replyPanel").classList.remove("open");
-      document.getElementById("toggleReplyBtn").textContent = "▾";
+      setBtnIcon("toggleReplyBtn", "down", t("shrink"));
       await setHostMode("compact");
     }
 
@@ -695,7 +773,7 @@
       const trace = document.getElementById("replyTrace");
       const toggle = document.getElementById("toggleReplyBtn");
       toggle.classList.remove("hidden");
-      toggle.textContent = "▴";
+      setBtnIcon("toggleReplyBtn", "up", t("shrink"));
 
       const txt = res.reply || res.message || res.error || "";
       lastReplyText = txt;
@@ -747,6 +825,7 @@
       const text = input.value.trim();
       if (!text || sendBtn.disabled) return;
       input.value = "";
+      sendBtn.classList.remove("ready");
       sendBtn.disabled = true;
       await showWorking(t("working"));
 
@@ -774,6 +853,7 @@
       try {
         appState = await api("/api/state");
         updateMeta(appState);
+        applyIconsAndI18n();
       } catch (_e) {}
     }
 
@@ -781,25 +861,30 @@
       try {
         const p = await api("/api/hud/prefs");
         if (p && p.theme) {
-          theme = p.theme === "dark" ? "dark" : "light";
-          document.documentElement.setAttribute("data-theme", theme);
+          themeChoice = p.theme;
+          window._bobThemeChoice = themeChoice;
+          window._bobApplyTheme(themeChoice);
         }
         if (p && p.lang) lang = p.lang === "en" ? "en" : "zh";
       } catch (_e) {}
-      applyI18n();
+      applyIconsAndI18n();
     }
 
-    document.getElementById("sendBtn").onclick = sendChat;
-    document.getElementById("promptInput").addEventListener("keydown", (e) => {
+    const promptInput = document.getElementById("promptInput");
+    promptInput.addEventListener("input", () => {
+      document.getElementById("sendBtn").classList.toggle("ready", promptInput.value.trim().length > 0);
+    });
+    promptInput.addEventListener("keydown", (e) => {
       if (e.key === "Enter") { e.preventDefault(); sendChat(); }
       if (e.key === "Escape" && isExpanded) showCompact();
     });
+    document.getElementById("sendBtn").onclick = sendChat;
     document.getElementById("toggleReplyBtn").onclick = async () => {
       if (!hasReply) return;
       if (isExpanded) { await showCompact(); }
       else {
         document.getElementById("replyPanel").classList.add("open");
-        document.getElementById("toggleReplyBtn").textContent = "▴";
+        setBtnIcon("toggleReplyBtn", "up", t("shrink"));
         isExpanded = true;
         await setHostMode("expanded");
       }
@@ -809,21 +894,22 @@
       if (!lastReplyText) return;
       try {
         await navigator.clipboard.writeText(lastReplyText);
-        document.getElementById("copyBtn").textContent = t("copied");
-        setTimeout(() => { document.getElementById("copyBtn").textContent = t("copy"); }, 1200);
+        setBtnIcon("copyBtn", "tick", t("copy"));
+        setTimeout(() => setBtnIcon("copyBtn", "copy", t("copy")), 1200);
       } catch (_e) {}
     };
     document.getElementById("openFullBtn").onclick = openFullWindow;
     document.getElementById("fullBtn").onclick = openFullWindow;
     document.getElementById("themeBtn").onclick = async () => {
-      theme = theme === "dark" ? "light" : "dark";
-      document.documentElement.setAttribute("data-theme", theme);
-      applyI18n();
-      await savePrefs({ theme });
+      themeChoice = isDarkNow() ? "light" : "dark";
+      window._bobThemeChoice = themeChoice;
+      window._bobApplyTheme(themeChoice);
+      applyIconsAndI18n();
+      await savePrefs({ theme: themeChoice });
     };
     document.getElementById("langBtn").onclick = async () => {
       lang = lang === "zh" ? "en" : "zh";
-      applyI18n();
+      applyIconsAndI18n();
       if (appState) updateMeta(appState);
       await savePrefs({ lang });
     };
@@ -834,6 +920,7 @@
       setOrbState((appState && appState.kill_switch && appState.kill_switch.triggered) ? "stopped" : "nap");
     };
 
+    applyIconsAndI18n();
     initPrefs();
     refreshState();
   </script>

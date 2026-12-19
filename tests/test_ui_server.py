@@ -169,6 +169,9 @@ class UiServerTests(unittest.TestCase):
         self.assertIn(self.app.session_token, html)
         self.assertIn("bob-atom-orb", html)
         self.assertIn("orb-fib", html)
+        self.assertIn("orb-controls", html)
+        self.assertIn("background: transparent", html)
+        self.assertNotIn("Alt+Space", html)
         self.assertIn("pywebview-drag-region", html)
 
         code_no_tok, _ = self._req("/api/hud/prefs")

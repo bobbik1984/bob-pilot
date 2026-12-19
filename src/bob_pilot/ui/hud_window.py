@@ -10,7 +10,9 @@ Features:
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
+import os
 import sys
 import threading
 from collections.abc import Callable
@@ -19,20 +21,45 @@ from typing import Any
 
 COMPACT_HEIGHT = 158
 WORKING_HEIGHT = 212
-DEFAULT_WIDTH = 440
+DEFAULT_WIDTH = 400
 DEFAULT_EXPANDED_HEIGHT = 440
 
+_WDA_NONE = 0x00000000
 _WDA_EXCLUDEFROMCAPTURE = 0x00000011
-_DWMWA_WINDOW_CORNER_PREFERENCE = 33
-_DWMWCP_ROUND = 2
-_GWL_EXSTYLE = -20
-_WS_EX_LAYERED = 0x00080000
-_LWA_ALPHA = 0x00000002
 _MOD_ALT = 0x0001
 _MOD_NOREPEAT = 0x4000
 _VK_SPACE = 0x20
 _WM_HOTKEY = 0x0312
 _WM_QUIT = 0x0012
+_ACTIVE_HUD_HWND: int = 0
+
+
+@contextlib.contextmanager
+def stealth_hud_for_capture():
+    """Temporarily exclude the floating HUD from BobPilot's own AI screenshots only.
+
+    Leaving WDA_NONE active at rest lets users take normal Windows screenshots of the pet.
+    """
+    hwnd = _ACTIVE_HUD_HWND
+    if sys.platform != "win32" or not hwnd:
+        yield
+        return
+    user32 = ctypes.windll.user32
+    applied = False
+    try:
+        user32.SetWindowDisplayAffinity.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        user32.SetWindowDisplayAffinity.restype = ctypes.c_bool
+        applied = bool(user32.SetWindowDisplayAffinity(ctypes.c_void_p(int(hwnd)), _WDA_EXCLUDEFROMCAPTURE))
+    except Exception:
+        pass
+    try:
+        yield
+    finally:
+        if applied:
+            try:
+                user32.SetWindowDisplayAffinity(ctypes.c_void_p(int(hwnd)), _WDA_NONE)
+            except Exception:
+                pass
 
 
 @dataclass(frozen=True)
@@ -41,7 +68,7 @@ class HudWindowPrefs:
     y: int | None = None
     width: int = DEFAULT_WIDTH
     expanded_height: int = DEFAULT_EXPANDED_HEIGHT
-    theme: str = "light"
+    theme: str = "auto"
     lang: str = "zh"
 
     def to_dict(self) -> dict[str, Any]:
@@ -79,9 +106,9 @@ def clamp_prefs(raw: dict[str, Any] | None) -> HudWindowPrefs:
         expanded_h = DEFAULT_EXPANDED_HEIGHT
     expanded_h = max(260, min(720, expanded_h))
 
-    theme = str(data.get("theme", "light")).lower()
-    if theme not in {"light", "dark"}:
-        theme = "light"
+    theme = str(data.get("theme", "auto")).lower()
+    if theme not in {"auto", "light", "dark"}:
+        theme = "auto"
     lang = str(data.get("lang", "zh")).lower()
     if lang not in {"zh", "en"}:
         lang = "zh"
@@ -182,31 +209,37 @@ def ensure_hwnd_on_screen(hwnd: int, *, margin: int = 24) -> bool:
     return True
 
 
-def apply_hud_window_styles(hwnd: int) -> dict[str, bool]:
-    """Apply screenshot stealth and Win11 rounded corners without breaking WebView2 composition."""
-    result = {"exclude_capture": False, "rounded_corners": False, "alpha": False}
+def apply_hud_window_styles(hwnd: int, *, form: Any = None) -> dict[str, bool]:
+    """Enable true per-pixel alpha transparency over desktop wallpaper for Edge WebView2."""
+    result = {"dwm_glass": False, "form_black_bg": False}
     if sys.platform != "win32" or not hwnd:
         return result
     target = int(hwnd)
-    user32 = ctypes.windll.user32
+    if form is not None:
+        try:
+            from System.Drawing import Color  # type: ignore[import-not-found]
+
+            form.BackColor = Color.Black
+            result["form_black_bg"] = True
+        except Exception:
+            pass
     try:
-        user32.SetWindowDisplayAffinity.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
-        user32.SetWindowDisplayAffinity.restype = ctypes.c_bool
-        result["exclude_capture"] = bool(user32.SetWindowDisplayAffinity(ctypes.c_void_p(target), _WDA_EXCLUDEFROMCAPTURE))
-    except Exception:
-        pass
-    try:
-        pref = ctypes.c_int(_DWMWCP_ROUND)
-        hr = ctypes.windll.dwmapi.DwmSetWindowAttribute(
+        class _MARGINS(ctypes.Structure):
+            _fields_ = [
+                ("cxLeftWidth", ctypes.c_int),
+                ("cxRightWidth", ctypes.c_int),
+                ("cyTopHeight", ctypes.c_int),
+                ("cyBottomHeight", ctypes.c_int),
+            ]
+
+        margins = _MARGINS(-1, -1, -1, -1)
+        hr = ctypes.windll.dwmapi.DwmExtendFrameIntoClientArea(
             ctypes.c_void_p(target),
-            _DWMWA_WINDOW_CORNER_PREFERENCE,
-            ctypes.byref(pref),
-            ctypes.sizeof(pref),
+            ctypes.byref(margins),
         )
-        result["rounded_corners"] = (int(hr) == 0)
+        result["dwm_glass"] = (int(hr) == 0)
     except Exception:
         pass
-    # Intentionally skip WS_EX_LAYERED on Edge WebView2 DirectComposition windows to prevent blank/black rendering.
     return result
 
 
@@ -394,6 +427,7 @@ def launch_hud_window(
         open_full_fn=lambda: open_full_fn(full_url),
     )
 
+    os.environ["WEBVIEW2_DEFAULT_BACKGROUND_COLOR"] = "0"
     try:
         win = webview.create_window(
             title,
@@ -405,6 +439,8 @@ def launch_hud_window(
             y=y,
             frameless=True,
             easy_drag=False,
+            transparent=True,
+            shadow=False,
             on_top=True,
             resizable=True,
             min_size=(340, COMPACT_HEIGHT),
@@ -415,18 +451,34 @@ def launch_hud_window(
     bridge.attach(win)
     hotkey = GlobalHotkeyListener(bridge.toggle_visibility)
 
-    def _on_shown() -> None:
+    def _apply_native() -> None:
+        global _ACTIVE_HUD_HWND
         hwnd = _find_hud_hwnd(title)
         if hwnd:
-            apply_hud_window_styles(hwnd)
+            _ACTIVE_HUD_HWND = hwnd
+            form = None
+            try:
+                from webview.platforms import winforms
+
+                form = winforms.BrowserView.instances.get(win.uid)
+            except Exception:
+                pass
+            apply_hud_window_styles(hwnd, form=form)
             ensure_hwnd_on_screen(hwnd)
+
+    def _on_shown() -> None:
+        _apply_native()
         hotkey.start()
+
+    def _on_loaded() -> None:
+        _apply_native()
 
     def _on_geom(_arg1=None, _arg2=None) -> None:
         bridge.save_geometry()
 
     try:
         win.events.shown += _on_shown
+        win.events.loaded += _on_loaded
         win.events.moved += _on_geom
         win.events.resized += _on_geom
     except Exception:
@@ -435,6 +487,8 @@ def launch_hud_window(
     try:
         webview.start(gui="edgechromium" if sys.platform == "win32" else None)
     finally:
+        global _ACTIVE_HUD_HWND
+        _ACTIVE_HUD_HWND = 0
         hotkey.stop()
         bridge.save_geometry()
     return True

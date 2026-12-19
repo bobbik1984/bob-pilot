@@ -10,16 +10,24 @@ from bob_pilot.ui.hud_window import COMPACT_HEIGHT, clamp_prefs, compute_clamped
 class HudWindowTests(unittest.TestCase):
     def test_clamp_prefs_bounds_and_defaults(self) -> None:
         p_def = clamp_prefs(None)
-        self.assertEqual(p_def.theme, "light")
+        self.assertEqual(p_def.theme, "auto")
         self.assertEqual(p_def.lang, "zh")
 
         p_bad = clamp_prefs({"width": 50, "expanded_height": 9999, "theme": "neon", "lang": "jp", "x": "oops", "y": 120})
         self.assertEqual(p_bad.width, 340)
         self.assertEqual(p_bad.expanded_height, 720)
-        self.assertEqual(p_bad.theme, "light")
+        self.assertEqual(p_bad.theme, "auto")
         self.assertEqual(p_bad.lang, "zh")
         self.assertIsNone(p_bad.x)
         self.assertEqual(p_bad.y, 120)
+
+    def test_stealth_hud_for_capture_noop_without_hwnd(self) -> None:
+        from bob_pilot.ui.hud_window import stealth_hud_for_capture
+
+        entered = False
+        with stealth_hud_for_capture():
+            entered = True
+        self.assertTrue(entered)
 
     def test_compute_clamped_geometry_nudges_up_near_bottom(self) -> None:
         # Positioned near bottom-right: expanding from compact to 440px must stay inside screen.

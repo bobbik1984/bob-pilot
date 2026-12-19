@@ -39,6 +39,7 @@ from bob_pilot.perception.wechat_copilot import (
 from bob_pilot.runtime.recipes import RecipeReplayer, RecipeStore
 from bob_pilot.security.audit import AuditLogger, sanitize_text
 from bob_pilot.security.policy import ActionGate, ActionRequest, BudgetLedger, load_policy
+from bob_pilot.ui.hud_window import stealth_hud_for_capture
 
 
 def _default_state_root() -> Path:
@@ -281,7 +282,8 @@ class BobPilotMcpService:
             self.audit_logger.record("wechat_capture_denied", rule_id=decision.rule_id)
             return {"ok": False, "status": "denied", "message": decision.reason}
 
-        cap = capture_window_in_memory(rect)
+        with stealth_hud_for_capture():
+            cap = capture_window_in_memory(rect)
         self._last_wechat_capture = cap
 
         ocr_text = ""
@@ -474,7 +476,8 @@ class BobPilotMcpService:
                 "status": "focus_lost",
                 "message": "Target window is not foreground; pass focus_first=true or bring it to front",
             }
-        frame = capture_region_png(bbox=win.bbox, max_long_edge=max_long_edge)
+        with stealth_hud_for_capture():
+            frame = capture_region_png(bbox=win.bbox, max_long_edge=max_long_edge)
         self._last_desktop_capture = (win, frame.png_bytes)
         self.audit_logger.record(
             "desktop_capture_window",
