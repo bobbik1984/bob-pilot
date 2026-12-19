@@ -42,6 +42,13 @@ BRAIN_PRESETS: dict[str, dict[str, Any]] = {
                 "hint": "均衡主力 · 视觉/Agent ($1.5/$6)",
             },
             {
+                "id": "gpt-6.1-terra",
+                "label": "GPT-6.1 Terra",
+                "tier": "computer_use",
+                "supports_vision": True,
+                "hint": "Computer Use 专精 · 低延迟视觉 ($1/$5)",
+            },
+            {
                 "id": "gpt-6.3-astra",
                 "label": "GPT-6.3 Astra",
                 "tier": "flagship",
@@ -122,6 +129,7 @@ BRAIN_PRESETS: dict[str, dict[str, Any]] = {
 
 _MODEL_PRICING_PER_1M: dict[str, tuple[float, float]] = {
     "gpt-6.2-sol": (1.5, 6.0),
+    "gpt-6.1-terra": (1.0, 5.0),
     "gpt-6.3-astra": (8.0, 40.0),
     "gemini-4-hydrogen": (1.5, 7.5),
     "gemini-4-helium": (2.0, 10.0),
@@ -190,6 +198,7 @@ class BrainConfig:
     base_url: str = "https://api.openai.com/v1"
     api_key: str = ""
     supports_vision: bool = True
+    configured_providers: tuple[str, ...] = ()
 
     def to_public_dict(self) -> dict[str, Any]:
         return {
@@ -199,40 +208,79 @@ class BrainConfig:
             "supports_vision": self.supports_vision,
             "has_key": bool(self.api_key),
             "key_masked": mask_api_key(self.api_key),
+            "configured_providers": list(self.configured_providers),
             "presets": list(BRAIN_PRESETS.values()),
         }
 
 
+def _slot_id(provider: str, base_url: str) -> str:
+    return f"{provider}@{_origin_of(base_url)}"
+
+
+def _configured_provider_names(provider_keys: dict[str, str]) -> tuple[str, ...]:
+    names = {
+        slot.split("@", 1)[0]
+        for slot, val in provider_keys.items()
+        if isinstance(slot, str) and "@" in slot and val
+    }
+    return tuple(sorted(names))
+
+
 class BrainConfigStore:
-    """Atomic UTF-8 JSON persistence for BYOK Brain settings."""
+    """Atomic UTF-8 JSON persistence for BYOK Brain settings with origin-scoped per-provider key slots."""
 
     def __init__(self, config_path: Path) -> None:
         self.config_path = Path(config_path)
 
-    def load(self) -> BrainConfig:
+    def _load_raw_dict(self) -> dict[str, Any]:
         if not self.config_path.exists():
-            return BrainConfig()
+            return {}
         try:
             data = json.loads(self.config_path.read_text(encoding="utf-8"))
-            if not isinstance(data, dict):
-                return BrainConfig()
-            provider = str(data.get("provider", "openai"))
-            if provider not in BRAIN_PRESETS:
-                provider = "custom"
-            preset = BRAIN_PRESETS[provider]
-            api_key = str(data.get("api_key", ""))
-            model = str(data.get("model") or preset["default_model"])
-            if not api_key and model in _DEPRECATED_UNCONFIGURED_MODELS and preset["default_model"]:
-                model = str(preset["default_model"])
-            return BrainConfig(
-                provider=provider,
-                model=model,
-                base_url=str(data.get("base_url") or preset["base_url"]),
-                api_key=api_key,
-                supports_vision=bool(data.get("supports_vision", preset["supports_vision"])),
-            )
+            return data if isinstance(data, dict) else {}
         except (OSError, ValueError, TypeError):
+            return {}
+
+    def _extract_provider_keys(self, data: dict[str, Any]) -> dict[str, str]:
+        slots: dict[str, str] = {}
+        raw_slots = data.get("provider_keys")
+        if isinstance(raw_slots, dict):
+            for k, v in raw_slots.items():
+                if isinstance(k, str) and "@" in k and isinstance(v, str) and v.strip():
+                    slots[k] = v.strip()
+        # Automatically migrate legacy single api_key into its provider@origin slot.
+        legacy_key = str(data.get("api_key", "") or "").strip()
+        if legacy_key:
+            prov = str(data.get("provider", "openai"))
+            if prov not in BRAIN_PRESETS:
+                prov = "custom"
+            url = str(data.get("base_url") or BRAIN_PRESETS[prov]["base_url"])
+            legacy_slot = _slot_id(prov, url)
+            slots.setdefault(legacy_slot, legacy_key)
+        return slots
+
+    def load(self) -> BrainConfig:
+        data = self._load_raw_dict()
+        if not data:
             return BrainConfig()
+        provider = str(data.get("provider", "openai"))
+        if provider not in BRAIN_PRESETS:
+            provider = "custom"
+        preset = BRAIN_PRESETS[provider]
+        base_url = str(data.get("base_url") or preset["base_url"])
+        slots = self._extract_provider_keys(data)
+        api_key = slots.get(_slot_id(provider, base_url), "")
+        model = str(data.get("model") or preset["default_model"])
+        if not api_key and model in _DEPRECATED_UNCONFIGURED_MODELS and preset["default_model"]:
+            model = str(preset["default_model"])
+        return BrainConfig(
+            provider=provider,
+            model=model,
+            base_url=base_url,
+            api_key=api_key,
+            supports_vision=bool(data.get("supports_vision", preset["supports_vision"])),
+            configured_providers=_configured_provider_names(slots),
+        )
 
     def get_public_config(self) -> dict[str, Any]:
         return self.load().to_public_dict()
@@ -249,6 +297,8 @@ class BrainConfigStore:
     ) -> dict[str, Any]:
         if provider not in BRAIN_PRESETS:
             raise ValueError(f"Unsupported provider: {provider!r}")
+        raw_data = self._load_raw_dict()
+        slots = self._extract_provider_keys(raw_data)
         current = self.load()
         preset = BRAIN_PRESETS[provider]
 
@@ -258,15 +308,16 @@ class BrainConfigStore:
         if not final_url:
             raise ValueError("base_url is required for custom provider")
 
+        slot = _slot_id(provider, final_url)
         if clear_key:
+            slots.pop(slot, None)
             final_key = ""
         elif api_key is not None and api_key.strip():
             final_key = api_key.strip()
-        elif provider == current.provider and _origin_of(final_url) == _origin_of(current.base_url):
-            final_key = current.api_key
+            slots[slot] = final_key
         else:
             # Never carry a stored key across provider or base_url origin changes.
-            final_key = ""
+            final_key = slots.get(slot, "")
 
         final_vision = bool(preset["supports_vision"]) if supports_vision is None else bool(supports_vision)
 
@@ -276,6 +327,7 @@ class BrainConfigStore:
             base_url=final_url,
             api_key=final_key,
             supports_vision=final_vision,
+            configured_providers=_configured_provider_names(slots),
         )
         self.config_path.parent.mkdir(parents=True, exist_ok=True)
         tmp_path = self.config_path.with_suffix(f"{self.config_path.suffix}.{uuid.uuid4().hex[:8]}.tmp")
@@ -287,6 +339,7 @@ class BrainConfigStore:
                     "base_url": cfg.base_url,
                     "api_key": cfg.api_key,
                     "supports_vision": cfg.supports_vision,
+                    "provider_keys": slots,
                 },
                 ensure_ascii=False,
                 indent=2,
@@ -365,6 +418,9 @@ class BrainClient:
             kwargs: dict[str, Any] = {"model": cfg.model, "messages": req_messages}
             if tools:
                 kwargs["tools"] = tools
+                # OpenAI's /v1/chat/completions requires reasoning_effort='none' with function tools on gpt-6.1-terra.
+                if cfg.provider == "openai" and "terra" in cfg.model.lower():
+                    kwargs["reasoning_effort"] = "none"
 
             resp = client.chat.completions.create(**kwargs)
             choice = resp.choices[0].message

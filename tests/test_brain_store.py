@@ -52,7 +52,7 @@ class BrainStoreTests(unittest.TestCase):
             presets = {p["id"]: p for p in store.get_public_config()["presets"]}
             self.assertEqual(
                 [m["id"] for m in presets["openai"]["recommended_models"]],
-                ["gpt-6.2-sol", "gpt-6.3-astra"],
+                ["gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.3-astra"],
             )
             self.assertEqual(
                 [m["id"] for m in presets["gemini"]["recommended_models"]],
@@ -236,6 +236,27 @@ class BrainStoreTests(unittest.TestCase):
                 r_oa = client.transcribe_audio(b"webm-fake")
             self.assertTrue(r_oa["ok"])
             self.assertEqual(r_oa["transcript"], "打开系统设置")
+
+    def test_per_provider_key_slots_isolate_and_preserve(self) -> None:
+        from bob_pilot.router.brain_store import compute_usage_cost_usd
+
+        self.assertAlmostEqual(compute_usage_cost_usd("gpt-6.1-terra", 1000, 1000), 0.006, places=6)
+
+        with tempfile.TemporaryDirectory() as td:
+            store = BrainConfigStore(Path(td) / "brain_config.json")
+            store.update_config(provider="gemini", model="gemini-4-helium", api_key="AIzaGeminiKey111111")
+            pub_ds = store.update_config(provider="deepseek", model="deepseek-flash")
+            self.assertFalse(pub_ds["has_key"])
+            self.assertEqual(store.load().api_key, "")
+
+            pub_oa = store.update_config(provider="openai", model="gpt-6.1-terra", api_key="sk-OpenAIKey222222")
+            self.assertTrue(pub_oa["has_key"])
+            self.assertEqual(pub_oa["configured_providers"], ["gemini", "openai"])
+
+            pub_gem = store.update_config(provider="gemini", model="gemini-4-helium")
+            self.assertTrue(pub_gem["has_key"])
+            self.assertEqual(store.load().api_key, "AIzaGeminiKey111111")
+            self.assertNotIn("sk-OpenAIKey222222", str(pub_gem))
 
 
 if __name__ == "__main__":

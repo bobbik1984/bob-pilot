@@ -30,6 +30,8 @@
   - 右键自定义设置菜单（`打开设置 / 主面板`、`权限`、`资源`、`外观`、`语言`）+ 主面板 `/?settings=1` 自动展开设置抽屉并双向持久化同步
   - 后台无感网页模式（`background=True` 不抢前台焦点）+ 本机回环 CDP 挂载用户浏览器（`cdp_url`，新建专属标签页且断开时不关用户浏览器）
   - 本机鉴权操控/自检接口（`runtime.json` 句柄 + `POST /api/control/tool`）+ 可复用零成本可视化与多任务自检套件（`scripts/selftest_bobpilot.py`）
+  - `router/brain_store.py`（新增 `gpt-6.1-terra` 预设 `$1/$5`、`reasoning_effort='none'` 工具调用兼容、以及按 `provider@origin` 隔离的多服务商 Key 槽位，切 OpenAI 保留 Gemini Key）
+  - 已完成 `gpt-6.1-terra` 真机端到端 3 任务验收（后台无感读百度新闻、`Windows 设置 → 个性化 → 背景` 2 次点击直达、Tutor 模式不误点，总实耗 `$0.079`）
 
 ## 2. 立即体验
 
