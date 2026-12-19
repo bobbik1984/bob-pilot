@@ -19,14 +19,25 @@ from bob_pilot.executor.desktop_actuator import (
     DesktopWindowInfo,
     ensure_dpi_aware,
     focus_desktop_window,
+    get_virtual_screen_rect,
+    get_window_at_point,
     get_window_info,
     list_desktop_windows,
+    norm_to_screen_pixel,
+    show_tutor_overlay,
 )
 from bob_pilot.executor.web_executor import WebExecutor
 from bob_pilot.host.safety import KillSwitch, default_foreground_probe
 from bob_pilot.perception.browser_session import BrowserSessionManager, SessionState
-from bob_pilot.perception.desktop_vision import FrameDiffTracker, capture_region_png, downscale_image, extract_ocr_text_winrt
+from bob_pilot.perception.desktop_vision import (
+    FrameDiffTracker,
+    capture_region_png,
+    downscale_image,
+    extract_ocr_text_winrt,
+    hamming_distance_hex,
+)
 from bob_pilot.perception.feishu_connector import FeishuDualTrackAdapter
+from bob_pilot.perception.shallow_uia import query_shallow_controls
 from bob_pilot.perception.wechat_copilot import (
     ALLOWED_WECHAT_PROCESSES,
     CaptureResult,
@@ -86,7 +97,77 @@ class BobPilotMcpService:
         ensure_dpi_aware()
         self.desktop_actuator = DesktopActuator(self.kill_switch)
         self._last_desktop_capture: tuple[DesktopWindowInfo, bytes] | None = None
+        self._last_screen_capture: tuple[tuple[int, int, int, int], bytes, str] | None = None
+        self._last_action_capture_png: bytes | None = None
         self._last_desktop_zoom_png: bytes | None = None
+        self.control_mode: str = "copilot"
+        self.resource_mode: str = "balanced"
+
+    def get_modes(self) -> dict[str, str]:
+        return {"control_mode": self.control_mode, "resource_mode": self.resource_mode}
+
+    def set_modes(
+        self,
+        *,
+        control_mode: str | None = None,
+        resource_mode: str | None = None,
+    ) -> dict[str, str]:
+        if control_mode is not None:
+            cm = str(control_mode).strip().lower()
+            if cm in {"observe", "tutor", "copilot", "auto"}:
+                self.control_mode = cm
+        if resource_mode is not None:
+            rm = str(resource_mode).strip().lower()
+            if rm in {"eco", "balanced", "live"}:
+                self.resource_mode = rm
+        return self.get_modes()
+
+    def _capture_for_verify(
+        self,
+        hwnd: int | None = None,
+        *,
+        max_long_edge: int = 1600,
+    ) -> tuple[bytes, str, tuple[int, int, int, int], DesktopWindowInfo | None]:
+        """Capture window (or full virtual screen) in memory with HUD hidden."""
+        win = get_window_info(hwnd) if hwnd else None
+        bbox = win.bbox if (win is not None and not win.is_minimized) else get_virtual_screen_rect()
+        with stealth_hud_for_capture():
+            frame = capture_region_png(bbox=bbox, max_long_edge=max_long_edge)
+        return frame.png_bytes, frame.phash_hex, bbox, win
+
+    def _check_screen_target_allowed(
+        self,
+        action: str,
+        *,
+        px: int,
+        py: int,
+        target_label: str = "",
+    ) -> tuple[bool, dict[str, Any] | None]:
+        """Fail-closed ActionGate check on BOTH the window under (px, py) and the foreground window."""
+        pt_win = get_window_at_point(px, py)
+        fg_win = get_window_info(None)
+        checked = [w for w in (pt_win, fg_win) if w is not None]
+        if not checked:
+            decision = self.action_gate.evaluate(
+                ActionRequest(channel="desktop", action=action, target=target_label or f"screen({px},{py})")
+            )
+            if not decision.allowed:
+                return False, {"ok": False, "status": "denied", "message": decision.reason}
+            return True, None
+        for w in checked:
+            decision = self.action_gate.evaluate(
+                ActionRequest(
+                    channel="desktop",
+                    action=action,
+                    target=target_label or f"hwnd:{w.hwnd} ({px},{py})",
+                    origin_or_process=w.process_name,
+                    window_title=w.title,
+                )
+            )
+            if not decision.allowed:
+                self.audit_logger.record(f"{action}_denied", hwnd=w.hwnd, rule_id=decision.rule_id)
+                return False, {"ok": False, "status": "denied", "message": decision.reason}
+        return True, None
 
     def clear_wechat_cache(self) -> None:
         self._last_wechat_capture = None
@@ -542,6 +623,12 @@ class BobPilotMcpService:
         win = get_window_info(int(hwnd))
         if win is None:
             return {"ok": False, "status": "window_not_found", "message": f"Window {hwnd} not found"}
+        if self.control_mode == "observe":
+            return {
+                "ok": False,
+                "status": "mode_observe_only",
+                "message": "当前处于「只看」模式，未执行点击。可切换至「指引」或「协作」模式。",
+            }
         decision = self.action_gate.evaluate(
             ActionRequest(
                 channel="desktop",
@@ -554,11 +641,25 @@ class BobPilotMcpService:
         if not decision.allowed:
             self.audit_logger.record("desktop_view_click_denied", hwnd=win.hwnd, rule_id=decision.rule_id)
             return {"ok": False, "status": "denied", "message": decision.reason}
+        if self.control_mode == "tutor":
+            px, py = norm_to_screen_pixel(win.bbox, x_norm, y_norm)
+            show_tutor_overlay(px - 56, py - 24, px + 56, py + 24, label="请点击此处")
+            return {
+                "ok": True,
+                "status": "tutor_guided",
+                "message": "已在目标位置显示高亮框指引（未自动点击）。",
+                "guided_px": [px, py],
+            }
         if not win.is_foreground:
             fres = focus_desktop_window(win.hwnd)
             if not fres.get("ok"):
                 return fres
             win = get_window_info(win.hwnd) or win
+        pre_hash = ""
+        try:
+            _, pre_hash, _, _ = self._capture_for_verify(win.hwnd, max_long_edge=800)
+        except Exception:
+            pass
         res = self.desktop_actuator.move_and_click(
             win.hwnd,
             win.bbox,
@@ -567,9 +668,21 @@ class BobPilotMcpService:
             double_click=double_click,
         )
         new_fg: DesktopWindowInfo | None = None
+        diff_dist: int | None = None
         if res.get("ok"):
             time.sleep(0.35)
             new_fg = get_window_info(None)
+            try:
+                post_png, post_hash, _bbox, post_win = self._capture_for_verify(
+                    new_fg.hwnd if new_fg else win.hwnd, max_long_edge=1600
+                )
+                self._last_action_capture_png = post_png
+                if post_win is not None:
+                    self._last_desktop_capture = (post_win, post_png)
+                if pre_hash:
+                    diff_dist = hamming_distance_hex(pre_hash, post_hash)
+            except Exception:
+                pass
         self.audit_logger.record(
             "desktop_view_click",
             hwnd=win.hwnd,
@@ -578,8 +691,418 @@ class BobPilotMcpService:
             y_norm=round(float(y_norm), 1),
             ok=res.get("ok"),
             status=res.get("status"),
+            diff_distance=diff_dist,
         )
-        return {**res, "new_foreground": new_fg.to_dict() if new_fg else None}
+        out_res = {**res, "new_foreground": new_fg.to_dict() if new_fg else None}
+        if diff_dist is not None:
+            out_res["diff_distance"] = diff_dist
+            out_res["screen_changed"] = diff_dist > 0
+            out_res["post_capture_attached"] = self._last_action_capture_png is not None
+        return out_res
+
+    def desktop_capture_screen(self, *, max_long_edge: int = 1600) -> dict[str, Any]:
+        """Capture the full virtual desktop screen into memory (0..1000 screen coords)."""
+        if self.kill_switch.is_triggered:
+            return {"ok": False, "status": "emergency_stopped", "message": self.kill_switch.reason}
+        fg = default_foreground_probe()
+        if fg.is_elevated:
+            self.audit_logger.record("desktop_capture_screen_denied", rule_id="foreground_elevated")
+            return {"ok": False, "status": "denied", "message": "Foreground window is elevated or unverifiable"}
+        fg_win = get_window_info(None)
+        decision = self.action_gate.evaluate(
+            ActionRequest(
+                channel="desktop",
+                action="capture_screen",
+                origin_or_process=(fg_win.process_name if fg_win else fg.process_name) or "explorer.exe",
+                window_title=fg_win.title if fg_win else "",
+            )
+        )
+        if not decision.allowed:
+            self.audit_logger.record("desktop_capture_screen_denied", rule_id=decision.rule_id)
+            return {"ok": False, "status": "denied", "message": decision.reason}
+        rect = get_virtual_screen_rect()
+        with stealth_hud_for_capture():
+            frame = capture_region_png(bbox=rect, max_long_edge=max_long_edge)
+        self._last_screen_capture = (rect, frame.png_bytes, frame.phash_hex)
+        self._last_action_capture_png = frame.png_bytes
+        self.audit_logger.record(
+            "desktop_capture_screen",
+            width=frame.width,
+            height=frame.height,
+            bytes=len(frame.png_bytes),
+        )
+        return {
+            "ok": True,
+            "width": frame.width,
+            "height": frame.height,
+            "bytes": len(frame.png_bytes),
+            "saved_to_disk": False,
+            "coord_system": "0..1000 normalized across full screen",
+            "foreground": fg_win.to_dict() if fg_win else None,
+        }
+
+    def desktop_inspect_ui(
+        self,
+        *,
+        hwnd: int | None = None,
+        max_depth: int = 2,
+        max_controls: int = 25,
+    ) -> dict[str, Any]:
+        """Inspect bounded shallow UIA controls on standard non-IM Windows apps with 0..1000 center coords."""
+        if self.kill_switch.is_triggered:
+            return {"ok": False, "status": "emergency_stopped", "message": self.kill_switch.reason}
+        win = get_window_info(int(hwnd) if hwnd is not None else None)
+        if win is None:
+            return {"ok": False, "status": "window_not_found", "message": "Target window not found"}
+        res = query_shallow_controls(
+            hwnd=win.hwnd,
+            process_name=win.process_name,
+            window_title=win.title,
+            max_depth=max_depth,
+            max_controls=max_controls,
+            action_gate=self.action_gate,
+        )
+        if not res.ok:
+            return {"ok": False, "status": res.status, "message": res.message}
+        w_w = max(1, win.width)
+        w_h = max(1, win.height)
+        controls = []
+        for c in res.controls:
+            x0, y0, x1, y1 = c.bbox
+            cx = (x0 + x1) / 2.0
+            cy = (y0 + y1) / 2.0
+            x_norm = round(max(0.0, min(1000.0, ((cx - win.left) / w_w) * 1000.0)), 1)
+            y_norm = round(max(0.0, min(1000.0, ((cy - win.top) / w_h) * 1000.0)), 1)
+            controls.append(
+                {
+                    "name": c.name,
+                    "type": c.control_type,
+                    "x_norm": x_norm,
+                    "y_norm": y_norm,
+                    "is_password": c.is_password,
+                }
+            )
+        self.audit_logger.record("desktop_inspect_ui", hwnd=win.hwnd, count=len(controls))
+        return {
+            "ok": True,
+            "hwnd": win.hwnd,
+            "title": win.title,
+            "process_name": win.process_name,
+            "count": len(controls),
+            "controls": controls,
+        }
+
+    def desktop_click(
+        self,
+        *,
+        x_norm: float,
+        y_norm: float,
+        hwnd: int | None = None,
+        button: str = "left",
+        double_click: bool = False,
+        target_label: str = "",
+    ) -> dict[str, Any]:
+        """General visual desktop click (left/right/middle/double) with post-click screenshot diff."""
+        if self.kill_switch.is_triggered:
+            return {"ok": False, "status": "emergency_stopped", "message": self.kill_switch.reason}
+        btn = str(button or "left").lower()
+        if btn not in {"left", "right", "middle"}:
+            return {"ok": False, "status": "invalid_args", "message": f"Unsupported button: {button!r}"}
+
+        if self.control_mode == "observe":
+            return {
+                "ok": False,
+                "status": "mode_observe_only",
+                "message": "当前处于「只看」模式，未执行点击。可切换至「指引」或「协作」模式。",
+            }
+
+        target_hwnd = 0
+        win: DesktopWindowInfo | None = None
+        if hwnd is not None:
+            win = get_window_info(int(hwnd))
+            if win is None:
+                return {"ok": False, "status": "window_not_found", "message": f"Window {hwnd} not found"}
+            decision = self.action_gate.evaluate(
+                ActionRequest(
+                    channel="desktop",
+                    action="desktop_click",
+                    target=target_label or f"hwnd:{win.hwnd} ({x_norm},{y_norm})",
+                    origin_or_process=win.process_name,
+                    window_title=win.title,
+                )
+            )
+            if not decision.allowed:
+                self.audit_logger.record("desktop_click_denied", hwnd=win.hwnd, rule_id=decision.rule_id)
+                return {"ok": False, "status": "denied", "message": decision.reason}
+            target_hwnd = win.hwnd
+            rect = win.bbox
+            px, py = norm_to_screen_pixel(rect, x_norm, y_norm)
+        else:
+            rect = get_virtual_screen_rect()
+            px, py = norm_to_screen_pixel(rect, x_norm, y_norm)
+            ok_target, deny_res = self._check_screen_target_allowed("desktop_click", px=px, py=py, target_label=target_label)
+            if not ok_target:
+                return deny_res or {"ok": False, "status": "denied", "message": "Denied by ActionGate"}
+
+        if self.control_mode == "tutor":
+            t_dec = self.action_gate.evaluate(
+                ActionRequest(channel="desktop", action="tutor_highlight", target=target_label or f"({px},{py})")
+            )
+            if not t_dec.allowed:
+                return {"ok": False, "status": "denied", "message": t_dec.reason}
+            show_tutor_overlay(px - 60, py - 24, px + 60, py + 24, label=target_label or "请点击此处")
+            self.audit_logger.record("tutor_highlight", px=px, py=py, label=target_label[:40])
+            return {
+                "ok": True,
+                "status": "tutor_guided",
+                "message": f"已在目标位置（{target_label or '高亮框'}）显示点击指引，未自动点击。",
+                "guided_px": [px, py],
+            }
+
+        if win is not None and not win.is_foreground:
+            fres = focus_desktop_window(win.hwnd)
+            if not fres.get("ok"):
+                return fres
+            win = get_window_info(win.hwnd) or win
+            rect = win.bbox
+
+        pre_hash = ""
+        try:
+            _, pre_hash, _, _ = self._capture_for_verify(target_hwnd if target_hwnd else None, max_long_edge=800)
+        except Exception:
+            pass
+
+        res = self.desktop_actuator.move_and_click(
+            target_hwnd,
+            rect,
+            x_norm,
+            y_norm,
+            button=btn,
+            double_click=double_click,
+        )
+        new_fg: DesktopWindowInfo | None = None
+        diff_dist: int | None = None
+        if res.get("ok"):
+            time.sleep(0.35)
+            new_fg = get_window_info(None)
+            try:
+                cap_hwnd = target_hwnd if target_hwnd else None
+                post_png, post_hash, post_bbox, post_win = self._capture_for_verify(cap_hwnd, max_long_edge=1600)
+                self._last_action_capture_png = post_png
+                if cap_hwnd and post_win is not None:
+                    self._last_desktop_capture = (post_win, post_png)
+                else:
+                    self._last_screen_capture = (post_bbox, post_png, post_hash)
+                if pre_hash:
+                    diff_dist = hamming_distance_hex(pre_hash, post_hash)
+            except Exception:
+                pass
+        self.audit_logger.record(
+            "desktop_click",
+            hwnd=target_hwnd,
+            button=btn,
+            double_click=bool(double_click),
+            x_norm=round(float(x_norm), 1),
+            y_norm=round(float(y_norm), 1),
+            ok=res.get("ok"),
+            status=res.get("status"),
+            diff_distance=diff_dist,
+        )
+        out_res = {**res, "new_foreground": new_fg.to_dict() if new_fg else None}
+        if diff_dist is not None:
+            out_res["diff_distance"] = diff_dist
+            out_res["screen_changed"] = diff_dist > 0
+            out_res["post_capture_attached"] = self._last_action_capture_png is not None
+        return out_res
+
+    def desktop_drag(
+        self,
+        *,
+        x1_norm: float,
+        y1_norm: float,
+        x2_norm: float,
+        y2_norm: float,
+        hwnd: int | None = None,
+    ) -> dict[str, Any]:
+        """Drag left mouse button across a window or full screen with post-action verify."""
+        if self.kill_switch.is_triggered:
+            return {"ok": False, "status": "emergency_stopped", "message": self.kill_switch.reason}
+        if self.control_mode in {"observe", "tutor"}:
+            return {"ok": False, "status": f"mode_{self.control_mode}_only", "message": "当前模式不允许自动拖拽。"}
+        target_hwnd = 0
+        win: DesktopWindowInfo | None = None
+        if hwnd is not None:
+            win = get_window_info(int(hwnd))
+            if win is None:
+                return {"ok": False, "status": "window_not_found", "message": f"Window {hwnd} not found"}
+            decision = self.action_gate.evaluate(
+                ActionRequest(
+                    channel="desktop",
+                    action="desktop_drag",
+                    origin_or_process=win.process_name,
+                    window_title=win.title,
+                )
+            )
+            if not decision.allowed:
+                return {"ok": False, "status": "denied", "message": decision.reason}
+            target_hwnd = win.hwnd
+            rect = win.bbox
+            if not win.is_foreground:
+                fres = focus_desktop_window(win.hwnd)
+                if not fres.get("ok"):
+                    return fres
+                win = get_window_info(win.hwnd) or win
+                rect = win.bbox
+        else:
+            rect = get_virtual_screen_rect()
+            px, py = norm_to_screen_pixel(rect, x1_norm, y1_norm)
+            ok_target, deny_res = self._check_screen_target_allowed("desktop_drag", px=px, py=py)
+            if not ok_target:
+                return deny_res or {"ok": False, "status": "denied", "message": "Denied by ActionGate"}
+
+        pre_hash = ""
+        try:
+            _, pre_hash, _, _ = self._capture_for_verify(target_hwnd if target_hwnd else None, max_long_edge=800)
+        except Exception:
+            pass
+        res = self.desktop_actuator.drag_between(target_hwnd, rect, x1_norm, y1_norm, x2_norm, y2_norm)
+        diff_dist: int | None = None
+        if res.get("ok"):
+            time.sleep(0.3)
+            try:
+                post_png, post_hash, post_bbox, post_win = self._capture_for_verify(
+                    target_hwnd if target_hwnd else None, max_long_edge=1600
+                )
+                self._last_action_capture_png = post_png
+                if target_hwnd and post_win is not None:
+                    self._last_desktop_capture = (post_win, post_png)
+                else:
+                    self._last_screen_capture = (post_bbox, post_png, post_hash)
+                if pre_hash:
+                    diff_dist = hamming_distance_hex(pre_hash, post_hash)
+            except Exception:
+                pass
+        self.audit_logger.record("desktop_drag", hwnd=target_hwnd, ok=res.get("ok"), diff_distance=diff_dist)
+        if diff_dist is not None:
+            res["diff_distance"] = diff_dist
+            res["screen_changed"] = diff_dist > 0
+            res["post_capture_attached"] = self._last_action_capture_png is not None
+        return res
+
+    def desktop_type(
+        self,
+        *,
+        text: str,
+        hwnd: int | None = None,
+        press_enter: bool = False,
+    ) -> dict[str, Any]:
+        """Type Unicode text into a non-IM foreground window (blocked on WeChat/Feishu/privacy)."""
+        if self.kill_switch.is_triggered:
+            return {"ok": False, "status": "emergency_stopped", "message": self.kill_switch.reason}
+        if self.control_mode in {"observe", "tutor"}:
+            return {"ok": False, "status": f"mode_{self.control_mode}_only", "message": "当前模式不允许自动输入文字。"}
+        win = get_window_info(int(hwnd) if hwnd is not None else None)
+        if win is None:
+            return {"ok": False, "status": "window_not_found", "message": "Target window not found"}
+        decision = self.action_gate.evaluate(
+            ActionRequest(
+                channel="desktop",
+                action="desktop_type",
+                origin_or_process=win.process_name,
+                window_title=win.title,
+            )
+        )
+        if not decision.allowed:
+            self.audit_logger.record("desktop_type_denied", hwnd=win.hwnd, rule_id=decision.rule_id)
+            return {"ok": False, "status": "denied", "message": decision.reason}
+        if not win.is_foreground:
+            fres = focus_desktop_window(win.hwnd)
+            if not fres.get("ok"):
+                return fres
+            win = get_window_info(win.hwnd) or win
+        pre_hash = ""
+        try:
+            _, pre_hash, _, _ = self._capture_for_verify(win.hwnd, max_long_edge=800)
+        except Exception:
+            pass
+        res = self.desktop_actuator.type_text(text, target_hwnd=win.hwnd, press_enter=press_enter)
+        diff_dist: int | None = None
+        if res.get("ok"):
+            time.sleep(0.3)
+            try:
+                post_png, post_hash, _, post_win = self._capture_for_verify(win.hwnd, max_long_edge=1600)
+                self._last_action_capture_png = post_png
+                if post_win is not None:
+                    self._last_desktop_capture = (post_win, post_png)
+                if pre_hash:
+                    diff_dist = hamming_distance_hex(pre_hash, post_hash)
+            except Exception:
+                pass
+        self.audit_logger.record(
+            "desktop_type",
+            hwnd=win.hwnd,
+            char_count=len(str(text or "")[:500]),
+            press_enter=bool(press_enter),
+            ok=res.get("ok"),
+        )
+        if diff_dist is not None:
+            res["diff_distance"] = diff_dist
+            res["screen_changed"] = diff_dist > 0
+            res["post_capture_attached"] = self._last_action_capture_png is not None
+        return res
+
+    def desktop_hotkey(
+        self,
+        *,
+        keys: list[str],
+        hwnd: int | None = None,
+    ) -> dict[str, Any]:
+        """Press a validated safe hotkey chord (blocked on WeChat/Feishu/privacy and dangerous combos)."""
+        if self.kill_switch.is_triggered:
+            return {"ok": False, "status": "emergency_stopped", "message": self.kill_switch.reason}
+        if self.control_mode in {"observe", "tutor"}:
+            return {"ok": False, "status": f"mode_{self.control_mode}_only", "message": "当前模式不允许自动发送快捷键。"}
+        win = get_window_info(int(hwnd) if hwnd is not None else None)
+        if win is not None:
+            decision = self.action_gate.evaluate(
+                ActionRequest(
+                    channel="desktop",
+                    action="desktop_key",
+                    target="+".join(str(k) for k in keys),
+                    origin_or_process=win.process_name,
+                    window_title=win.title,
+                )
+            )
+            if not decision.allowed:
+                self.audit_logger.record("desktop_hotkey_denied", hwnd=win.hwnd, rule_id=decision.rule_id)
+                return {"ok": False, "status": "denied", "message": decision.reason}
+            if hwnd is not None and not win.is_foreground:
+                fres = focus_desktop_window(win.hwnd)
+                if not fres.get("ok"):
+                    return fres
+        pre_hash = ""
+        try:
+            _, pre_hash, _, _ = self._capture_for_verify(hwnd, max_long_edge=800)
+        except Exception:
+            pass
+        res = self.desktop_actuator.press_hotkey(keys, target_hwnd=int(hwnd) if hwnd is not None else None)
+        diff_dist: int | None = None
+        if res.get("ok"):
+            time.sleep(0.45)
+            try:
+                post_png, post_hash, post_bbox, _ = self._capture_for_verify(None, max_long_edge=1600)
+                self._last_action_capture_png = post_png
+                self._last_screen_capture = (post_bbox, post_png, post_hash)
+                if pre_hash:
+                    diff_dist = hamming_distance_hex(pre_hash, post_hash)
+            except Exception:
+                pass
+        self.audit_logger.record("desktop_hotkey", keys=keys, ok=res.get("ok"), status=res.get("status"))
+        if diff_dist is not None:
+            res["diff_distance"] = diff_dist
+            res["screen_changed"] = diff_dist > 0
+            res["post_capture_attached"] = self._last_action_capture_png is not None
+        return res
 
     def desktop_scroll(
         self,
@@ -840,6 +1363,77 @@ def build_mcp_server(service: BobPilotMcpService | None = None):
     def pilot_desktop_press_escape(hwnd: int | None = None) -> str:
         """Press strictly Esc to close popup image viewers/overlays."""
         return json.dumps(svc.desktop_press_escape(hwnd=hwnd), ensure_ascii=False)
+
+    @mcp.tool()
+    def pilot_desktop_capture_screen(max_long_edge: int = 1600):
+        """Capture the full virtual desktop screen into memory (0..1000 screen coords)."""
+        from mcp.server.fastmcp import Image as McpImage
+
+        meta = svc.desktop_capture_screen(max_long_edge=max_long_edge)
+        meta_json = json.dumps(meta, ensure_ascii=False)
+        if meta.get("ok") and svc._last_screen_capture is not None:
+            return [meta_json, McpImage(data=svc._last_screen_capture[1], format="png")]
+        return meta_json
+
+    @mcp.tool()
+    def pilot_desktop_inspect_ui(hwnd: int | None = None, max_depth: int = 2, max_controls: int = 25) -> str:
+        """Inspect shallow UIA controls on standard non-IM Windows apps (refuses WeChat/Feishu/1Password)."""
+        return json.dumps(
+            svc.desktop_inspect_ui(hwnd=hwnd, max_depth=max_depth, max_controls=max_controls),
+            ensure_ascii=False,
+        )
+
+    @mcp.tool()
+    def pilot_desktop_click(
+        x_norm: float,
+        y_norm: float,
+        hwnd: int | None = None,
+        button: str = "left",
+        double_click: bool = False,
+        target_label: str = "",
+    ) -> str:
+        """General visual desktop click (left/right/middle/double) with post-click screenshot diff."""
+        return json.dumps(
+            svc.desktop_click(
+                x_norm=x_norm,
+                y_norm=y_norm,
+                hwnd=hwnd,
+                button=button,
+                double_click=double_click,
+                target_label=target_label,
+            ),
+            ensure_ascii=False,
+        )
+
+    @mcp.tool()
+    def pilot_desktop_drag(
+        x1_norm: float,
+        y1_norm: float,
+        x2_norm: float,
+        y2_norm: float,
+        hwnd: int | None = None,
+    ) -> str:
+        """Drag left mouse button across a non-IM window or full screen."""
+        return json.dumps(
+            svc.desktop_drag(x1_norm=x1_norm, y1_norm=y1_norm, x2_norm=x2_norm, y2_norm=y2_norm, hwnd=hwnd),
+            ensure_ascii=False,
+        )
+
+    @mcp.tool()
+    def pilot_desktop_type(text: str, hwnd: int | None = None, press_enter: bool = False) -> str:
+        """Type Unicode text into a non-IM foreground window (blocked on WeChat/Feishu/privacy)."""
+        return json.dumps(
+            svc.desktop_type(text=text, hwnd=hwnd, press_enter=press_enter),
+            ensure_ascii=False,
+        )
+
+    @mcp.tool()
+    def pilot_desktop_hotkey(keys: list[str], hwnd: int | None = None) -> str:
+        """Send a validated safe keyboard shortcut chord (e.g. ['win','i'], ['ctrl','c'])."""
+        return json.dumps(
+            svc.desktop_hotkey(keys=keys, hwnd=hwnd),
+            ensure_ascii=False,
+        )
 
     @mcp.tool()
     def pilot_feishu_status() -> str:

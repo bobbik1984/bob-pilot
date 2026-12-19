@@ -278,22 +278,38 @@ class VisualCursorController:
         animate: bool = True,
         steps: int = 6,
     ) -> None:
-        """Scroll visibly in smooth wheel increments with a subtle cursor badge hint."""
+        """Scroll visibly in smooth wheel increments with a deterministic scrollBy fallback."""
         total = int(dy)
+        try:
+            before_y = float(page.evaluate("() => window.scrollY || document.documentElement.scrollTop || 0") or 0)
+        except Exception:
+            before_y = 0.0
+
         if not animate or abs(total) < 60:
             page.mouse.wheel(0, total)
-            return
+            try:
+                page.wait_for_timeout(80)
+            except Exception:
+                pass
+        else:
+            self._ensure(page)
+            arrow = "↓" if total > 0 else "↑"
+            self._safe_eval(page, _SET_BADGE_JS, f"BobPilot {arrow}")
+            step_count = max(2, int(steps))
+            sent = 0
+            for i in range(1, step_count + 1):
+                target = round(total * (i / step_count))
+                delta = target - sent
+                sent = target
+                if delta != 0:
+                    page.mouse.wheel(0, delta)
+                time.sleep(0.045)
+            self._safe_eval(page, _SET_BADGE_JS, "BobPilot")
 
-        self._ensure(page)
-        arrow = "↓" if total > 0 else "↑"
-        self._safe_eval(page, _SET_BADGE_JS, f"BobPilot {arrow}")
-        step_count = max(2, int(steps))
-        sent = 0
-        for i in range(1, step_count + 1):
-            target = round(total * (i / step_count))
-            delta = target - sent
-            sent = target
-            if delta != 0:
-                page.mouse.wheel(0, delta)
-            time.sleep(0.045)
-        self._safe_eval(page, _SET_BADGE_JS, "BobPilot")
+        if total != 0:
+            try:
+                after_y = float(page.evaluate("() => window.scrollY || document.documentElement.scrollTop || 0") or 0)
+                if abs(after_y - before_y) < 1.0:
+                    page.evaluate("(d) => window.scrollBy(0, d)", total)
+            except Exception:
+                pass

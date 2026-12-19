@@ -172,6 +172,34 @@ class ActionGateRedTeamTests(unittest.TestCase):
         self.assertFalse(d_fs.allowed)
         self.assertEqual(d_fs.rule_id, "feishu_no_desktop_gui")
 
+    def test_universal_desktop_primitives_blocked_on_wechat_and_feishu(self) -> None:
+        # Allowed on ordinary Windows apps (e.g. Settings / Explorer).
+        for act in ("capture_screen", "tutor_highlight"):
+            d = self.gate.evaluate(ActionRequest(channel="desktop", action=act, origin_or_process="explorer.exe"))
+            self.assertTrue(d.allowed)
+            self.assertEqual(d.tier, "green")
+
+        for act in ("desktop_click", "desktop_drag", "desktop_type", "desktop_key"):
+            d_ok = self.gate.evaluate(
+                ActionRequest(channel="desktop", action=act, origin_or_process="ApplicationFrameHost.exe", window_title="Settings")
+            )
+            self.assertTrue(d_ok.allowed)
+            self.assertEqual(d_ok.tier, "yellow")
+
+            d_wc = self.gate.evaluate(
+                ActionRequest(channel="desktop", action=act, origin_or_process="Weixin.exe", window_title="微信"),
+                human_confirmed=True,
+            )
+            self.assertFalse(d_wc.allowed)
+            self.assertEqual(d_wc.rule_id, "wechat_no_auto_input")
+
+            d_fs = self.gate.evaluate(
+                ActionRequest(channel="desktop", action=act, origin_or_process="Feishu.exe", window_title="飞书"),
+                human_confirmed=True,
+            )
+            self.assertFalse(d_fs.allowed)
+            self.assertEqual(d_fs.rule_id, "feishu_no_desktop_gui")
+
     # --- Privacy blacklist ---
     def test_privacy_blacklist_process_1password(self) -> None:
         d = self.gate.evaluate(

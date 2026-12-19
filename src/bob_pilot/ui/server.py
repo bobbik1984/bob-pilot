@@ -9,10 +9,12 @@ Security invariants:
 
 from __future__ import annotations
 
+import base64
 import concurrent.futures
 import hmac
 import http.server
 import json
+import queue
 import secrets
 import shutil
 import subprocess
@@ -23,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from bob_pilot.doctor import collect_environment_report
+from bob_pilot.host.voice_ptt import VoicePttController
 from bob_pilot.mcp_server.server import BobPilotMcpService
 from bob_pilot.router.brain_store import BrainClient, BrainConfigStore
 from bob_pilot.runtime.agent_loop import StandaloneAgentLoop
@@ -83,10 +86,37 @@ class BobPilotUiApp:
         self.session_token = session_token or secrets.token_urlsafe(24)
         self._activity_lock = threading.Lock()
         self.current_activity: str = ""
+        self._cancel_lock = threading.Lock()
+        self._active_cancel_event: threading.Event | None = None
+        self.voice_ptt = VoicePttController(self.service.kill_switch)
         self._browser_executor = concurrent.futures.ThreadPoolExecutor(
             max_workers=1,
             thread_name_prefix="bobpilot-pw",
         )
+        # Restore persisted dual-axis modes into the active MCP service.
+        saved_prefs = self.get_hud_prefs()
+        self.service.set_modes(
+            control_mode=saved_prefs.get("control_mode"),
+            resource_mode=saved_prefs.get("resource_mode"),
+        )
+
+    def start_chat_cancel_token(self) -> threading.Event:
+        ev = threading.Event()
+        with self._cancel_lock:
+            self._active_cancel_event = ev
+        return ev
+
+    def finish_chat_cancel_token(self, ev: threading.Event) -> None:
+        with self._cancel_lock:
+            if self._active_cancel_event is ev:
+                self._active_cancel_event = None
+
+    def cancel_active_chat(self) -> bool:
+        with self._cancel_lock:
+            if self._active_cancel_event is not None:
+                self._active_cancel_event.set()
+                return True
+        return False
 
     def set_activity(self, text: str) -> None:
         with self._activity_lock:
@@ -111,10 +141,14 @@ class BobPilotUiApp:
 
     def update_hud_prefs(self, patch: dict[str, Any]) -> dict[str, Any]:
         merged = self.get_hud_prefs()
-        for k in ("x", "y", "width", "expanded_height", "theme", "lang"):
+        for k in ("x", "y", "width", "expanded_height", "theme", "lang", "control_mode", "resource_mode"):
             if k in patch:
                 merged[k] = patch[k]
         cleaned = clamp_prefs(merged).to_dict()
+        self.service.set_modes(
+            control_mode=cleaned.get("control_mode"),
+            resource_mode=cleaned.get("resource_mode"),
+        )
         p = self._hud_prefs_path()
         p.parent.mkdir(parents=True, exist_ok=True)
         tmp = p.with_suffix(".tmp")
@@ -158,6 +192,7 @@ class BobPilotUiApp:
             "recipes": self.service.recipe_list(),
             "has_wechat_capture": self.service._last_wechat_capture is not None,
             "activity": self.get_activity(),
+            "modes": self.service.get_modes(),
             "plugins": _build_plugin_snippets(),
         }
 
@@ -227,9 +262,9 @@ def create_http_server(
                 return False
             return True
 
-        def _read_json(self) -> dict[str, Any]:
+        def _read_json(self, *, max_bytes: int = 2 * 1024 * 1024) -> dict[str, Any]:
             length = int(self.headers.get("Content-Length", "0") or "0")
-            if length > 2 * 1024 * 1024:
+            if length > max_bytes:
                 raise ValueError("Request body too large")
             if length <= 0:
                 return {}
@@ -250,7 +285,7 @@ def create_http_server(
                 self.send_header("X-Content-Type-Options", "nosniff")
                 self.send_header(
                     "Content-Security-Policy",
-                    "default-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'",
+                    "default-src 'self'; img-src 'self' data:; media-src 'self' blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'",
                 )
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -266,7 +301,7 @@ def create_http_server(
                 self.send_header("X-Content-Type-Options", "nosniff")
                 self.send_header(
                     "Content-Security-Policy",
-                    "default-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'",
+                    "default-src 'self'; img-src 'self' data:; media-src 'self' blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'",
                 )
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -297,9 +332,141 @@ def create_http_server(
             if not self._check_auth():
                 return
             try:
-                body = self._read_json()
+                max_len = 8 * 1024 * 1024 if self.path == "/api/voice/transcribe" else 2 * 1024 * 1024
+                body = self._read_json(max_bytes=max_len)
             except Exception as exc:
                 self._send_json(400, {"ok": False, "error": str(exc)})
+                return
+
+            if self.path == "/api/modes":
+                patch = {}
+                if "control_mode" in body:
+                    patch["control_mode"] = body["control_mode"]
+                if "resource_mode" in body:
+                    patch["resource_mode"] = body["resource_mode"]
+                prefs = app.update_hud_prefs(patch)
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "modes": {
+                            "control_mode": prefs["control_mode"],
+                            "resource_mode": prefs["resource_mode"],
+                        },
+                    },
+                )
+                return
+
+            if self.path == "/api/chat/cancel":
+                cancelled = app.cancel_active_chat()
+                app.set_activity("")
+                self._send_json(200, {"ok": True, "cancelled": cancelled})
+                return
+
+            if self.path == "/api/voice/transcribe":
+                b64_audio = str(body.get("audio_base64", "") or "").strip()
+                mime_type = str(body.get("mime_type", "audio/webm") or "audio/webm")
+                if not b64_audio:
+                    self._send_json(400, {"ok": False, "status": "empty_audio", "error": "audio_base64 is required"})
+                    return
+                try:
+                    audio_bytes = base64.b64decode(b64_audio, validate=False)
+                except Exception:
+                    self._send_json(400, {"ok": False, "status": "invalid_audio", "error": "Invalid base64 audio"})
+                    return
+                press = app.voice_ptt.press_ptt()
+                if not press.ok:
+                    self._send_json(200, {"ok": False, "status": "ptt_blocked", "error": press.reason})
+                    return
+                captured: dict[str, Any] = {}
+
+                def _stt(raw_bytes: bytes) -> str:
+                    res = app.brain_client.transcribe_audio(raw_bytes, mime_type=mime_type)
+                    captured.update(res)
+                    if not res.get("ok"):
+                        raise RuntimeError(str(res.get("error", "stt_failed")))
+                    return str(res.get("transcript", ""))
+
+                rel = app.voice_ptt.release_ptt(audio_bytes, _stt)
+                if not rel.ok:
+                    self._send_json(
+                        200,
+                        {
+                            "ok": False,
+                            "status": captured.get("status", "stt_error"),
+                            "error": captured.get("error", rel.reason),
+                        },
+                    )
+                    return
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "status": "ok",
+                        "transcript": rel.transcript,
+                        "provider": captured.get("provider", ""),
+                        "model": captured.get("model", ""),
+                        "cost_usd": captured.get("cost_usd", 0.0),
+                    },
+                )
+                return
+
+            if self.path == "/api/chat/stream":
+                message = str(body.get("message", ""))
+                attach_wechat = bool(body.get("attach_last_wechat_image", False))
+                img_bytes = None
+                if attach_wechat and app.service._last_wechat_capture is not None:
+                    img_bytes = app.service._last_wechat_capture.png_bytes
+
+                ev_queue: queue.Queue[tuple[str, dict[str, Any]] | None] = queue.Queue()
+                cancel_ev = app.start_chat_cancel_token()
+
+                def _emit_sse(event_name: str, payload: dict[str, Any]) -> None:
+                    ev_queue.put((event_name, payload))
+
+                def _worker() -> None:
+                    app.set_activity("正在思考下一步...")
+                    _emit_sse("progress", {"text": "正在思考下一步..."})
+                    try:
+                        res = app.run_in_browser_thread(
+                            app.agent_loop.run,
+                            message,
+                            image_png_bytes=img_bytes,
+                            on_progress=app.set_activity,
+                            on_event=lambda ev: _emit_sse(str(ev.get("type", "progress")), ev),
+                            cancel_event=cancel_ev,
+                        )
+                        _emit_sse("final", res)
+                    except Exception as exc:
+                        err = sanitize_text(str(exc))
+                        _emit_sse(
+                            "final",
+                            {"ok": False, "status": "server_error", "reply": f"执行出错：{err}", "error": err},
+                        )
+                    finally:
+                        app.finish_chat_cancel_token(cancel_ev)
+                        app.set_activity("")
+                        ev_queue.put(None)
+
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Connection", "close")
+                self.end_headers()
+
+                threading.Thread(target=_worker, daemon=True, name="bobpilot-sse").start()
+                while True:
+                    item = ev_queue.get()
+                    if item is None:
+                        break
+                    ev_name, data = item
+                    chunk = f"event: {ev_name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n".encode("utf-8")
+                    try:
+                        self.wfile.write(chunk)
+                        self.wfile.flush()
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        cancel_ev.set()
+                        break
                 return
 
             if self.path == "/api/hud/prefs":
@@ -335,12 +502,14 @@ def create_http_server(
                 if attach_wechat and app.service._last_wechat_capture is not None:
                     img_bytes = app.service._last_wechat_capture.png_bytes
                 app.set_activity("正在思考下一步...")
+                cancel_ev = app.start_chat_cancel_token()
                 try:
                     res = app.run_in_browser_thread(
                         app.agent_loop.run,
                         message,
                         image_png_bytes=img_bytes,
                         on_progress=app.set_activity,
+                        cancel_event=cancel_ev,
                     )
                     self._send_json(200, res)
                 except Exception as exc:
@@ -350,6 +519,7 @@ def create_http_server(
                         {"ok": False, "status": "server_error", "reply": f"执行出错：{err}", "error": err},
                     )
                 finally:
+                    app.finish_chat_cancel_token(cancel_ev)
                     app.set_activity("")
                 return
 

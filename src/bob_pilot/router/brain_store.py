@@ -65,6 +65,13 @@ BRAIN_PRESETS: dict[str, dict[str, Any]] = {
                 "hint": "极速高性价比 · 视觉 ($1.5/$7.5)",
             },
             {
+                "id": "gemini-4-helium",
+                "label": "Gemini 4 Helium",
+                "tier": "fast",
+                "supports_vision": True,
+                "hint": "低延迟多模态 · 视觉 ($2/$10)",
+            },
+            {
                 "id": "gemini-4-neon",
                 "label": "Gemini 4 Neon",
                 "tier": "balanced",
@@ -112,6 +119,27 @@ BRAIN_PRESETS: dict[str, dict[str, Any]] = {
         "recommended_models": [],
     },
 }
+
+_MODEL_PRICING_PER_1M: dict[str, tuple[float, float]] = {
+    "gpt-6.2-sol": (1.5, 6.0),
+    "gpt-6.3-astra": (8.0, 40.0),
+    "gemini-4-hydrogen": (1.5, 7.5),
+    "gemini-4-helium": (2.0, 10.0),
+    "gemini-4-neon": (3.0, 15.0),
+    "gemini-4-carbon": (4.0, 20.0),
+    "deepseek-flash": (0.15, 0.30),
+    "deepseek-v4-pro": (0.45, 0.90),
+}
+
+
+def compute_usage_cost_usd(model: str, prompt_tokens: int, completion_tokens: int) -> float:
+    """Estimate real USD cost from token counts using workspace model registry rates."""
+    key = str(model or "").strip().lower()
+    in_rate, out_rate = _MODEL_PRICING_PER_1M.get(key, (2.0, 10.0))
+    pt = max(0, int(prompt_tokens or 0))
+    ct = max(0, int(completion_tokens or 0))
+    return round((pt * in_rate + ct * out_rate) / 1_000_000.0, 6)
+
 
 _DEPRECATED_UNCONFIGURED_MODELS = frozenset(
     {"gpt-4o-mini", "gemini-2.5-flash", "gemini-2.5-pro", "deepseek-chat"}
@@ -295,6 +323,7 @@ class BrainClient:
         *,
         image_png_bytes: bytes | None = None,
         estimated_cost_usd: float = 0.005,
+        max_long_edge: int = 1280,
         timeout: float = 90.0,
     ) -> dict[str, Any]:
         cfg = self.store.load()
@@ -308,7 +337,7 @@ class BrainClient:
         try:
             req_messages = list(messages)
             if image_png_bytes and cfg.supports_vision and req_messages:
-                shrunk = _shrink_png_for_vision(image_png_bytes, max_long_edge=1280)
+                shrunk = _shrink_png_for_vision(image_png_bytes, max_long_edge=max(640, int(max_long_edge)))
                 b64 = base64.b64encode(shrunk).decode("ascii")
                 img_part = {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}}
                 if req_messages[-1].get("role") == "user":
@@ -354,13 +383,28 @@ class BrainClient:
                 if tc_extra is not None:
                     tc_dict["extra_content"] = tc_extra
                 tool_calls.append(tc_dict)
-            self.budget_ledger.record_spend(estimated_cost_usd)
+
+            usage_obj = getattr(resp, "usage", None)
+            prompt_toks = int(getattr(usage_obj, "prompt_tokens", 0) or 0) if usage_obj is not None else 0
+            comp_toks = int(getattr(usage_obj, "completion_tokens", 0) or 0) if usage_obj is not None else 0
+            if prompt_toks > 0 or comp_toks > 0:
+                billed_cost = compute_usage_cost_usd(cfg.model, prompt_toks, comp_toks)
+            else:
+                billed_cost = float(estimated_cost_usd)
+            self.budget_ledger.record_spend(billed_cost)
+
             result: dict[str, Any] = {
                 "ok": True,
                 "content": str(choice.content or ""),
                 "tool_calls": tool_calls,
                 "provider": cfg.provider,
                 "model": cfg.model,
+                "cost_usd": billed_cost,
+                "usage": {
+                    "prompt_tokens": prompt_toks,
+                    "completion_tokens": comp_toks,
+                    "total_tokens": prompt_toks + comp_toks,
+                },
             }
             if hasattr(choice, "model_dump"):
                 dumped = choice.model_dump(exclude_none=True)
@@ -382,6 +426,102 @@ class BrainClient:
             return result
         except Exception as exc:
             return {"ok": False, "error": _scrub_secret(str(exc), cfg.api_key)}
+
+    def transcribe_audio(
+        self,
+        audio_bytes: bytes,
+        *,
+        mime_type: str = "audio/webm",
+        filename: str = "speech.webm",
+        timeout: float = 30.0,
+    ) -> dict[str, Any]:
+        """Transcribe recorded voice audio using the configured BYOK Gemini or OpenAI provider."""
+        if not audio_bytes:
+            return {"ok": False, "status": "empty_audio", "error": "录音内容为空"}
+        cfg = self.store.load()
+        if not cfg.api_key:
+            return {"ok": False, "status": "brain_not_configured", "error": "尚未配置大脑 API Key，无法转写语音。"}
+        allowed, _degrade, reason = self.budget_ledger.check(0.002)
+        if not allowed:
+            return {"ok": False, "status": "budget_hard_stop", "error": f"Blocked by budget guard: {reason}"}
+
+        clean_mime = str(mime_type or "audio/webm").split(";", 1)[0].strip().lower() or "audio/webm"
+        try:
+            if cfg.provider == "deepseek":
+                return {
+                    "ok": False,
+                    "status": "stt_unsupported_provider",
+                    "error": "当前 DeepSeek 接口不支持音频转写，请在设置中切换到 Gemini / OpenAI，或直接打字输入。",
+                }
+
+            if cfg.provider == "gemini":
+                import urllib.request
+
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{cfg.model}:generateContent"
+                payload = {
+                    "contents": [
+                        {
+                            "parts": [
+                                {
+                                    "text": "请准确将这段语音转写为纯文本，保留中英文标点，不要添加任何解释或前缀。",
+                                },
+                                {
+                                    "inline_data": {
+                                        "mime_type": clean_mime,
+                                        "data": base64.b64encode(audio_bytes).decode("ascii"),
+                                    }
+                                },
+                            ]
+                        }
+                    ]
+                }
+                req = urllib.request.Request(
+                    url,
+                    data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                    headers={
+                        "Content-Type": "application/json",
+                        "x-goog-api-key": cfg.api_key,
+                    },
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    body = json.loads(resp.read().decode("utf-8"))
+                candidates = body.get("candidates") or []
+                parts = ((candidates[0].get("content") or {}).get("parts") or []) if candidates else []
+                transcript = "".join(str(p.get("text", "")) for p in parts).strip()
+                um = body.get("usageMetadata") or {}
+                pt = int(um.get("promptTokenCount", 0) or 0)
+                ct = int(um.get("candidatesTokenCount", 0) or 0)
+                cost = compute_usage_cost_usd(cfg.model, pt, ct) if (pt or ct) else 0.002
+                self.budget_ledger.record_spend(cost)
+                return {
+                    "ok": True,
+                    "transcript": transcript,
+                    "provider": cfg.provider,
+                    "model": cfg.model,
+                    "cost_usd": cost,
+                }
+
+            import io
+
+            from openai import OpenAI
+
+            client = OpenAI(api_key=cfg.api_key, base_url=cfg.base_url, timeout=timeout)
+            resp = client.audio.transcriptions.create(
+                model="whisper-1",
+                file=(filename, io.BytesIO(audio_bytes), clean_mime),
+            )
+            transcript = str(getattr(resp, "text", "") or "").strip()
+            self.budget_ledger.record_spend(0.003)
+            return {
+                "ok": True,
+                "transcript": transcript,
+                "provider": cfg.provider,
+                "model": "whisper-1",
+                "cost_usd": 0.003,
+            }
+        except Exception as exc:
+            return {"ok": False, "status": "stt_error", "error": _scrub_secret(str(exc), cfg.api_key)}
 
     def test_connection(self, *, timeout: float = 15.0) -> dict[str, Any]:
         """Explicit user-triggered connectivity check (never runs automatically)."""

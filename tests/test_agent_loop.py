@@ -328,6 +328,59 @@ class AgentLoopTests(unittest.TestCase):
             self.assertTrue(fake.calls[4]["has_image"])
             self.assertFalse(fake.calls[5]["has_image"])
 
+    def test_universal_desktop_click_attaches_post_capture_and_prunes_old_images(self) -> None:
+        from unittest.mock import patch
+
+        from bob_pilot.runtime.agent_loop import _prune_old_screenshots
+
+        msgs = [
+            {"role": "user", "content": [{"type": "text", "text": "1"}, {"type": "image_url", "image_url": {"url": "a"}}]},
+            {"role": "user", "content": [{"type": "text", "text": "2"}, {"type": "image_url", "image_url": {"url": "b"}}]},
+            {"role": "user", "content": [{"type": "text", "text": "3"}, {"type": "image_url", "image_url": {"url": "c"}}]},
+        ]
+        _prune_old_screenshots(msgs, keep_last=2)
+        self.assertEqual(msgs[0]["content"][1]["type"], "text")
+        self.assertEqual(msgs[1]["content"][1]["type"], "image_url")
+        self.assertEqual(msgs[2]["content"][1]["type"], "image_url")
+
+        with tempfile.TemporaryDirectory() as td:
+            svc = BobPilotMcpService(state_root=Path(td))
+            store = BrainConfigStore(Path(td) / "brain.json")
+            store.update_config(provider="gemini", model="gemini-4-helium", api_key="AIzaFake123456")
+
+            def _fake_click(**_kw):
+                svc._last_action_capture_png = b"\x89PNG-after-click"
+                return {"ok": True, "status": "ok", "screen_changed": False, "diff_distance": 0}
+
+            fake = _FakeBrain(
+                [
+                    {"ok": True, "content": "", "tool_calls": [{"id": "k1", "name": "desktop_click", "arguments": '{"x_norm": 500, "y_norm": 300}'}]},
+                    {"ok": True, "content": "", "tool_calls": [{"id": "k2", "name": "desktop_click", "arguments": '{"x_norm": 500, "y_norm": 300}'}]},
+                    {"ok": True, "content": "已换策略。", "tool_calls": []},
+                ]
+            )
+            loop = StandaloneAgentLoop(svc, store, brain_client=fake)
+            with patch.object(svc, "desktop_click", side_effect=_fake_click):
+                res = loop.run("点击桌面壁纸")
+            self.assertTrue(res["ok"])
+            self.assertTrue(fake.calls[1]["has_image"])
+            self.assertTrue(fake.calls[2]["has_image"])
+            last_tool_msg = [m for m in fake.calls[2]["messages"] if m.get("role") == "tool"][-1]
+            self.assertIn("loop_hint", last_tool_msg["content"])
+
+    def test_cancel_event_aborts_cleanly(self) -> None:
+        import threading
+
+        with tempfile.TemporaryDirectory() as td:
+            svc = BobPilotMcpService(state_root=Path(td))
+            store = BrainConfigStore(Path(td) / "brain.json")
+            store.update_config(provider="openai", api_key="sk-fake1234567890")
+            ev = threading.Event()
+            ev.set()
+            res = StandaloneAgentLoop(svc, store).run("打开设置", cancel_event=ev)
+            self.assertFalse(res["ok"])
+            self.assertEqual(res["status"], "cancelled")
+
 
 if __name__ == "__main__":
     unittest.main()

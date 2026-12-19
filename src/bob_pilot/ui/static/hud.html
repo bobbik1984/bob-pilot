@@ -34,14 +34,17 @@
       --danger: #d64545;
       --danger-soft: rgba(214, 69, 69, 0.14);
       --warn: #a96a12;
-      --orb-dot-base: #3c404a;
+      --orb-dot-base: #2d3340;
       --orb-dot-alert: #2776bb;
-      --pill-bg: rgba(255, 255, 255, 0.32);
-      --pill-bg-focus: rgba(255, 255, 255, 0.56);
-      --card-bg: rgba(255, 255, 255, 0.78);
-      --chip-bg: rgba(255, 255, 255, 0.36);
-      --pill-border: rgba(255, 255, 255, 0.42);
-      --shadow-soft: 0 4px 16px rgba(15, 23, 42, 0.1);
+      --orb-dot-listen: #2f6bff;
+      --pill-bg: rgba(248, 250, 254, 0.86);
+      --pill-bg-focus: rgba(255, 255, 255, 0.96);
+      --card-bg: rgba(255, 255, 255, 0.92);
+      --chip-bg: rgba(248, 250, 254, 0.88);
+      --pill-border: rgba(23, 28, 40, 0.22);
+      --icon-fg: #171c28;
+      --placeholder: #424c60;
+      --shadow-soft: 0 0 0 1px rgba(255, 255, 255, 0.72), 0 6px 20px rgba(15, 23, 42, 0.18);
       --ease: cubic-bezier(.2, .8, .2, 1);
     }
 
@@ -50,22 +53,38 @@
       --surface: #161a22;
       --surface-2: #1f242e;
       --surface-3: #2b313d;
-      --text: #e8ebf2;
-      --muted: #a1abbd;
-      --line: rgba(255, 255, 255, 0.14);
-      --accent: #4b7dff;
-      --accent-soft: #1a2748;
-      --danger: #f0736f;
-      --danger-soft: rgba(240, 115, 111, 0.18);
-      --warn: #e3ad52;
-      --orb-dot-base: #e2e6ef;
-      --orb-dot-alert: #4da3ff;
-      --pill-bg: rgba(22, 26, 34, 0.32);
-      --pill-bg-focus: rgba(22, 26, 34, 0.56);
-      --card-bg: rgba(22, 26, 34, 0.78);
-      --chip-bg: rgba(22, 26, 34, 0.40);
-      --pill-border: rgba(255, 255, 255, 0.16);
-      --shadow-soft: 0 6px 20px rgba(0, 0, 0, 0.3);
+      --text: #eef2fa;
+      --muted: #b8c2d4;
+      --line: rgba(255, 255, 255, 0.18);
+      --accent: #5584ff;
+      --accent-soft: rgba(85, 132, 255, 0.22);
+      --danger: #f47c78;
+      --danger-soft: rgba(244, 124, 120, 0.22);
+      --warn: #ebb559;
+      --orb-dot-base: #eef2fa;
+      --orb-dot-alert: #5caaff;
+      --orb-dot-listen: #4da3ff;
+      --pill-bg: rgba(18, 22, 30, 0.82);
+      --pill-bg-focus: rgba(18, 22, 30, 0.94);
+      --card-bg: rgba(18, 22, 30, 0.90);
+      --chip-bg: rgba(20, 24, 34, 0.84);
+      --pill-border: rgba(255, 255, 255, 0.24);
+      --icon-fg: #eef2fa;
+      --placeholder: #b8c2d4;
+      --shadow-soft: 0 0 0 1px rgba(0, 0, 0, 0.55), 0 8px 24px rgba(0, 0, 0, 0.44);
+    }
+
+    @media (forced-colors: active) {
+      :root, html[data-theme="dark"] {
+        --pill-bg: Canvas;
+        --pill-bg-focus: Canvas;
+        --card-bg: Canvas;
+        --chip-bg: Canvas;
+        --pill-border: CanvasText;
+        --text: CanvasText;
+        --icon-fg: CanvasText;
+        --placeholder: GrayText;
+      }
     }
 
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -125,11 +144,12 @@
       height: 100%;
       display: block;
       color: var(--orb-dot-base);
-      filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.2));
+      filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.32));
       transition: color 0.25s ease;
     }
     .orb[data-state="think"] .orb-fib,
     .orb[data-state="wait"] .orb-fib { color: var(--orb-dot-alert); }
+    .orb[data-state="listen"] .orb-fib { color: var(--orb-dot-listen); }
     .orb[data-state="stopped"] .orb-fib { color: var(--danger); }
 
     /* Independent hover-reveal floating mini icon badges (no shared background bar) */
@@ -162,12 +182,12 @@
       border-radius: 50%;
       border: none;
       background: transparent;
-      color: var(--muted);
+      color: var(--icon-fg);
       display: inline-flex;
       align-items: center;
       justify-content: center;
       cursor: pointer;
-      transition: background 0.14s var(--ease), color 0.14s var(--ease), border-color 0.14s var(--ease);
+      transition: background 0.14s var(--ease), color 0.14s var(--ease), border-color 0.14s var(--ease), transform 0.1s var(--ease);
     }
     .orb-controls .icon-btn {
       background: var(--chip-bg);
@@ -175,15 +195,17 @@
       backdrop-filter: blur(12px);
       -webkit-backdrop-filter: blur(12px);
       box-shadow: var(--shadow-soft);
+      color: var(--icon-fg);
     }
     .icon-btn svg { width: 14px; height: 14px; }
     .icon-btn:hover { background: var(--surface-2); color: var(--text); }
+    .icon-btn.active { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
     .icon-btn.danger:hover { color: var(--danger); background: var(--danger-soft); }
     .icon-btn.stopped { color: var(--danger); background: var(--danger-soft); }
 
-    /* Translucent floating command pill */
+    /* High-contrast smoked-glass command pill */
     .input-dock {
-      width: min(340px, 100%);
+      width: min(360px, 100%);
       flex-shrink: 0;
       display: flex;
       align-items: center;
@@ -208,19 +230,48 @@
       background: transparent;
       color: var(--text);
       font-size: 13px;
+      font-weight: 500;
       line-height: 1.4;
       min-width: 0;
     }
-    .input-dock input::placeholder { color: var(--muted); }
+    .input-dock input::placeholder { color: var(--placeholder); opacity: 1; }
 
-    /* Quiet, refined send arrow matching bob-bot */
+    /* Microphone button with live recording pulse */
+    .mic-btn {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      border: none;
+      background: transparent;
+      color: var(--icon-fg);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      transition: color 0.15s var(--ease), background 0.15s var(--ease), transform 0.1s var(--ease);
+    }
+    .mic-btn svg { width: 16px; height: 16px; }
+    .mic-btn:hover { background: var(--accent-soft); color: var(--accent); }
+    .mic-btn.recording {
+      background: var(--danger);
+      color: var(--surface);
+      animation: micPulse 1.15s ease-in-out infinite;
+    }
+    .mic-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+    @keyframes micPulse {
+      0%, 100% { transform: scale(1); }
+      50% { transform: scale(1.08); }
+    }
+
+    /* Quiet, crisp send arrow matching bob-bot */
     .send-btn {
       width: 28px;
       height: 28px;
       border-radius: 50%;
       border: none;
       background: transparent;
-      color: var(--muted);
+      color: var(--icon-fg);
       cursor: pointer;
       display: inline-flex;
       align-items: center;
@@ -229,32 +280,75 @@
       transition: color 0.15s var(--ease), background 0.15s var(--ease), transform 0.1s var(--ease);
     }
     .send-btn svg { width: 16px; height: 16px; }
-    .send-btn.ready { color: var(--accent); }
+    .send-btn.ready { color: var(--accent); background: var(--accent-soft); }
     .send-btn:hover { background: var(--accent-soft); color: var(--accent); }
     .send-btn:active { transform: scale(0.92); }
     .send-btn:disabled { opacity: 0.35; cursor: not-allowed; }
 
-    /* Live working subtitle pill */
+    /* Compact dual-axis mode switcher popover */
+    .mode-popover {
+      display: none;
+      width: min(350px, 100%);
+      flex-shrink: 0;
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px 10px;
+      background: var(--card-bg);
+      border: 1px solid var(--pill-border);
+      border-radius: 14px;
+      box-shadow: var(--shadow-soft);
+      font-size: 11.5px;
+    }
+    .mode-popover.open { display: flex; }
+    .mode-row { display: flex; align-items: center; gap: 5px; flex-wrap: nowrap; }
+    .mode-label { width: 32px; flex-shrink: 0; color: var(--muted); font-weight: 600; }
+    .mode-seg {
+      flex: 1;
+      padding: 4px 6px;
+      border-radius: 999px;
+      border: 1px solid var(--line);
+      background: var(--surface-2);
+      color: var(--text);
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+      text-align: center;
+      white-space: nowrap;
+      transition: background 0.14s var(--ease), color 0.14s var(--ease), border-color 0.14s var(--ease);
+    }
+    .mode-seg.active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    /* Live working subtitle pill with inline Cancel/Stop */
     .working-bar {
       display: none;
       width: min(360px, 100%);
       flex-shrink: 0;
       align-items: center;
-      justify-content: center;
-      padding: 6px 14px;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 5px 8px 5px 14px;
       background: var(--pill-bg);
       backdrop-filter: blur(18px);
       -webkit-backdrop-filter: blur(18px);
-      border: 1px solid var(--line);
+      border: 1px solid var(--pill-border);
       border-radius: 999px;
       box-shadow: var(--shadow-soft);
       font-size: 12px;
-      color: var(--muted);
+      color: var(--text);
+    }
+    .working-bar.open { display: flex; }
+    #workingText {
+      flex: 1;
+      min-width: 0;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
-    .working-bar.open { display: flex; }
 
     /* Translucent expanding single-reply card */
     .reply-panel {
@@ -377,6 +471,7 @@
       </div>
 
       <div id="orbControls" class="orb-controls">
+        <button id="modeBtn" class="icon-btn" type="button"></button>
         <button id="themeBtn" class="icon-btn" type="button"></button>
         <button id="langBtn" class="icon-btn" type="button"></button>
         <button id="fullBtn" class="icon-btn" type="button"></button>
@@ -388,11 +483,29 @@
     <div class="input-dock">
       <input id="promptInput" type="text" autocomplete="off" />
       <button id="toggleReplyBtn" class="icon-btn hidden" type="button"></button>
+      <button id="micBtn" class="mic-btn" type="button"></button>
       <button id="sendBtn" class="send-btn" type="button"></button>
+    </div>
+
+    <div id="modePopover" class="mode-popover">
+      <div class="mode-row">
+        <span class="mode-label" id="modeCtrlLbl">权限</span>
+        <button class="mode-seg" data-control-mode="observe" type="button">只看</button>
+        <button class="mode-seg" data-control-mode="tutor" type="button">指引</button>
+        <button class="mode-seg" data-control-mode="copilot" type="button">协作</button>
+        <button class="mode-seg" data-control-mode="auto" type="button">代办</button>
+      </div>
+      <div class="mode-row">
+        <span class="mode-label" id="modeResLbl">资源</span>
+        <button class="mode-seg" data-resource-mode="eco" type="button">节省</button>
+        <button class="mode-seg" data-resource-mode="balanced" type="button">均衡</button>
+        <button class="mode-seg" data-resource-mode="live" type="button">实时</button>
+      </div>
     </div>
 
     <div id="workingBar" class="working-bar">
       <span id="workingText">正在思考与执行...</span>
+      <button id="cancelWorkBtn" class="icon-btn danger" type="button"></button>
     </div>
 
     <div id="replyPanel" class="reply-panel">
@@ -413,13 +526,13 @@
     const TOKEN = document.querySelector('meta[name="bob-pilot-token"]').content;
     const SVG_NS = "http://www.w3.org/2000/svg";
 
-    // Exact 1.8px Feather SVG icon paths aligned with bob-bot/gateway/public/index.html
+    // Crisp 2px Feather SVG icon paths aligned with bob-bot/gateway/public/index.html
     function makeIcon(paths) {
       const svg = document.createElementNS(SVG_NS, "svg");
       svg.setAttribute("viewBox", "0 0 24 24");
       svg.setAttribute("fill", "none");
       svg.setAttribute("stroke", "currentColor");
-      svg.setAttribute("stroke-width", "1.8");
+      svg.setAttribute("stroke-width", "2");
       svg.setAttribute("stroke-linecap", "round");
       svg.setAttribute("stroke-linejoin", "round");
       for (const spec of paths) {
@@ -434,6 +547,14 @@
 
     const ICON_DEFS = {
       send: [{ d: "M12 19V5M5 12l7-7 7 7" }],
+      mic: [
+        { tag: "rect", x: 9, y: 2, width: 6, height: 12, rx: 3 },
+        { d: "M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8" },
+      ],
+      layers: [
+        { d: "M12 2 2 7l10 5 10-5-10-5Z" },
+        { d: "m2 17 10 5 10-5M2 12l10 5 10-5" },
+      ],
       moon: [{ d: "M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" }],
       sun: [
         { tag: "circle", cx: 12, cy: 12, r: 4 },
@@ -476,10 +597,28 @@
         killOff: "解除急停",
         closeApp: "关闭 BobPilot",
         send: "发送",
+        mic: "按住说话 / 单击切换录音",
+        micStop: "点击停止并转写",
+        modes: "模式与权限",
+        cancelWork: "中断当前任务",
+        recording: "录音中 ",
+        transcribing: "正在转写语音…",
+        micDenied: "无法访问麦克风，请检查系统权限",
         tracePrefix: "步骤: ",
         resumeBtn: "我已完成，继续执行",
         noKey: "点滑块图标配置大脑 Key",
         reqFail: "请求失败：",
+        ctrlLabel: "权限",
+        resLabel: "资源",
+        modeNames: {
+          observe: "只看",
+          tutor: "指引",
+          copilot: "协作",
+          auto: "代办",
+          eco: "节省",
+          balanced: "均衡",
+          live: "实时",
+        },
       },
       en: {
         placeholder: "Ask anything…",
@@ -493,39 +632,76 @@
         killOff: "Reset stop",
         closeApp: "Close BobPilot",
         send: "Send",
+        mic: "Hold to talk / Click to toggle",
+        micStop: "Click to stop & transcribe",
+        modes: "Mode & permissions",
+        cancelWork: "Cancel task",
+        recording: "Listening ",
+        transcribing: "Transcribing…",
+        micDenied: "Microphone access denied",
         tracePrefix: "Steps: ",
         resumeBtn: "Done, Resume",
         noKey: "Click sliders icon to set Brain Key",
         reqFail: "Request failed: ",
+        ctrlLabel: "Mode",
+        resLabel: "Tier",
+        modeNames: {
+          observe: "View",
+          tutor: "Tutor",
+          copilot: "Copilot",
+          auto: "Auto",
+          eco: "Eco",
+          balanced: "Balanced",
+          live: "Live",
+        },
       },
     };
 
     let lang = "zh";
     let themeChoice = "auto";
     let appState = null;
+    let modes = { control_mode: "copilot", resource_mode: "balanced" };
     let lastReplyText = "";
     let hasReply = false;
     let isExpanded = false;
-    let pollTimer = null;
+    let isWorking = false;
     let speakResetTimer = null;
+    let modeOpen = false;
 
     function t(k) { return (I18N[lang] && I18N[lang][k]) || k; }
     function pyApi() { return (window.pywebview && window.pywebview.api) ? window.pywebview.api : null; }
     function isDarkNow() { return document.documentElement.dataset.theme === "dark"; }
 
     function applyIconsAndI18n() {
-      document.getElementById("promptInput").placeholder = t("placeholder");
+      if (!isRecording && !isTranscribing) {
+        document.getElementById("promptInput").placeholder = t("placeholder");
+      }
       setBtnIcon("sendBtn", "send", t("send"));
+      setBtnIcon("micBtn", "mic", isRecording ? t("micStop") : t("mic"));
+      setBtnIcon("modeBtn", "layers", t("modes"));
       setBtnIcon("themeBtn", isDarkNow() ? "sun" : "moon", t("theme"));
       setBtnIcon("langBtn", "globe", t("lang"));
       setBtnIcon("fullBtn", "sliders", t("full"));
       const stopped = Boolean(appState && appState.kill_switch && appState.kill_switch.triggered);
       setBtnIcon("killBtn", "stop", stopped ? t("killOff") : t("killOn"));
       setBtnIcon("closeBtn", "cross", t("closeApp"));
+      setBtnIcon("cancelWorkBtn", "stop", t("cancelWork"));
       setBtnIcon("copyBtn", "copy", t("copy"));
       setBtnIcon("openFullBtn", "fit", t("full"));
       setBtnIcon("shrinkBtn", "cross", t("shrink"));
       setBtnIcon("toggleReplyBtn", isExpanded ? "up" : "down", t("shrink"));
+      document.getElementById("modeCtrlLbl").textContent = t("ctrlLabel");
+      document.getElementById("modeResLbl").textContent = t("resLabel");
+      document.querySelectorAll(".mode-seg[data-control-mode]").forEach((btn) => {
+        const m = btn.dataset.controlMode;
+        btn.textContent = t("modeNames")[m] || m;
+        btn.classList.toggle("active", modes.control_mode === m);
+      });
+      document.querySelectorAll(".mode-seg[data-resource-mode]").forEach((btn) => {
+        const m = btn.dataset.resourceMode;
+        btn.textContent = t("modeNames")[m] || m;
+        btn.classList.toggle("active", modes.resource_mode === m);
+      });
     }
 
     /* Authentic 3D Fibonacci Point Cloud Orb renderer (aligned with bob-bot) */
@@ -542,7 +718,7 @@
       };
       const FIB_BIG = makeFib(64);
       const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
-      let raf = 0, lastT = 0, simT = 0, pokeAt = -1e9;
+      let raf = 0, lastT = 0, simT = 0, pokeAt = -1e9, audioGain = 0;
       const orbEl = document.getElementById("bob-atom-orb");
       const cv = orbEl.querySelector("canvas.orb-fib");
 
@@ -559,11 +735,17 @@
         ctx.clearRect(0, 0, w, h);
 
         const cx = w / 2, cy = h / 2, baseR = Math.min(w, h) * 0.43;
-        const speed = state === "think" ? 1.55 : state === "speak" ? 0.95 : state === "wait" ? 0.18 : 0.32;
+        const speed = state === "think" ? 1.55 : state === "listen" ? 1.2 + audioGain * 1.4 : state === "speak" ? 0.95 : state === "wait" ? 0.18 : 0.32;
         const ay = nowT * speed;
         const ax = 0.38 + Math.sin(nowT * 0.35) * 0.14;
         const cosY = Math.cos(ay), sinY = Math.sin(ay), cosX = Math.cos(ax), sinX = Math.sin(ax);
-        const contract = (state === "think" ? 0.86 + 0.08 * Math.sin(nowT * 4.2) : 1.0) * pokeGain;
+        const contract = (
+          state === "think"
+            ? 0.86 + 0.08 * Math.sin(nowT * 4.2)
+            : state === "listen"
+            ? 0.94 + Math.min(0.24, audioGain * 0.36)
+            : 1.0
+        ) * pokeGain;
 
         const proj = [];
         for (let i = 0; i < FIB_BIG.length; i++) {
@@ -609,7 +791,10 @@
       document.addEventListener("visibilitychange", wake);
       new MutationObserver(wake).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
       requestAnimationFrame(wake);
-      return { setState(s) { orbEl.dataset.state = s; wake(); } };
+      return {
+        setState(s) { orbEl.dataset.state = s; if (s !== "listen") audioGain = 0; wake(); },
+        setAudioLevel(lvl) { audioGain = Math.max(0, Math.min(1, Number(lvl) || 0)); wake(); },
+      };
     })();
 
     async function setHostMode(mode) {
@@ -652,8 +837,10 @@
       const bud = (st && st.budget) || {};
       const spend = Number(bud.monthly_spend_usd || 0).toFixed(2);
       const cap = bud.monthly_hard_stop_usd || 95;
+      const mn = t("modeNames");
+      const modeTag = `${mn[modes.control_mode] || modes.control_mode}/${mn[modes.resource_mode] || modes.resource_mode}`;
       document.getElementById("replyMeta").textContent =
-        brain.has_key ? `${brain.model || brain.provider} · $${spend}/$${cap}` : t("noKey");
+        brain.has_key ? `${brain.model || brain.provider} · ${modeTag} · $${spend}/$${cap}` : t("noKey");
       if (st && st.kill_switch && st.kill_switch.triggered) setOrbState("stopped");
     }
 
@@ -837,31 +1024,207 @@
       input.value = "";
       sendBtn.classList.remove("ready");
       sendBtn.disabled = true;
+      isWorking = true;
+      if (modeOpen) { modeOpen = false; document.getElementById("modePopover").classList.remove("open"); }
       await showWorking(t("working"));
 
-      pollTimer = setInterval(async () => {
-        try {
-          const act = await api("/api/activity");
-          if (act && act.activity) document.getElementById("workingText").textContent = act.activity;
-        } catch (_e) {}
-      }, 700);
-
+      let finalRes = null;
       try {
-        const res = await api("/api/chat", "POST", { message: text });
-        await showReply(res);
+        const resp = await fetch("/api/chat/stream", {
+          method: "POST",
+          headers: { "X-BobPilot-Token": TOKEN, "Content-Type": "application/json" },
+          body: JSON.stringify({ message: text }),
+        });
+        if (!resp.ok || !resp.body) {
+          throw new Error(`HTTP ${resp.status}`);
+        }
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder("utf-8");
+        let buf = "";
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          const frames = buf.split("\n\n");
+          buf = frames.pop() || "";
+          for (const frame of frames) {
+            let evName = "message", dataLine = "";
+            for (const line of frame.split("\n")) {
+              if (line.startsWith("event:")) evName = line.slice(6).trim();
+              else if (line.startsWith("data:")) dataLine += line.slice(5).trim();
+            }
+            if (!dataLine) continue;
+            let payload = null;
+            try { payload = JSON.parse(dataLine); } catch (_e) { continue; }
+            if (evName === "progress" && payload && payload.text) {
+              document.getElementById("workingText").textContent = payload.text;
+            } else if (evName === "final") {
+              finalRes = payload;
+            }
+          }
+        }
+        await showReply(finalRes || { ok: false, reply: t("reqFail") + "stream closed" });
       } catch (err) {
         await showReply({ ok: false, reply: t("reqFail") + (err && err.message ? err.message : String(err)) });
       } finally {
-        clearInterval(pollTimer);
-        pollTimer = null;
+        isWorking = false;
         sendBtn.disabled = false;
         await refreshState();
       }
     }
 
+    async function cancelActiveWork() {
+      try { await api("/api/chat/cancel", "POST", {}); } catch (_e) {}
+    }
+
+    /* Voice PTT (hold > 280ms) + click toggle using WebView2 native AEC */
+    let isRecording = false;
+    let isTranscribing = false;
+    let mediaRecorder = null;
+    let mediaStream = null;
+    let audioCtx = null;
+    let audioRaf = 0;
+    let audioChunks = [];
+    let recStartAt = 0;
+    let recTimer = null;
+    let micDownAt = 0;
+
+    function stopAudioViz() {
+      if (audioRaf) { cancelAnimationFrame(audioRaf); audioRaf = 0; }
+      if (recTimer) { clearInterval(recTimer); recTimer = null; }
+      if (audioCtx) { try { audioCtx.close(); } catch (_e) {} audioCtx = null; }
+      if (mediaStream) {
+        try { mediaStream.getTracks().forEach((tr) => tr.stop()); } catch (_e) {}
+        mediaStream = null;
+      }
+      bobOrb.setAudioLevel(0);
+    }
+
+    function blobToBase64(blob) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onloadend = () => {
+          const s = String(reader.result || "");
+          const idx = s.indexOf(",");
+          resolve(idx >= 0 ? s.slice(idx + 1) : s);
+        };
+        reader.onerror = reject;
+        reader.readAsDataURL(blob);
+      });
+    }
+
+    async function startRecording() {
+      if (isRecording || isTranscribing) return;
+      if (isWorking) await cancelActiveWork();
+      try {
+        mediaStream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        });
+      } catch (_err) {
+        document.getElementById("promptInput").placeholder = t("micDenied");
+        setTimeout(() => { if (!isRecording && !isTranscribing) applyIconsAndI18n(); }, 2500);
+        return;
+      }
+      audioChunks = [];
+      const mimeType = (typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported("audio/webm;codecs=opus"))
+        ? "audio/webm;codecs=opus"
+        : "audio/webm";
+      try {
+        mediaRecorder = new MediaRecorder(mediaStream, { mimeType });
+      } catch (_e) {
+        mediaRecorder = new MediaRecorder(mediaStream);
+      }
+      mediaRecorder.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) audioChunks.push(ev.data); };
+      mediaRecorder.onstop = async () => {
+        const usedMime = mediaRecorder ? (mediaRecorder.mimeType || "audio/webm") : "audio/webm";
+        const blob = new Blob(audioChunks, { type: usedMime });
+        stopAudioViz();
+        isRecording = false;
+        document.getElementById("micBtn").classList.remove("recording");
+        if (blob.size < 200) { setOrbState("nap"); applyIconsAndI18n(); return; }
+        isTranscribing = true;
+        setOrbState("think");
+        const input = document.getElementById("promptInput");
+        input.placeholder = t("transcribing");
+        applyIconsAndI18n();
+        try {
+          const b64 = await blobToBase64(blob);
+          const res = await api("/api/voice/transcribe", "POST", { audio_base64: b64, mime_type: usedMime });
+          if (res && res.ok && res.transcript) {
+            input.value = (input.value ? input.value + " " : "") + res.transcript;
+            document.getElementById("sendBtn").classList.toggle("ready", input.value.trim().length > 0);
+            input.focus();
+          } else if (res && res.error) {
+            await showReply({ ok: false, reply: res.error });
+          }
+        } catch (err) {
+          await showReply({ ok: false, reply: t("reqFail") + (err && err.message ? err.message : String(err)) });
+        } finally {
+          isTranscribing = false;
+          setOrbState("nap");
+          applyIconsAndI18n();
+          await refreshState();
+        }
+      };
+
+      mediaRecorder.start();
+      isRecording = true;
+      recStartAt = Date.now();
+      document.getElementById("micBtn").classList.add("recording");
+      setOrbState("listen");
+      applyIconsAndI18n();
+      const input = document.getElementById("promptInput");
+      input.placeholder = `${t("recording")}0:00…`;
+      recTimer = setInterval(() => {
+        const sec = Math.floor((Date.now() - recStartAt) / 1000);
+        const mm = Math.floor(sec / 60), ss = String(sec % 60).padStart(2, "0");
+        input.placeholder = `${t("recording")}${mm}:${ss}…`;
+      }, 250);
+
+      try {
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        audioCtx = new Ctx();
+        const src = audioCtx.createMediaStreamSource(mediaStream);
+        const analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 256;
+        src.connect(analyser);
+        const data = new Uint8Array(analyser.frequencyBinCount);
+        const tick = () => {
+          if (!isRecording) return;
+          analyser.getByteTimeDomainData(data);
+          let sum = 0;
+          for (let i = 0; i < data.length; i++) {
+            const v = (data[i] - 128) / 128;
+            sum += v * v;
+          }
+          const rms = Math.sqrt(sum / data.length);
+          bobOrb.setAudioLevel(Math.min(1, rms * 4.5));
+          audioRaf = requestAnimationFrame(tick);
+        };
+        audioRaf = requestAnimationFrame(tick);
+      } catch (_e) {}
+    }
+
+    function stopRecording() {
+      if (!isRecording || !mediaRecorder) return;
+      try { mediaRecorder.stop(); } catch (_e) { stopAudioViz(); isRecording = false; }
+    }
+
+    async function setMode(patch) {
+      try {
+        const res = await api("/api/modes", "POST", patch);
+        if (res && res.ok && res.modes) {
+          modes = res.modes;
+          applyIconsAndI18n();
+          if (appState) updateMeta(appState);
+        }
+      } catch (_e) {}
+    }
+
     async function refreshState() {
       try {
         appState = await api("/api/state");
+        if (appState && appState.modes) modes = appState.modes;
         updateMeta(appState);
         applyIconsAndI18n();
       } catch (_e) {}
@@ -876,6 +1239,8 @@
           window._bobApplyTheme(themeChoice);
         }
         if (p && p.lang) lang = p.lang === "en" ? "en" : "zh";
+        if (p && p.control_mode) modes.control_mode = p.control_mode;
+        if (p && p.resource_mode) modes.resource_mode = p.resource_mode;
       } catch (_e) {}
       applyIconsAndI18n();
     }
@@ -886,9 +1251,46 @@
     });
     promptInput.addEventListener("keydown", (e) => {
       if (e.key === "Enter") { e.preventDefault(); sendChat(); }
-      if (e.key === "Escape" && isExpanded) showCompact();
+      if (e.key === "Escape") {
+        if (isRecording) stopRecording();
+        else if (isWorking) cancelActiveWork();
+        else if (modeOpen) { modeOpen = false; document.getElementById("modePopover").classList.remove("open"); }
+        else if (isExpanded) showCompact();
+      }
     });
     document.getElementById("sendBtn").onclick = sendChat;
+    document.getElementById("cancelWorkBtn").onclick = cancelActiveWork;
+
+    const micBtn = document.getElementById("micBtn");
+    let micWasRecordingAtDown = false;
+    micBtn.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      micDownAt = Date.now();
+      micWasRecordingAtDown = isRecording;
+      if (!isRecording) startRecording();
+    });
+    micBtn.addEventListener("pointerup", (e) => {
+      e.preventDefault();
+      const heldMs = Date.now() - micDownAt;
+      if ((heldMs > 280 || micWasRecordingAtDown) && isRecording) {
+        stopRecording();
+      }
+      micWasRecordingAtDown = false;
+    });
+
+    document.getElementById("modeBtn").onclick = async () => {
+      modeOpen = !modeOpen;
+      document.getElementById("modePopover").classList.toggle("open", modeOpen);
+      document.getElementById("modeBtn").classList.toggle("active", modeOpen);
+      if (modeOpen && !isExpanded && !isWorking) await setHostMode("working");
+      else if (!modeOpen && !isExpanded && !isWorking) await setHostMode("compact");
+    };
+    document.querySelectorAll(".mode-seg[data-control-mode]").forEach((btn) => {
+      btn.onclick = () => setMode({ control_mode: btn.dataset.controlMode });
+    });
+    document.querySelectorAll(".mode-seg[data-resource-mode]").forEach((btn) => {
+      btn.onclick = () => setMode({ resource_mode: btn.dataset.resourceMode });
+    });
     document.getElementById("toggleReplyBtn").onclick = async () => {
       if (!hasReply) return;
       if (isExpanded) { await showCompact(); }

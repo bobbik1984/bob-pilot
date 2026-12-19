@@ -340,7 +340,15 @@ class ActionGate:
                     reason="WeChat UIA access is permanently forbidden (BP-D-005)",
                     rule_id="wechat_no_uia",
                 )
-            if action in {"click_element", "type_draft", "send_message"}:
+            if action in {
+                "click_element",
+                "type_draft",
+                "send_message",
+                "desktop_click",
+                "desktop_drag",
+                "desktop_type",
+                "desktop_key",
+            }:
                 if not self._wechat_guard.get("allow_auto_send", False):
                     return GateDecision(
                         allowed=False,

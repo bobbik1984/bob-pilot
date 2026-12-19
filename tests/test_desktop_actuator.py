@@ -143,6 +143,72 @@ class DesktopActuatorTests(unittest.TestCase):
         self.assertEqual(r_stop["status"], "emergency_stopped")
         self.assertEqual(sent, ["esc"])
 
+    def test_click_fires_before_halo_and_supports_right_button(self) -> None:
+        order: list[str] = []
+        btn_calls: list[tuple[str, bool]] = []
+        cur = [0, 0]
+
+        def _move(x: int, y: int) -> None:
+            cur[0], cur[1] = x, y
+
+        act = DesktopActuator(
+            KillSwitch(),
+            get_cursor_pos=lambda: (cur[0], cur[1]),
+            send_mouse_move=_move,
+            send_mouse_button=lambda b, dbl: (order.append("click"), btn_calls.append((b, dbl))),
+            spawn_halo=lambda _x, _y: order.append("halo"),
+            foreground_probe=lambda: _fg(100),
+            is_escape_pressed=lambda: False,
+            sleep_fn=lambda _s: None,
+        )
+        res = act.move_and_click(100, (0, 0, 1000, 1000), 400, 300, button="right", steps=4)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["button"], "right")
+        self.assertEqual(order, ["click", "halo"])
+        self.assertEqual(btn_calls, [("right", False)])
+
+    def test_drag_between_presses_and_releases(self) -> None:
+        events: list[str] = []
+        act = DesktopActuator(
+            KillSwitch(),
+            get_cursor_pos=lambda: (100, 100),
+            send_mouse_move=lambda _x, _y: None,
+            send_mouse_down=lambda b: events.append(f"down:{b}"),
+            send_mouse_up=lambda b: events.append(f"up:{b}"),
+            foreground_probe=lambda: _fg(100),
+            is_escape_pressed=lambda: False,
+            sleep_fn=lambda _s: None,
+        )
+        res = act.drag_between(100, (0, 0, 1000, 1000), 100, 100, 500, 500, animate=False)
+        self.assertTrue(res["ok"])
+        self.assertEqual(events, ["down:left", "up:left"])
+
+    def test_type_text_and_hotkey_safety(self) -> None:
+        typed: list[str] = []
+        hotkeys: list[list[int]] = []
+        act = DesktopActuator(
+            KillSwitch(),
+            send_unicode_text=typed.append,
+            send_hotkey=hotkeys.append,
+            foreground_probe=lambda: _fg(100),
+            is_escape_pressed=lambda: False,
+            sleep_fn=lambda _s: None,
+        )
+        r_type = act.type_text("桌面壁纸", target_hwnd=100, press_enter=True)
+        self.assertTrue(r_type["ok"])
+        self.assertEqual(typed, ["桌面壁纸"])
+        self.assertEqual(hotkeys, [[0x0D]])
+
+        r_ok = act.press_hotkey(["win", "i"], target_hwnd=100)
+        self.assertTrue(r_ok["ok"])
+        self.assertEqual(r_ok["keys"], ["win", "i"])
+
+        for bad in (["ctrl", "alt", "delete"], ["win", "r"], ["alt", "f4"], ["shift", "delete"]):
+            with self.subTest(combo=bad):
+                r_bad = act.press_hotkey(bad, target_hwnd=100)
+                self.assertFalse(r_bad["ok"])
+                self.assertEqual(r_bad["status"], "denied")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -62,3 +62,12 @@
   2. 对悬浮 HUD 启用 `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` 实现“人眼可见、截屏隐身”，彻底避免 BobPilot 自身截屏被浮空回复卡遮挡；配合 Win11 圆角与柔光半透明背景。
   3. 仅展示最新一条回复（支持拖拽位置、拖拉边缘调大小、Markdown 表格与 `*斜体*` 纯 DOM 安全渲染），执行中自动加速原子球旋转并展示实时步骤状态。
   4. `focus_desktop_window` 增加 `SwitchToThisWindow` 回退，提高切回 BobPilot 窗口成功率。
+
+## BP-D-009：P6.5 通用视觉桌面原语、UWP 点击修复、烟熏玻璃语音 HUD 与双轴模式
+- **状态**：Accepted（2026-12-20，用户明确确认）
+- **背景**：用户在实测“换壁纸”（Windows 设置 `ApplicationFrameHost.exe`）时发现点击仅触发悬停高亮且感觉受制于预设工具；同时实拍 HUD 反馈薄白半透明胶囊与小圆标对比度过低且缺少话筒按钮。
+- **结论**：
+  1. **修复 UWP 点击被吞根因**：`spawn_desktop_click_halo` 与新的 `show_tutor_overlay` 改为纯 Win32 `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE` 穿透覆盖层（移除 `tk.Tk()`），并在 `move_and_click` 中先完成点击再播光环、加 25ms 悬停 settle 与 45ms 按下时长；窗口边界改用 `DWMWA_EXTENDED_FRAME_BOUNDS`。
+  2. **通用视觉桌面原语（不再受制于预设专用接口）**：新增 `desktop_capture_screen`、`desktop_inspect_ui`（复用浅层 UIA）、`desktop_click`（左/右/中/双击）、`desktop_drag`、`desktop_type`（Unicode）、`desktop_hotkey`（危险组合键硬拦截），并自动附带操作后验证截图与 `screen_changed` 像素差分；**微信 PC 4.0（零 UIA、零自动输入/发消息）与飞书桌面端（全禁）红线永久不变**。
+  3. **P6.5 高可读烟熏玻璃 HUD + 真语音闭环 + SSE 流式打断**：输入胶囊与小圆标改用高对比度烟熏玻璃（深色 82%–94%、浅色 86%–96%、双层描边 + 2px 图标）；新增独立话筒按钮（按住说话 PTT / 单击切换 + WebView2 `getUserMedia({echoCancellation:true})` + 斐波那契球声波联动）；替换 700ms 轮询为 SSE `/api/chat/stream` + `/api/chat/cancel`；`BrainClient` 升级为真实 Token 计费。
+  4. **正交双轴模式控件**：拆分 `control_mode`（`observe` / `tutor` / `copilot` / `auto`）与 `resource_mode`（`eco` / `balanced` / `live`），任何档位不得绕过 `ActionGate`。

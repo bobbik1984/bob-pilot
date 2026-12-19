@@ -54,7 +54,9 @@ tiers:
       - read_dom
       - page_snapshot
       - capture_window
+      - capture_screen
       - capture_roi
+      - tutor_highlight
       - wechat_capture_readonly
       - list_windows
       - focus_window
@@ -70,6 +72,10 @@ tiers:
       - save_draft
       - click_element
       - desktop_view_click
+      - desktop_click
+      - desktop_drag
+      - desktop_type
+      - desktop_key
       - desktop_scroll
       - clipboard_stage_draft
       - navigate

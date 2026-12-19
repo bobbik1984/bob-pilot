@@ -104,6 +104,60 @@ class McpServerTests(unittest.TestCase):
             server = build_mcp_server(svc)
             self.assertEqual(server.name, "bob-pilot")
 
+    def test_desktop_click_respects_observe_and_tutor_modes(self) -> None:
+        from unittest.mock import patch
+
+        from bob_pilot.executor.desktop_actuator import DesktopWindowInfo
+
+        with tempfile.TemporaryDirectory() as td:
+            svc = BobPilotMcpService(state_root=Path(td))
+            fake_win = DesktopWindowInfo(
+                hwnd=222,
+                title="Settings",
+                process_name="ApplicationFrameHost.exe",
+                pid=900,
+                left=0,
+                top=0,
+                right=1000,
+                bottom=800,
+                is_minimized=False,
+                is_foreground=True,
+            )
+            svc.set_modes(control_mode="observe", resource_mode="eco")
+            with patch("bob_pilot.mcp_server.server.get_window_info", return_value=fake_win):
+                r_obs = svc.desktop_click(x_norm=500, y_norm=500, hwnd=222)
+            self.assertFalse(r_obs["ok"])
+            self.assertEqual(r_obs["status"], "mode_observe_only")
+
+            svc.set_modes(control_mode="tutor")
+            shown: list[tuple] = []
+            with (
+                patch("bob_pilot.mcp_server.server.get_window_info", return_value=fake_win),
+                patch("bob_pilot.mcp_server.server.show_tutor_overlay", side_effect=lambda *a, **k: shown.append((a, k))),
+            ):
+                r_tut = svc.desktop_click(x_norm=500, y_norm=500, hwnd=222, target_label="个性化")
+            self.assertTrue(r_tut["ok"])
+            self.assertEqual(r_tut["status"], "tutor_guided")
+            self.assertEqual(len(shown), 1)
+
+            # Shallow UIA inspection hard-refuses WeChat.
+            wechat_win = DesktopWindowInfo(
+                hwnd=333,
+                title="微信",
+                process_name="Weixin.exe",
+                pid=901,
+                left=0,
+                top=0,
+                right=800,
+                bottom=700,
+                is_minimized=False,
+                is_foreground=True,
+            )
+            with patch("bob_pilot.mcp_server.server.get_window_info", return_value=wechat_win):
+                r_wc = svc.desktop_inspect_ui(hwnd=333)
+            self.assertFalse(r_wc["ok"])
+            self.assertEqual(r_wc["status"], "denied")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,6 @@
 # BobPilot — 当前阶段与施工合同（CURRENT_STAGE）
 
-> **当前阶段**：**P0–P6(HUD) 全部交付（旋转原子球悬浮桌宠 + Siri 式拉长单条回复 + 截屏隐身 + Alt+Space 热键 + 表格/*斜体* Markdown + 完整桌面/网页闭环）**
+> **当前阶段**：**P0–P6.5 全部交付（通用视觉桌面原语 + UWP 点击修复 + 烟熏玻璃语音 HUD + 双轴模式与穿透 Tutor 指引 + SSE 流式可取消 + 真实 Token 计费）**
 
 ## 1. 已完成里程碑
 
@@ -20,6 +20,11 @@
   - `BP-D-007` 策略放行微信只读 `desktop_view_click` 看大图与 `desktop_press_escape` 关闭（仍严禁微信 UIA 与自动发消息）
   - `desktop_list_windows` / `desktop_focus_window` / `desktop_capture_window` / `desktop_zoom_crop` / `desktop_view_click` / `desktop_scroll` / `desktop_press_escape` 7 个新工具接入 MCP 与独立循环
   - WinRT OCR 优先 `zh-Hans-CN` + 默认折叠展示；纯 DOM 安全 Markdown 渲染（零 `innerHTML`）
+- `[x]` **P6 / P6.5**：
+  - `ui/hud_window.py` + `ui/static/hud.html`（旋转斐波那契原子球桌宠、烟熏玻璃高对比度材质、2px Feather 图标、`#micBtn` 语音 PTT / 单击切换 + WebView2 原生回声消除 + 声波联动、`#modeBtn` 正交双轴模式浮层）
+  - `executor/desktop_actuator.py`（纯 Win32 穿透点击光环 & Tutor 高亮指引、`DWMWA_EXTENDED_FRAME_BOUNDS` 精确边界、先点击后光环修复 UWP 悬停问题、通用鼠标右键/拖拽/Unicode 输入/安全快捷键）
+  - `mcp_server/server.py` + `runtime/agent_loop.py`（新增 6 个通用桌面视觉工具、操作后自动附带验证截图与 `screen_changed`、旧截图滑窗压缩、连续无变化防死循环提示、SSE `/api/chat/stream` + `/api/chat/cancel`、`/api/voice/transcribe`）
+  - `router/brain_store.py`（`gemini-4-helium` 预设、真实 Token 计费、Gemini/OpenAI 语音转写）
 
 ## 2. 立即体验
 

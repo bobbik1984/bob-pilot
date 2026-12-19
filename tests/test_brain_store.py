@@ -56,7 +56,7 @@ class BrainStoreTests(unittest.TestCase):
             )
             self.assertEqual(
                 [m["id"] for m in presets["gemini"]["recommended_models"]],
-                ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon"],
+                ["gemini-4-hydrogen", "gemini-4-helium", "gemini-4-neon", "gemini-4-carbon"],
             )
             self.assertEqual(
                 [m["id"] for m in presets["deepseek"]["recommended_models"]],
@@ -167,6 +167,75 @@ class BrainStoreTests(unittest.TestCase):
             self.assertIsInstance(sent_messages[2]["content"], str)
             self.assertEqual(sent_messages[-1]["role"], "user")
             self.assertEqual(sent_messages[-1]["content"][1]["type"], "image_url")
+
+    def test_compute_usage_cost_and_transcribe_audio_mocks(self) -> None:
+        import io
+        import json
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from bob_pilot.router.brain_store import BrainClient, compute_usage_cost_usd
+        from bob_pilot.security.policy import BudgetLedger
+
+        # Gemini 4 Helium: $2/1M input, $10/1M output.
+        self.assertAlmostEqual(compute_usage_cost_usd("gemini-4-helium", 1000, 500), 0.007, places=6)
+
+        with tempfile.TemporaryDirectory() as td:
+            store = BrainConfigStore(Path(td) / "brain_config.json")
+            ledger = BudgetLedger()
+            client = BrainClient(store, ledger)
+
+            # DeepSeek reports graceful unsupported STT error.
+            store.update_config(provider="deepseek", api_key="sk-ds-fake123456")
+            r_ds = client.transcribe_audio(b"audio-bytes")
+            self.assertFalse(r_ds["ok"])
+            self.assertEqual(r_ds["status"], "stt_unsupported_provider")
+
+            # Gemini STT via header x-goog-api-key.
+            store.update_config(provider="gemini", model="gemini-4-hydrogen", api_key="AIzaFakeKey123456")
+            seen_headers: dict[str, str] = {}
+
+            class _FakeResp:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_a):
+                    return False
+
+                def read(self):
+                    return json.dumps(
+                        {
+                            "candidates": [{"content": {"parts": [{"text": "帮我换一张壁纸"}]}}],
+                            "usageMetadata": {"promptTokenCount": 500, "candidatesTokenCount": 100},
+                        }
+                    ).encode("utf-8")
+
+            def _fake_urlopen(req, timeout=30.0):
+                seen_headers.update(dict(req.header_items()))
+                self.assertNotIn("AIzaFakeKey123456", req.full_url)
+                return _FakeResp()
+
+            with patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+                r_gem = client.transcribe_audio(b"webm-fake")
+            self.assertTrue(r_gem["ok"])
+            self.assertEqual(r_gem["transcript"], "帮我换一张壁纸")
+            self.assertGreater(ledger.monthly_spend_usd, 0.0)
+
+            # OpenAI STT via audio.transcriptions.create.
+            store.update_config(provider="openai", model="gpt-6.2-sol", api_key="sk-oa-fake123456")
+
+            class _FakeOpenAI:
+                def __init__(self, **_kw):
+                    self.audio = SimpleNamespace(
+                        transcriptions=SimpleNamespace(
+                            create=lambda **_args: SimpleNamespace(text="打开系统设置")
+                        )
+                    )
+
+            with patch("openai.OpenAI", _FakeOpenAI):
+                r_oa = client.transcribe_audio(b"webm-fake")
+            self.assertTrue(r_oa["ok"])
+            self.assertEqual(r_oa["transcript"], "打开系统设置")
 
 
 if __name__ == "__main__":

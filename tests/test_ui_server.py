@@ -171,6 +171,10 @@ class UiServerTests(unittest.TestCase):
         self.assertIn("orb-fib", html)
         self.assertIn("orb-controls", html)
         self.assertIn("closeBtn", html)
+        self.assertIn("micBtn", html)
+        self.assertIn("modeBtn", html)
+        self.assertIn("cancelWorkBtn", html)
+        self.assertIn("/api/chat/stream", html)
         self.assertNotIn("orb-mist", html)
         self.assertIn("background: transparent", html)
         self.assertNotIn("Alt+Space", html)
@@ -195,6 +199,61 @@ class UiServerTests(unittest.TestCase):
         code_get, raw_get = self._req("/api/hud/prefs", token=self.app.session_token)
         self.assertEqual(code_get, 200)
         self.assertEqual(json.loads(raw_get)["theme"], "dark")
+
+    def test_modes_cancel_voice_and_sse_stream_endpoints(self) -> None:
+        import base64
+        from unittest.mock import patch
+
+        code_m, raw_m = self._req(
+            "/api/modes",
+            method="POST",
+            body={"control_mode": "tutor", "resource_mode": "eco"},
+            token=self.app.session_token,
+        )
+        self.assertEqual(code_m, 200)
+        modes = json.loads(raw_m)["modes"]
+        self.assertEqual(modes, {"control_mode": "tutor", "resource_mode": "eco"})
+        self.assertEqual(self.svc.get_modes(), {"control_mode": "tutor", "resource_mode": "eco"})
+
+        code_c, raw_c = self._req("/api/chat/cancel", method="POST", body={}, token=self.app.session_token)
+        self.assertEqual(code_c, 200)
+        self.assertTrue(json.loads(raw_c)["ok"])
+
+        with patch.object(
+            self.app.brain_client,
+            "transcribe_audio",
+            return_value={"ok": True, "transcript": "测试语音", "provider": "gemini", "model": "gemini-4-hydrogen", "cost_usd": 0.001},
+        ):
+            code_v, raw_v = self._req(
+                "/api/voice/transcribe",
+                method="POST",
+                body={"audio_base64": base64.b64encode(b"fake-webm").decode("ascii"), "mime_type": "audio/webm"},
+                token=self.app.session_token,
+            )
+        self.assertEqual(code_v, 200)
+        v_res = json.loads(raw_v)
+        self.assertTrue(v_res["ok"])
+        self.assertEqual(v_res["transcript"], "测试语音")
+
+        def _fake_run(_msg, *, on_progress=None, on_event=None, **_kw):
+            if on_progress:
+                on_progress("正在截屏查看...")
+            if on_event:
+                on_event({"type": "tool", "tool": "desktop_capture_screen", "ok": True, "status": "ok"})
+            return {"ok": True, "status": "ok", "reply": "已完成壁纸更换", "tool_events": []}
+
+        with patch.object(self.app.agent_loop, "run", side_effect=_fake_run):
+            code_s, raw_s = self._req(
+                "/api/chat/stream",
+                method="POST",
+                body={"message": "换壁纸"},
+                token=self.app.session_token,
+            )
+        self.assertEqual(code_s, 200)
+        self.assertIn("event: progress", raw_s)
+        self.assertIn("event: tool", raw_s)
+        self.assertIn("event: final", raw_s)
+        self.assertIn("已完成壁纸更换", raw_s)
 
 
 if __name__ == "__main__":

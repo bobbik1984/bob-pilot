@@ -70,6 +70,8 @@ class HudWindowPrefs:
     expanded_height: int = DEFAULT_EXPANDED_HEIGHT
     theme: str = "auto"
     lang: str = "zh"
+    control_mode: str = "copilot"
+    resource_mode: str = "balanced"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -79,6 +81,8 @@ class HudWindowPrefs:
             "expanded_height": self.expanded_height,
             "theme": self.theme,
             "lang": self.lang,
+            "control_mode": self.control_mode,
+            "resource_mode": self.resource_mode,
         }
 
 
@@ -112,6 +116,12 @@ def clamp_prefs(raw: dict[str, Any] | None) -> HudWindowPrefs:
     lang = str(data.get("lang", "zh")).lower()
     if lang not in {"zh", "en"}:
         lang = "zh"
+    control_mode = str(data.get("control_mode", "copilot")).lower()
+    if control_mode not in {"observe", "tutor", "copilot", "auto"}:
+        control_mode = "copilot"
+    resource_mode = str(data.get("resource_mode", "balanced")).lower()
+    if resource_mode not in {"eco", "balanced", "live"}:
+        resource_mode = "balanced"
 
     return HudWindowPrefs(
         x=_opt_int(data.get("x")),
@@ -120,6 +130,8 @@ def clamp_prefs(raw: dict[str, Any] | None) -> HudWindowPrefs:
         expanded_height=expanded_h,
         theme=theme,
         lang=lang,
+        control_mode=control_mode,
+        resource_mode=resource_mode,
     )
 
 
@@ -474,6 +486,26 @@ def launch_hud_window(
                 pass
             apply_hud_window_styles(hwnd, form=form)
             ensure_hwnd_on_screen(hwnd)
+            # Best-effort: grant Microphone permission to our loopback HUD inside WebView2.
+            if form is not None:
+                try:
+                    wv = getattr(form, "webview", None)
+                    core = getattr(wv, "CoreWebView2", None) if wv is not None else None
+                    if core is not None:
+                        def _on_perm(_sender: Any, args: Any) -> None:
+                            try:
+                                uri = str(getattr(args, "Uri", "") or "")
+                                kind = str(getattr(args, "PermissionKind", "") or "")
+                                if "Microphone" in kind and (
+                                    uri.startswith("http://127.0.0.1") or uri.startswith("http://localhost")
+                                ):
+                                    from Microsoft.Web.WebView2.Core import CoreWebView2PermissionState  # type: ignore[import-not-found]
+                                    args.State = CoreWebView2PermissionState.Allow
+                            except Exception:
+                                pass
+                        core.PermissionRequested += _on_perm
+                except Exception:
+                    pass
 
     def _on_shown() -> None:
         _apply_native()
