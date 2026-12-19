@@ -372,6 +372,15 @@ class HudWindowBridge:
         self._open_full_fn()
         return {"ok": True}
 
+    def close_app(self) -> dict[str, bool]:
+        self.save_geometry()
+        if self._window is not None:
+            try:
+                self._window.destroy()
+            except Exception:
+                return {"ok": False}
+        return {"ok": True}
+
     def toggle_visibility(self) -> dict[str, Any]:
         if self._window is None:
             return {"ok": False}

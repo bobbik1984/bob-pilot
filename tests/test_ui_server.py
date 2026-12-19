@@ -170,6 +170,8 @@ class UiServerTests(unittest.TestCase):
         self.assertIn("bob-atom-orb", html)
         self.assertIn("orb-fib", html)
         self.assertIn("orb-controls", html)
+        self.assertIn("closeBtn", html)
+        self.assertNotIn("orb-mist", html)
         self.assertIn("background: transparent", html)
         self.assertNotIn("Alt+Space", html)
         self.assertIn("pywebview-drag-region", html)

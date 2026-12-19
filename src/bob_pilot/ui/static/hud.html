@@ -36,11 +36,12 @@
       --warn: #a96a12;
       --orb-dot-base: #3c404a;
       --orb-dot-alert: #2776bb;
-      --orb-mist: rgba(255, 255, 255, 0.34);
-      --pill-bg: rgba(255, 255, 255, 0.68);
-      --card-bg: rgba(255, 255, 255, 0.86);
-      --dock-bg: rgba(255, 255, 255, 0.72);
-      --shadow-soft: 0 6px 20px rgba(15, 23, 42, 0.12);
+      --pill-bg: rgba(255, 255, 255, 0.32);
+      --pill-bg-focus: rgba(255, 255, 255, 0.56);
+      --card-bg: rgba(255, 255, 255, 0.78);
+      --chip-bg: rgba(255, 255, 255, 0.36);
+      --pill-border: rgba(255, 255, 255, 0.42);
+      --shadow-soft: 0 4px 16px rgba(15, 23, 42, 0.1);
       --ease: cubic-bezier(.2, .8, .2, 1);
     }
 
@@ -59,11 +60,12 @@
       --warn: #e3ad52;
       --orb-dot-base: #e2e6ef;
       --orb-dot-alert: #4da3ff;
-      --orb-mist: rgba(14, 17, 23, 0.28);
-      --pill-bg: rgba(22, 26, 34, 0.56);
-      --card-bg: rgba(22, 26, 34, 0.84);
-      --dock-bg: rgba(22, 26, 34, 0.68);
-      --shadow-soft: 0 8px 24px rgba(0, 0, 0, 0.38);
+      --pill-bg: rgba(22, 26, 34, 0.32);
+      --pill-bg-focus: rgba(22, 26, 34, 0.56);
+      --card-bg: rgba(22, 26, 34, 0.78);
+      --chip-bg: rgba(22, 26, 34, 0.40);
+      --pill-border: rgba(255, 255, 255, 0.16);
+      --shadow-soft: 0 6px 20px rgba(0, 0, 0, 0.3);
     }
 
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -115,7 +117,7 @@
       align-items: center;
       justify-content: center;
       border-radius: 50%;
-      background: radial-gradient(circle, var(--orb-mist) 0%, transparent 72%);
+      background: transparent;
       cursor: pointer;
     }
     .orb-fib {
@@ -123,27 +125,24 @@
       height: 100%;
       display: block;
       color: var(--orb-dot-base);
-      filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.16));
+      filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.2));
       transition: color 0.25s ease;
     }
     .orb[data-state="think"] .orb-fib,
     .orb[data-state="wait"] .orb-fib { color: var(--orb-dot-alert); }
     .orb[data-state="stopped"] .orb-fib { color: var(--danger); }
 
-    /* Hover-reveal icon dock using bob-bot 1.8px Feather SVG style */
+    /* Independent hover-reveal floating mini icon badges (no shared background bar) */
     .orb-controls {
       position: absolute;
       left: calc(50% + 44px);
       display: flex;
       align-items: center;
-      gap: 2px;
-      padding: 3px 5px;
-      border-radius: 999px;
-      background: var(--dock-bg);
-      backdrop-filter: blur(16px);
-      -webkit-backdrop-filter: blur(16px);
-      border: 1px solid var(--line);
-      box-shadow: var(--shadow-soft);
+      gap: 6px;
+      padding: 0;
+      background: transparent;
+      border: none;
+      box-shadow: none;
       opacity: 0;
       pointer-events: none;
       transform: translateX(-6px);
@@ -168,9 +167,16 @@
       align-items: center;
       justify-content: center;
       cursor: pointer;
-      transition: background 0.14s var(--ease), color 0.14s var(--ease);
+      transition: background 0.14s var(--ease), color 0.14s var(--ease), border-color 0.14s var(--ease);
     }
-    .icon-btn svg { width: 15px; height: 15px; }
+    .orb-controls .icon-btn {
+      background: var(--chip-bg);
+      border: 1px solid var(--pill-border);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      box-shadow: var(--shadow-soft);
+    }
+    .icon-btn svg { width: 14px; height: 14px; }
     .icon-btn:hover { background: var(--surface-2); color: var(--text); }
     .icon-btn.danger:hover { color: var(--danger); background: var(--danger-soft); }
     .icon-btn.stopped { color: var(--danger); background: var(--danger-soft); }
@@ -186,13 +192,13 @@
       background: var(--pill-bg);
       backdrop-filter: blur(18px);
       -webkit-backdrop-filter: blur(18px);
-      border: 1px solid var(--line);
+      border: 1px solid var(--pill-border);
       border-radius: 999px;
       box-shadow: var(--shadow-soft);
       transition: border-color 0.16s var(--ease), background 0.16s var(--ease);
     }
     .input-dock:focus-within {
-      background: var(--card-bg);
+      background: var(--pill-bg-focus);
       border-color: var(--accent);
     }
     .input-dock input {
@@ -375,6 +381,7 @@
         <button id="langBtn" class="icon-btn" type="button"></button>
         <button id="fullBtn" class="icon-btn" type="button"></button>
         <button id="killBtn" class="icon-btn danger" type="button"></button>
+        <button id="closeBtn" class="icon-btn danger" type="button"></button>
       </div>
     </div>
 
@@ -467,6 +474,7 @@
         lang: "切换语言 (中/EN)",
         killOn: "急停",
         killOff: "解除急停",
+        closeApp: "关闭 BobPilot",
         send: "发送",
         tracePrefix: "步骤: ",
         resumeBtn: "我已完成，继续执行",
@@ -483,6 +491,7 @@
         lang: "Switch language (EN/中)",
         killOn: "Stop",
         killOff: "Reset stop",
+        closeApp: "Close BobPilot",
         send: "Send",
         tracePrefix: "Steps: ",
         resumeBtn: "Done, Resume",
@@ -512,6 +521,7 @@
       setBtnIcon("fullBtn", "sliders", t("full"));
       const stopped = Boolean(appState && appState.kill_switch && appState.kill_switch.triggered);
       setBtnIcon("killBtn", "stop", stopped ? t("killOff") : t("killOn"));
+      setBtnIcon("closeBtn", "cross", t("closeApp"));
       setBtnIcon("copyBtn", "copy", t("copy"));
       setBtnIcon("openFullBtn", "fit", t("full"));
       setBtnIcon("shrinkBtn", "cross", t("shrink"));
@@ -918,6 +928,11 @@
       await api("/api/actions/kill-switch", "POST", { mode: triggered ? "reset" : "trigger" });
       await refreshState();
       setOrbState((appState && appState.kill_switch && appState.kill_switch.triggered) ? "stopped" : "nap");
+    };
+    document.getElementById("closeBtn").onclick = async () => {
+      const a = pyApi();
+      if (a && typeof a.close_app === "function") await a.close_app();
+      else window.close();
     };
 
     applyIconsAndI18n();
