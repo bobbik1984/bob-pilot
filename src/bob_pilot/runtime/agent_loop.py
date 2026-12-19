@@ -237,20 +237,21 @@ class StandaloneAgentLoop:
                 }
 
             # Append assistant message with tool_calls for the next turn.
-            messages.append(
-                {
-                    "role": "assistant",
-                    "content": resp.get("content", "") or None,
-                    "tool_calls": [
-                        {
-                            "id": tc["id"],
-                            "type": "function",
-                            "function": {"name": tc["name"], "arguments": tc["arguments"]},
-                        }
-                        for tc in tool_calls
-                    ],
-                }
-            )
+            assistant_msg: dict[str, Any] = {
+                "role": "assistant",
+                "content": resp.get("content", "") or None,
+                "tool_calls": [
+                    {
+                        "id": tc["id"],
+                        "type": "function",
+                        "function": {"name": tc["name"], "arguments": tc["arguments"]},
+                    }
+                    for tc in tool_calls
+                ],
+            }
+            if resp.get("reasoning_content") is not None:
+                assistant_msg["reasoning_content"] = resp["reasoning_content"]
+            messages.append(assistant_msg)
 
             for tc in tool_calls:
                 try:

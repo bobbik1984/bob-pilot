@@ -45,8 +45,8 @@ class SmartModelRouter:
         *,
         prefer_antigravity_mcp: bool = True,
         antigravity_model_hint: str = "gemini-4-neon-high",
-        openai_fast_model: str = "gpt-5.6-luna",
-        openai_strong_model: str = "gpt-5.6-terra",
+        openai_fast_model: str = "gpt-6.2-sol",
+        openai_strong_model: str = "gpt-6.3-astra",
         codex_model_hint: str = "gpt-6.3-astra",
     ) -> None:
         self.budget_ledger = budget_ledger

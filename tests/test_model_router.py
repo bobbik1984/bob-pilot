@@ -30,7 +30,12 @@ class ModelRouterTests(unittest.TestCase):
         router = SmartModelRouter(ledger)
         d1 = router.route(RoutingRequest(task_kind="vision_step", complexity="low", needs_vision=True, realtime_preferred=True))
         self.assertEqual(d1.pool, ModelPool.OPENAI_API_FAST)
+        self.assertEqual(d1.model_hint, "gpt-6.2-sol")
         self.assertFalse(d1.degraded)
+
+        d_strong = router.route(RoutingRequest(task_kind="vision_step", complexity="high", needs_vision=True, realtime_preferred=True))
+        self.assertEqual(d_strong.pool, ModelPool.OPENAI_API_STRONG)
+        self.assertEqual(d_strong.model_hint, "gpt-6.3-astra")
 
         ledger.record_spend(85.0)
         d2 = router.route(RoutingRequest(task_kind="vision_step", complexity="low", needs_vision=True, realtime_preferred=True))

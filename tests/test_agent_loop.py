@@ -49,7 +49,7 @@ class AgentLoopTests(unittest.TestCase):
                         "content": "当前本月花费为 $0.00。",
                         "tool_calls": [],
                         "provider": "openai",
-                        "model": "gpt-4o-mini",
+                        "model": "gpt-6.2-sol",
                     },
                 ]
             )
@@ -70,6 +70,35 @@ class AgentLoopTests(unittest.TestCase):
             res = loop.run("do something")
             self.assertFalse(res["ok"])
             self.assertEqual(res["status"], "emergency_stopped")
+
+    def test_tool_calling_loop_preserves_reasoning_content(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            svc = BobPilotMcpService(state_root=Path(td))
+            store = BrainConfigStore(Path(td) / "brain.json")
+            store.update_config(provider="deepseek", api_key="sk-ds-fake123456")
+            fake = _FakeBrain(
+                [
+                    {
+                        "ok": True,
+                        "content": "",
+                        "reasoning_content": "先检查预算状态。",
+                        "tool_calls": [{"id": "c1", "name": "budget_status", "arguments": "{}"}],
+                    },
+                    {
+                        "ok": True,
+                        "content": "已查完预算。",
+                        "tool_calls": [],
+                        "provider": "deepseek",
+                        "model": "deepseek-flash",
+                    },
+                ]
+            )
+            loop = StandaloneAgentLoop(svc, store, brain_client=fake)
+            res = loop.run("查预算")
+            self.assertTrue(res["ok"])
+            second_turn_msgs = fake.calls[1]["messages"]
+            assistant_msgs = [m for m in second_turn_msgs if m.get("role") == "assistant"]
+            self.assertEqual(assistant_msgs[0].get("reasoning_content"), "先检查预算状态。")
 
 
 if __name__ == "__main__":

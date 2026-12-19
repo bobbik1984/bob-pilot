@@ -31,22 +31,77 @@ BRAIN_PRESETS: dict[str, dict[str, Any]] = {
         "id": "openai",
         "label": "OpenAI API (ChatGPT)",
         "base_url": "https://api.openai.com/v1",
-        "default_model": "gpt-4o-mini",
+        "default_model": "gpt-6.2-sol",
         "supports_vision": True,
+        "recommended_models": [
+            {
+                "id": "gpt-6.2-sol",
+                "label": "GPT-6.2 Sol",
+                "tier": "recommended",
+                "supports_vision": True,
+                "hint": "均衡主力 · 视觉/Agent ($1.5/$6)",
+            },
+            {
+                "id": "gpt-6.3-astra",
+                "label": "GPT-6.3 Astra",
+                "tier": "flagship",
+                "supports_vision": True,
+                "hint": "旗舰长任务 · 多模态 ($8/$40)",
+            },
+        ],
     },
     "gemini": {
         "id": "gemini",
         "label": "Google Gemini API",
         "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
-        "default_model": "gemini-2.5-flash",
+        "default_model": "gemini-4-hydrogen",
         "supports_vision": True,
+        "recommended_models": [
+            {
+                "id": "gemini-4-hydrogen",
+                "label": "Gemini 4 Hydrogen",
+                "tier": "recommended",
+                "supports_vision": True,
+                "hint": "极速高性价比 · 视觉 ($1.5/$7.5)",
+            },
+            {
+                "id": "gemini-4-neon",
+                "label": "Gemini 4 Neon",
+                "tier": "balanced",
+                "supports_vision": True,
+                "hint": "高速均衡主力 · 视觉 ($3/$15)",
+            },
+            {
+                "id": "gemini-4-carbon",
+                "label": "Gemini 4 Carbon",
+                "tier": "flagship",
+                "supports_vision": True,
+                "hint": "旗舰深度推理 · 视觉 ($4/$20)",
+            },
+        ],
     },
     "deepseek": {
         "id": "deepseek",
         "label": "DeepSeek API",
         "base_url": "https://api.deepseek.com/v1",
-        "default_model": "deepseek-chat",
+        "default_model": "deepseek-flash",
         "supports_vision": False,
+        "recommended_models": [
+            {
+                "id": "deepseek-flash",
+                "label": "DeepSeek V4.1 Flash",
+                "tier": "recommended",
+                "supports_vision": False,
+                "hint": "Agent/工具强化 · 文本+OCR (¥1/¥2)",
+            },
+            {
+                "id": "deepseek-v4-pro",
+                "label": "DeepSeek V4 Pro",
+                "tier": "pro",
+                "supports_vision": False,
+                "hint": "高阶推理 · 文本+OCR (¥3/¥6)",
+            },
+        ],
     },
     "custom": {
         "id": "custom",
@@ -54,8 +109,13 @@ BRAIN_PRESETS: dict[str, dict[str, Any]] = {
         "base_url": "",
         "default_model": "",
         "supports_vision": True,
+        "recommended_models": [],
     },
 }
+
+_DEPRECATED_UNCONFIGURED_MODELS = frozenset(
+    {"gpt-4o-mini", "gemini-2.5-flash", "gemini-2.5-pro", "deepseek-chat"}
+)
 
 
 def mask_api_key(key: str) -> str:
@@ -98,7 +158,7 @@ def _scrub_secret(msg: str, secret: str) -> str:
 @dataclass(frozen=True)
 class BrainConfig:
     provider: str = "openai"
-    model: str = "gpt-4o-mini"
+    model: str = "gpt-6.2-sol"
     base_url: str = "https://api.openai.com/v1"
     api_key: str = ""
     supports_vision: bool = True
@@ -132,11 +192,15 @@ class BrainConfigStore:
             if provider not in BRAIN_PRESETS:
                 provider = "custom"
             preset = BRAIN_PRESETS[provider]
+            api_key = str(data.get("api_key", ""))
+            model = str(data.get("model") or preset["default_model"])
+            if not api_key and model in _DEPRECATED_UNCONFIGURED_MODELS and preset["default_model"]:
+                model = str(preset["default_model"])
             return BrainConfig(
                 provider=provider,
-                model=str(data.get("model") or preset["default_model"]),
+                model=model,
                 base_url=str(data.get("base_url") or preset["base_url"]),
-                api_key=str(data.get("api_key", "")),
+                api_key=api_key,
                 supports_vision=bool(data.get("supports_vision", preset["supports_vision"])),
             )
         except (OSError, ValueError, TypeError):
@@ -273,13 +337,17 @@ class BrainClient:
                     }
                 )
             self.budget_ledger.record_spend(estimated_cost_usd)
-            return {
+            result: dict[str, Any] = {
                 "ok": True,
                 "content": str(choice.content or ""),
                 "tool_calls": tool_calls,
                 "provider": cfg.provider,
                 "model": cfg.model,
             }
+            reasoning_content = getattr(choice, "reasoning_content", None)
+            if reasoning_content is not None:
+                result["reasoning_content"] = reasoning_content
+            return result
         except Exception as exc:
             return {"ok": False, "error": _scrub_secret(str(exc), cfg.api_key)}
 

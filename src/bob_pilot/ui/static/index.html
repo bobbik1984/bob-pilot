@@ -252,6 +252,20 @@
 
     .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
     .muted { font-size: 12px; color: var(--text-tertiary); }
+    .model-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+    .chip {
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      background: var(--bg-primary);
+      border: 1px solid var(--border-subtle);
+      color: var(--text-secondary);
+    }
+    .chip.active {
+      border-color: var(--accent-primary);
+      color: var(--accent-primary);
+      font-weight: 600;
+    }
   </style>
 </head>
 <body>
@@ -303,6 +317,8 @@
           <span id="lblModel"></span>
           <input id="modelInput" type="text" />
         </label>
+        <div id="modelChips" class="model-chips"></div>
+        <div id="modelHint" class="muted"></div>
         <label>
           <span id="lblBaseUrl"></span>
           <input id="baseUrlInput" type="text" />
@@ -362,6 +378,9 @@
         resumeBtn: "我已完成，继续执行",
         noKey: "未配置 Key",
         hasKey: "已配置",
+        visionYes: "支持视觉读图（可直接看微信/桌面截图）",
+        visionNo: "纯文本 + 本地 OCR 模式（不直接传图）",
+        recommendedLabel: "推荐模型快捷选择",
       },
       en: {
         settings: "Settings / Brain",
@@ -390,6 +409,9 @@
         resumeBtn: "Done, Resume",
         noKey: "No Key",
         hasKey: "Configured",
+        visionYes: "Vision supported (can inspect screenshots)",
+        visionNo: "Text + local OCR mode (no image upload)",
+        recommendedLabel: "Quick-pick recommended models",
       }
     };
 
@@ -439,7 +461,13 @@
       document.getElementById("pluginSecTitle").textContent = t("pluginSec");
       document.getElementById("pluginDesc").textContent = t("pluginDesc");
       document.getElementById("langBtn").textContent = lang === "zh" ? "EN" : "中";
-      if (appState) renderHeader(appState);
+      if (appState) {
+        renderHeader(appState);
+        renderModelChips(
+          document.getElementById("providerSelect").value || (appState.brain && appState.brain.provider) || "",
+          document.getElementById("modelInput").value
+        );
+      }
     }
 
     function renderHeader(st) {
@@ -451,6 +479,43 @@
       document.getElementById("brainBadge").textContent = `${brain.provider || "--"} / ${brain.model || "--"} (${brain.has_key ? t("hasKey") : t("noKey")})`;
       const bud = st.budget || {};
       document.getElementById("budgetBadge").textContent = `$${Number(bud.monthly_spend_usd || 0).toFixed(2)} / $${bud.monthly_hard_stop_usd || 95}`;
+    }
+
+    function renderModelChips(providerId, currentModel) {
+      const chipsWrap = document.getElementById("modelChips");
+      const hintEl = document.getElementById("modelHint");
+      chipsWrap.replaceChildren();
+      const presets = (appState && appState.brain && appState.brain.presets) || [];
+      const preset = presets.find((p) => p.id === providerId);
+      const recs = (preset && preset.recommended_models) || [];
+      const activeModel = (currentModel || "").trim();
+      let matched = null;
+
+      if (recs.length) {
+        chipsWrap.setAttribute("aria-label", t("recommendedLabel"));
+      } else {
+        chipsWrap.removeAttribute("aria-label");
+      }
+
+      for (const m of recs) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = m.id === activeModel ? "chip active" : "chip";
+        btn.textContent = m.label || m.id;
+        btn.title = m.hint ? `${m.id} — ${m.hint}` : m.id;
+        if (m.id === activeModel) matched = m;
+        btn.onclick = () => {
+          document.getElementById("modelInput").value = m.id;
+          renderModelChips(providerId, m.id);
+        };
+        chipsWrap.appendChild(btn);
+      }
+
+      const visionSupported = matched
+        ? Boolean(matched.supports_vision)
+        : Boolean(preset ? preset.supports_vision : true);
+      const visionText = visionSupported ? t("visionYes") : t("visionNo");
+      hintEl.textContent = matched && matched.hint ? `${matched.hint} · ${visionText}` : visionText;
     }
 
     function populateSettings(st) {
@@ -469,6 +534,7 @@
       document.getElementById("apiKeyInput").value = "";
       document.getElementById("keyStatus").textContent = brain.has_key ? `${t("hasKey")}: ${brain.key_masked}` : t("noKey");
       document.getElementById("pluginSnippet").textContent = (st.plugins && st.plugins.deepseek_harness) || "";
+      renderModelChips(brain.provider || "", brain.model || "");
     }
 
     async function refreshState() {
@@ -569,8 +635,13 @@
       if (found) {
         document.getElementById("modelInput").value = found.default_model || "";
         document.getElementById("baseUrlInput").value = found.base_url || "";
+        renderModelChips(found.id, found.default_model || "");
       }
     };
+
+    document.getElementById("modelInput").addEventListener("input", (e) => {
+      renderModelChips(document.getElementById("providerSelect").value, e.target.value);
+    });
 
     document.getElementById("saveBrainBtn").onclick = async () => {
       const payload = {

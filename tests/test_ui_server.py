@@ -70,6 +70,8 @@ class UiServerTests(unittest.TestCase):
         self.assertEqual(code_ok, 200)
         st = json.loads(raw)
         self.assertIn("brain", st)
+        self.assertEqual(st["brain"]["model"], "gpt-6.2-sol")
+        self.assertTrue(all("recommended_models" in p for p in st["brain"]["presets"]))
         self.assertIn("deepseek_harness", st["plugins"])
 
     def test_brain_update_masks_key_and_kill_switch_toggles(self) -> None:
