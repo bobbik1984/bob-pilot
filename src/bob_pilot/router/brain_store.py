@@ -310,13 +310,25 @@ class BrainClient:
             if image_png_bytes and cfg.supports_vision and req_messages:
                 shrunk = _shrink_png_for_vision(image_png_bytes, max_long_edge=1280)
                 b64 = base64.b64encode(shrunk).decode("ascii")
-                last = dict(req_messages[-1])
-                text_part = str(last.get("content", ""))
-                last["content"] = [
-                    {"type": "text", "text": text_part},
-                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
-                ]
-                req_messages[-1] = last
+                img_part = {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}}
+                if req_messages[-1].get("role") == "user":
+                    last = dict(req_messages[-1])
+                    text_part = str(last.get("content", ""))
+                    last["content"] = [{"type": "text", "text": text_part}, img_part]
+                    req_messages[-1] = last
+                else:
+                    req_messages.append(
+                        {
+                            "role": "user",
+                            "content": [
+                                {
+                                    "type": "text",
+                                    "text": "以下是刚获取的窗口截图，请结合上方工具返回结果回答用户的问题。",
+                                },
+                                img_part,
+                            ],
+                        }
+                    )
 
             from openai import OpenAI
 
@@ -329,13 +341,19 @@ class BrainClient:
             choice = resp.choices[0].message
             tool_calls = []
             for tc in getattr(choice, "tool_calls", None) or []:
-                tool_calls.append(
-                    {
-                        "id": str(tc.id),
-                        "name": str(tc.function.name),
-                        "arguments": str(tc.function.arguments or "{}"),
-                    }
-                )
+                tc_dict: dict[str, Any] = {
+                    "id": str(tc.id),
+                    "name": str(tc.function.name),
+                    "arguments": str(tc.function.arguments or "{}"),
+                }
+                tc_extra = getattr(tc, "extra_content", None)
+                if tc_extra is None:
+                    model_extra = getattr(tc, "model_extra", None)
+                    if isinstance(model_extra, dict):
+                        tc_extra = model_extra.get("extra_content")
+                if tc_extra is not None:
+                    tc_dict["extra_content"] = tc_extra
+                tool_calls.append(tc_dict)
             self.budget_ledger.record_spend(estimated_cost_usd)
             result: dict[str, Any] = {
                 "ok": True,
@@ -344,9 +362,23 @@ class BrainClient:
                 "provider": cfg.provider,
                 "model": cfg.model,
             }
+            if hasattr(choice, "model_dump"):
+                dumped = choice.model_dump(exclude_none=True)
+                if isinstance(dumped, dict) and dumped:
+                    dumped["role"] = "assistant"
+                    if dumped.get("annotations") == []:
+                        dumped.pop("annotations", None)
+                    result["assistant_message"] = dumped
             reasoning_content = getattr(choice, "reasoning_content", None)
             if reasoning_content is not None:
                 result["reasoning_content"] = reasoning_content
+            choice_extra = getattr(choice, "extra_content", None)
+            if choice_extra is None:
+                choice_model_extra = getattr(choice, "model_extra", None)
+                if isinstance(choice_model_extra, dict):
+                    choice_extra = choice_model_extra.get("extra_content")
+            if choice_extra is not None:
+                result["extra_content"] = choice_extra
             return result
         except Exception as exc:
             return {"ok": False, "error": _scrub_secret(str(exc), cfg.api_key)}

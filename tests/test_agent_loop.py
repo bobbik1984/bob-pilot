@@ -100,6 +100,111 @@ class AgentLoopTests(unittest.TestCase):
             assistant_msgs = [m for m in second_turn_msgs if m.get("role") == "assistant"]
             self.assertEqual(assistant_msgs[0].get("reasoning_content"), "先检查预算状态。")
 
+    def test_tool_calling_loop_preserves_gemini_thought_signature(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            svc = BobPilotMcpService(state_root=Path(td))
+            store = BrainConfigStore(Path(td) / "brain.json")
+            store.update_config(provider="gemini", model="gemini-4-hydrogen", api_key="AIzaFake123456")
+            sig_payload = {"google": {"thought_signature": "SIG_GEMINI_4"}}
+            fake = _FakeBrain(
+                [
+                    {
+                        "ok": True,
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "c1",
+                                "name": "budget_status",
+                                "arguments": "{}",
+                                "extra_content": sig_payload,
+                            }
+                        ],
+                    },
+                    {
+                        "ok": True,
+                        "content": "完成。",
+                        "tool_calls": [],
+                        "provider": "gemini",
+                        "model": "gemini-4-hydrogen",
+                    },
+                ]
+            )
+            loop = StandaloneAgentLoop(svc, store, brain_client=fake)
+            res = loop.run("查预算")
+            self.assertTrue(res["ok"])
+            assistant_msgs = [m for m in fake.calls[1]["messages"] if m.get("role") == "assistant"]
+            self.assertEqual(assistant_msgs[0]["tool_calls"][0]["extra_content"], sig_payload)
+
+            # Also verify verbatim `assistant_message` passthrough when provided.
+            raw_assistant = {
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "id": "c2",
+                        "type": "function",
+                        "function": {"name": "budget_status", "arguments": "{}"},
+                        "extra_content": {"google": {"thought_signature": "SIG_VERBATIM"}},
+                    }
+                ],
+            }
+            fake2 = _FakeBrain(
+                [
+                    {
+                        "ok": True,
+                        "content": "",
+                        "tool_calls": [{"id": "c2", "name": "budget_status", "arguments": "{}"}],
+                        "assistant_message": raw_assistant,
+                    },
+                    {"ok": True, "content": "完成。", "tool_calls": []},
+                ]
+            )
+            res2 = StandaloneAgentLoop(svc, store, brain_client=fake2).run("再查一次")
+            self.assertTrue(res2["ok"])
+            assistant_msgs2 = [m for m in fake2.calls[1]["messages"] if m.get("role") == "assistant"]
+            self.assertEqual(assistant_msgs2[0], raw_assistant)
+
+    def test_wechat_capture_tool_attaches_screenshot_to_next_turn(self) -> None:
+        from unittest.mock import patch
+
+        from bob_pilot.perception.wechat_copilot import CaptureResult
+
+        with tempfile.TemporaryDirectory() as td:
+            svc = BobPilotMcpService(state_root=Path(td))
+            store = BrainConfigStore(Path(td) / "brain.json")
+            store.update_config(provider="gemini", model="gemini-4-hydrogen", api_key="AIzaFake123456")
+
+            def _fake_capture(**_kwargs):
+                svc._last_wechat_capture = CaptureResult(
+                    ok=True,
+                    message="captured_in_memory",
+                    window_title="微信",
+                    width=200,
+                    height=100,
+                    png_bytes=b"\x89PNG-wechat",
+                )
+                return {"ok": True, "width": 200, "height": 100, "bytes": 11, "saved_to_disk": False, "ocr_text": "你好"}
+
+            fake = _FakeBrain(
+                [
+                    {
+                        "ok": True,
+                        "content": "",
+                        "tool_calls": [{"id": "wc1", "name": "wechat_capture_readonly", "arguments": "{}"}],
+                    },
+                    {
+                        "ok": True,
+                        "content": "最后一句话是你好，图片已看到。",
+                        "tool_calls": [],
+                    },
+                ]
+            )
+            loop = StandaloneAgentLoop(svc, store, brain_client=fake)
+            with patch.object(svc, "wechat_capture_readonly", side_effect=_fake_capture):
+                res = loop.run("看看我微信里当前对话")
+            self.assertTrue(res["ok"])
+            self.assertFalse(fake.calls[0]["has_image"])
+            self.assertTrue(fake.calls[1]["has_image"])
+
 
 if __name__ == "__main__":
     unittest.main()

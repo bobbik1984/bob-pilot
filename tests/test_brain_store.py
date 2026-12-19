@@ -99,6 +99,75 @@ class BrainStoreTests(unittest.TestCase):
             )
             self.assertEqual(store.load().model, "gpt-4o-mini")
 
+    def test_chat_with_tools_preserves_thought_signature_and_appends_user_image_after_tool(self) -> None:
+        import io
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from openai.types.chat import ChatCompletionMessage
+        from PIL import Image
+
+        from bob_pilot.router.brain_store import BrainClient
+        from bob_pilot.security.policy import BudgetLedger
+
+        img = Image.new("RGB", (64, 64), color=(10, 20, 30))
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        png_bytes = buf.getvalue()
+
+        captured_kwargs: list[dict] = []
+        fake_msg = ChatCompletionMessage.model_validate(
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "call_sig_1",
+                        "type": "function",
+                        "function": {"name": "wechat_capture_readonly", "arguments": "{}"},
+                        "extra_content": {"google": {"thought_signature": "SIG_XYZ_999"}},
+                    }
+                ],
+            }
+        )
+
+        class _FakeCompletions:
+            def create(self, **kwargs):
+                captured_kwargs.append(kwargs)
+                return SimpleNamespace(choices=[SimpleNamespace(message=fake_msg)])
+
+        class _FakeOpenAI:
+            def __init__(self, **_kwargs):
+                self.chat = SimpleNamespace(completions=_FakeCompletions())
+
+        with tempfile.TemporaryDirectory() as td:
+            store = BrainConfigStore(Path(td) / "brain_config.json")
+            store.update_config(provider="gemini", model="gemini-4-hydrogen", api_key="AIzaFakeKey123456")
+            client = BrainClient(store, BudgetLedger())
+            messages = [
+                {"role": "system", "content": "sys"},
+                {"role": "user", "content": "看微信"},
+                {"role": "tool", "tool_call_id": "call_0", "content": "{\"ok\": true}"},
+            ]
+            with patch("openai.OpenAI", _FakeOpenAI):
+                res = client.chat_with_tools(messages, image_png_bytes=png_bytes)
+
+            self.assertTrue(res["ok"])
+            self.assertEqual(
+                res["tool_calls"][0]["extra_content"]["google"]["thought_signature"],
+                "SIG_XYZ_999",
+            )
+            self.assertEqual(
+                res["assistant_message"]["tool_calls"][0]["extra_content"]["google"]["thought_signature"],
+                "SIG_XYZ_999",
+            )
+            sent_messages = captured_kwargs[0]["messages"]
+            # Must NOT mutate the `role: "tool"` message; must append a new `role: "user"` multimodal message.
+            self.assertEqual(sent_messages[2]["role"], "tool")
+            self.assertIsInstance(sent_messages[2]["content"], str)
+            self.assertEqual(sent_messages[-1]["role"], "user")
+            self.assertEqual(sent_messages[-1]["content"][1]["type"], "image_url")
+
 
 if __name__ == "__main__":
     unittest.main()
