@@ -324,6 +324,67 @@ class GlobalHotkeyListener:
                 pass
 
 
+def sample_backdrop_luma(hwnd: int, *, offset_px: int = 10) -> float | None:
+    """Sample average relative luminance (0..1) just outside the HUD window perimeter."""
+    if sys.platform != "win32" or not hwnd:
+        return None
+    target = int(hwnd)
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    gdi32 = ctypes.windll.gdi32
+    user32.GetDC.argtypes = [wintypes.HWND]
+    user32.GetDC.restype = wintypes.HDC
+    user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+    user32.ReleaseDC.restype = ctypes.c_int
+    gdi32.GetPixel.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
+    gdi32.GetPixel.restype = wintypes.COLORREF
+
+    class _RECT(ctypes.Structure):
+        _fields_ = [
+            ("left", ctypes.c_long),
+            ("top", ctypes.c_long),
+            ("right", ctypes.c_long),
+            ("bottom", ctypes.c_long),
+        ]
+
+    rect = _RECT()
+    if not user32.GetWindowRect(ctypes.c_void_p(target), ctypes.byref(rect)):
+        return None
+    sw = max(1, int(user32.GetSystemMetrics(0) or 1920))
+    sh = max(1, int(user32.GetSystemMetrics(1) or 1080))
+    l, t, r, b = int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)
+    mx, my = (l + r) // 2, (t + b) // 2
+    pad = max(4, int(offset_px))
+    pts = [
+        (l - pad, t - pad), (mx, t - pad), (r + pad, t - pad),
+        (l - pad, my), (r + pad, my),
+        (l - pad, b + pad), (mx, b + pad), (r + pad, b + pad),
+    ]
+    hdc = user32.GetDC(None)
+    if not hdc:
+        return None
+    lumas: list[float] = []
+    try:
+        for px, py in pts:
+            cx = max(0, min(sw - 1, px))
+            cy = max(0, min(sh - 1, py))
+            col = int(gdi32.GetPixel(hdc, cx, cy))
+            if col == -1 or col == 0xFFFFFFFF:
+                continue
+            red = col & 0xFF
+            green = (col >> 8) & 0xFF
+            blue = (col >> 16) & 0xFF
+            lumas.append((0.299 * red + 0.587 * green + 0.114 * blue) / 255.0)
+    except Exception:
+        return None
+    finally:
+        user32.ReleaseDC(None, hdc)
+    if not lumas:
+        return None
+    return sum(lumas) / len(lumas)
+
+
 class HudWindowBridge:
     """JS-callable API exposed inside hud.html as `window.pywebview.api`."""
 
@@ -333,6 +394,7 @@ class HudWindowBridge:
         prefs_getter: Callable[[], dict[str, Any]],
         prefs_saver: Callable[[dict[str, Any]], None],
         open_full_fn: Callable[[], None],
+        open_settings_fn: Callable[[], None] | None = None,
     ) -> None:
         self._window: Any = None
         self._mode: str = "compact"
@@ -340,6 +402,7 @@ class HudWindowBridge:
         self._prefs_getter = prefs_getter
         self._prefs_saver = prefs_saver
         self._open_full_fn = open_full_fn
+        self._open_settings_fn = open_settings_fn or open_full_fn
 
     def attach(self, window: Any) -> None:
         self._window = window
@@ -383,6 +446,21 @@ class HudWindowBridge:
     def open_full_window(self) -> dict[str, bool]:
         self._open_full_fn()
         return {"ok": True}
+
+    def open_settings_window(self) -> dict[str, bool]:
+        self._open_settings_fn()
+        return {"ok": True}
+
+    def probe_backdrop_luma(self) -> dict[str, Any]:
+        hwnd = _ACTIVE_HUD_HWND or _find_hud_hwnd("BobPilot HUD")
+        val = sample_backdrop_luma(hwnd) if hwnd else None
+        if val is None:
+            return {"ok": False, "luma": None, "suggested_theme": None}
+        return {
+            "ok": True,
+            "luma": round(val, 3),
+            "suggested_theme": "dark" if val < 0.48 else "light",
+        }
 
     def close_app(self) -> dict[str, bool]:
         self.save_geometry()
@@ -446,6 +524,7 @@ def launch_hud_window(
         prefs_getter=prefs_getter,
         prefs_saver=prefs_saver,
         open_full_fn=lambda: open_full_fn(full_url),
+        open_settings_fn=lambda: open_full_fn(f"{full_url}?settings=1"),
     )
 
     os.environ["WEBVIEW2_DEFAULT_BACKGROUND_COLOR"] = "0"

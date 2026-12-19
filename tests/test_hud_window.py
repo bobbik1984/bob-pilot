@@ -69,6 +69,21 @@ class HudWindowTests(unittest.TestCase):
             expected_w = int(round(phys_w / scale))
             self.assertEqual(lw, expected_w)
 
+    def test_bridge_probe_backdrop_luma_returns_valid_dict(self) -> None:
+        from bob_pilot.ui.hud_window import HudWindowBridge
+
+        bridge = HudWindowBridge(
+            prefs_getter=lambda: {},
+            prefs_saver=lambda _p: None,
+            open_full_fn=lambda: None,
+            open_settings_fn=lambda: None,
+        )
+        res = bridge.probe_backdrop_luma()
+        self.assertIsInstance(res, dict)
+        self.assertIn("ok", res)
+        self.assertIn("luma", res)
+        self.assertIn("suggested_theme", res)
+
 
 if __name__ == "__main__":
     unittest.main()

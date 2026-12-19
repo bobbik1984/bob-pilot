@@ -26,25 +26,28 @@
       --surface: #ffffff;
       --surface-2: #eef0f6;
       --surface-3: #e2e6ef;
-      --text: #171c28;
-      --muted: #5a6478;
-      --line: rgba(23, 28, 40, 0.12);
+      --text: #101520;
+      --muted: #4c566a;
+      --line: rgba(16, 21, 32, 0.14);
       --accent: #2f6bff;
       --accent-soft: #e8efff;
       --danger: #d64545;
-      --danger-soft: rgba(214, 69, 69, 0.14);
+      --danger-soft: rgba(214, 69, 69, 0.16);
       --warn: #a96a12;
-      --orb-dot-base: #2d3340;
+      --orb-dot-base: #1f2533;
+      --orb-dot-rim: rgba(255, 255, 255, 0.78);
       --orb-dot-alert: #2776bb;
       --orb-dot-listen: #2f6bff;
-      --pill-bg: rgba(248, 250, 254, 0.86);
-      --pill-bg-focus: rgba(255, 255, 255, 0.96);
-      --card-bg: rgba(255, 255, 255, 0.92);
-      --chip-bg: rgba(248, 250, 254, 0.88);
-      --pill-border: rgba(23, 28, 40, 0.22);
-      --icon-fg: #171c28;
-      --placeholder: #424c60;
-      --shadow-soft: 0 0 0 1px rgba(255, 255, 255, 0.72), 0 6px 20px rgba(15, 23, 42, 0.18);
+      --pill-bg: rgba(255, 255, 255, 0.90);
+      --pill-bg-focus: rgba(255, 255, 255, 0.98);
+      --card-bg: rgba(255, 255, 255, 0.94);
+      --chip-bg: rgba(255, 255, 255, 0.92);
+      --pill-border: rgba(16, 21, 32, 0.24);
+      --pill-border-wake: rgba(47, 107, 255, 0.65);
+      --icon-fg: #141a26;
+      --placeholder: #455066;
+      --shadow-soft: 0 0 0 1px rgba(255, 255, 255, 0.8), 0 6px 18px rgba(15, 23, 42, 0.18);
+      --wake-glow: 0 0 0 1px rgba(255, 255, 255, 0.9), 0 0 0 3px rgba(47, 107, 255, 0.22), 0 10px 26px rgba(15, 23, 42, 0.24);
       --ease: cubic-bezier(.2, .8, .2, 1);
     }
 
@@ -53,25 +56,28 @@
       --surface: #161a22;
       --surface-2: #1f242e;
       --surface-3: #2b313d;
-      --text: #eef2fa;
-      --muted: #b8c2d4;
+      --text: #f5f8ff;
+      --muted: #c0cadc;
       --line: rgba(255, 255, 255, 0.18);
-      --accent: #5584ff;
-      --accent-soft: rgba(85, 132, 255, 0.22);
+      --accent: #5c8aff;
+      --accent-soft: rgba(92, 138, 255, 0.24);
       --danger: #f47c78;
-      --danger-soft: rgba(244, 124, 120, 0.22);
+      --danger-soft: rgba(244, 124, 120, 0.24);
       --warn: #ebb559;
-      --orb-dot-base: #eef2fa;
+      --orb-dot-base: #f2f6ff;
+      --orb-dot-rim: rgba(10, 14, 22, 0.68);
       --orb-dot-alert: #5caaff;
       --orb-dot-listen: #4da3ff;
-      --pill-bg: rgba(18, 22, 30, 0.82);
-      --pill-bg-focus: rgba(18, 22, 30, 0.94);
-      --card-bg: rgba(18, 22, 30, 0.90);
-      --chip-bg: rgba(20, 24, 34, 0.84);
-      --pill-border: rgba(255, 255, 255, 0.24);
-      --icon-fg: #eef2fa;
-      --placeholder: #b8c2d4;
-      --shadow-soft: 0 0 0 1px rgba(0, 0, 0, 0.55), 0 8px 24px rgba(0, 0, 0, 0.44);
+      --pill-bg: rgba(18, 22, 30, 0.86);
+      --pill-bg-focus: rgba(18, 22, 30, 0.97);
+      --card-bg: rgba(18, 22, 30, 0.93);
+      --chip-bg: rgba(22, 27, 37, 0.90);
+      --pill-border: rgba(255, 255, 255, 0.28);
+      --pill-border-wake: rgba(96, 152, 255, 0.85);
+      --icon-fg: #f0f4fc;
+      --placeholder: #c7d1e3;
+      --shadow-soft: 0 0 0 1px rgba(0, 0, 0, 0.58), 0 8px 22px rgba(0, 0, 0, 0.45);
+      --wake-glow: 0 0 0 1px rgba(255, 255, 255, 0.36), 0 0 0 3px rgba(96, 152, 255, 0.28), 0 10px 28px rgba(0, 0, 0, 0.52);
     }
 
     @media (forced-colors: active) {
@@ -138,13 +144,17 @@
       border-radius: 50%;
       background: transparent;
       cursor: pointer;
+      opacity: 0.86;
+      transition: opacity 0.2s var(--ease), transform 0.2s var(--ease);
     }
+    .shell:hover .orb,
+    .shell.awake .orb,
+    .shell:focus-within .orb { opacity: 1; }
     .orb-fib {
       width: 100%;
       height: 100%;
       display: block;
       color: var(--orb-dot-base);
-      filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.32));
       transition: color 0.25s ease;
     }
     .orb[data-state="think"] .orb-fib,
@@ -152,28 +162,38 @@
     .orb[data-state="listen"] .orb-fib { color: var(--orb-dot-listen); }
     .orb[data-state="stopped"] .orb-fib { color: var(--danger); }
 
-    /* Independent hover-reveal floating mini icon badges (no shared background bar) */
+    /* Symmetrical minimal hover-reveal side buttons (Left: Stop, Right: Close) */
     .orb-controls {
       position: absolute;
-      left: calc(50% + 44px);
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      padding: 0;
-      background: transparent;
-      border: none;
-      box-shadow: none;
-      opacity: 0;
+      inset: 0;
       pointer-events: none;
-      transform: translateX(-6px);
-      transition: opacity 0.2s var(--ease), transform 0.2s var(--ease);
+      opacity: 0;
+      transition: opacity 0.2s var(--ease);
     }
     .orb-stage:hover .orb-controls,
     .orb-stage:focus-within .orb-controls,
-    .orb-controls.pinned {
-      opacity: 1;
+    .orb-controls.pinned { opacity: 1; }
+    .orb-controls .mini-side {
+      position: absolute;
+      top: 50%;
+      width: 22px;
+      height: 22px;
+      transform: translateY(-50%) scale(0.92);
+      background: var(--chip-bg);
+      border: 1px solid var(--pill-border);
+      box-shadow: var(--shadow-soft);
+      color: var(--icon-fg);
+      pointer-events: none;
+      transition: opacity 0.18s var(--ease), transform 0.18s var(--ease), background 0.14s var(--ease), color 0.14s var(--ease);
+    }
+    .orb-controls .mini-side svg { width: 11px; height: 11px; }
+    .orb-controls .mini-side.left { left: calc(50% - 68px); }
+    .orb-controls .mini-side.right { left: calc(50% + 46px); }
+    .orb-stage:hover .orb-controls .mini-side,
+    .orb-stage:focus-within .orb-controls .mini-side,
+    .orb-controls.pinned .mini-side {
+      transform: translateY(-50%) scale(1);
       pointer-events: auto;
-      transform: translateX(0);
     }
 
     .icon-btn {
@@ -189,21 +209,13 @@
       cursor: pointer;
       transition: background 0.14s var(--ease), color 0.14s var(--ease), border-color 0.14s var(--ease), transform 0.1s var(--ease);
     }
-    .orb-controls .icon-btn {
-      background: var(--chip-bg);
-      border: 1px solid var(--pill-border);
-      backdrop-filter: blur(12px);
-      -webkit-backdrop-filter: blur(12px);
-      box-shadow: var(--shadow-soft);
-      color: var(--icon-fg);
-    }
     .icon-btn svg { width: 14px; height: 14px; }
     .icon-btn:hover { background: var(--surface-2); color: var(--text); }
     .icon-btn.active { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
     .icon-btn.danger:hover { color: var(--danger); background: var(--danger-soft); }
     .icon-btn.stopped { color: var(--danger); background: var(--danger-soft); }
 
-    /* High-contrast smoked-glass command pill */
+    /* High-contrast self-inverted command pill: calm at rest, wakes brightly on hover/typing */
     .input-dock {
       width: min(360px, 100%);
       flex-shrink: 0;
@@ -212,16 +224,20 @@
       gap: 4px;
       padding: 6px 8px 6px 15px;
       background: var(--pill-bg);
-      backdrop-filter: blur(18px);
-      -webkit-backdrop-filter: blur(18px);
       border: 1px solid var(--pill-border);
       border-radius: 999px;
       box-shadow: var(--shadow-soft);
-      transition: border-color 0.16s var(--ease), background 0.16s var(--ease);
+      opacity: 0.78;
+      transition: opacity 0.18s var(--ease), border-color 0.18s var(--ease), background 0.18s var(--ease), box-shadow 0.18s var(--ease);
     }
+    .shell:hover .input-dock,
+    .shell.awake .input-dock,
+    .input-dock:hover,
     .input-dock:focus-within {
+      opacity: 1;
       background: var(--pill-bg-focus);
-      border-color: var(--accent);
+      border-color: var(--pill-border-wake);
+      box-shadow: var(--wake-glow);
     }
     .input-dock input {
       flex: 1;
@@ -471,12 +487,8 @@
       </div>
 
       <div id="orbControls" class="orb-controls">
-        <button id="modeBtn" class="icon-btn" type="button"></button>
-        <button id="themeBtn" class="icon-btn" type="button"></button>
-        <button id="langBtn" class="icon-btn" type="button"></button>
-        <button id="fullBtn" class="icon-btn" type="button"></button>
-        <button id="killBtn" class="icon-btn danger" type="button"></button>
-        <button id="closeBtn" class="icon-btn danger" type="button"></button>
+        <button id="killBtn" class="icon-btn mini-side left danger" type="button"></button>
+        <button id="closeBtn" class="icon-btn mini-side right danger" type="button"></button>
       </div>
     </div>
 
@@ -487,7 +499,10 @@
       <button id="sendBtn" class="send-btn" type="button"></button>
     </div>
 
-    <div id="modePopover" class="mode-popover">
+    <div id="ctxMenu" class="mode-popover">
+      <div class="mode-row">
+        <button id="ctxSettingsBtn" class="mode-seg" type="button">打开设置 / 主面板</button>
+      </div>
       <div class="mode-row">
         <span class="mode-label" id="modeCtrlLbl">权限</span>
         <button class="mode-seg" data-control-mode="observe" type="button">只看</button>
@@ -500,6 +515,17 @@
         <button class="mode-seg" data-resource-mode="eco" type="button">节省</button>
         <button class="mode-seg" data-resource-mode="balanced" type="button">均衡</button>
         <button class="mode-seg" data-resource-mode="live" type="button">实时</button>
+      </div>
+      <div class="mode-row">
+        <span class="mode-label" id="modeThemeLbl">外观</span>
+        <button class="mode-seg" data-theme-choice="auto" type="button">自适应</button>
+        <button class="mode-seg" data-theme-choice="dark" type="button">深色</button>
+        <button class="mode-seg" data-theme-choice="light" type="button">浅色</button>
+      </div>
+      <div class="mode-row">
+        <span class="mode-label" id="modeLangLbl">语言</span>
+        <button class="mode-seg" data-lang-choice="zh" type="button">中文</button>
+        <button class="mode-seg" data-lang-choice="en" type="button">EN</button>
       </div>
     </div>
 
@@ -678,10 +704,6 @@
       }
       setBtnIcon("sendBtn", "send", t("send"));
       setBtnIcon("micBtn", "mic", isRecording ? t("micStop") : t("mic"));
-      setBtnIcon("modeBtn", "layers", t("modes"));
-      setBtnIcon("themeBtn", isDarkNow() ? "sun" : "moon", t("theme"));
-      setBtnIcon("langBtn", "globe", t("lang"));
-      setBtnIcon("fullBtn", "sliders", t("full"));
       const stopped = Boolean(appState && appState.kill_switch && appState.kill_switch.triggered);
       setBtnIcon("killBtn", "stop", stopped ? t("killOff") : t("killOn"));
       setBtnIcon("closeBtn", "cross", t("closeApp"));
@@ -690,8 +712,11 @@
       setBtnIcon("openFullBtn", "fit", t("full"));
       setBtnIcon("shrinkBtn", "cross", t("shrink"));
       setBtnIcon("toggleReplyBtn", isExpanded ? "up" : "down", t("shrink"));
+      document.getElementById("ctxSettingsBtn").textContent = lang === "zh" ? "打开设置 / 主面板" : "Open Settings / Panel";
       document.getElementById("modeCtrlLbl").textContent = t("ctrlLabel");
       document.getElementById("modeResLbl").textContent = t("resLabel");
+      document.getElementById("modeThemeLbl").textContent = lang === "zh" ? "外观" : "Theme";
+      document.getElementById("modeLangLbl").textContent = lang === "zh" ? "语言" : "Lang";
       document.querySelectorAll(".mode-seg[data-control-mode]").forEach((btn) => {
         const m = btn.dataset.controlMode;
         btn.textContent = t("modeNames")[m] || m;
@@ -701,6 +726,17 @@
         const m = btn.dataset.resourceMode;
         btn.textContent = t("modeNames")[m] || m;
         btn.classList.toggle("active", modes.resource_mode === m);
+      });
+      const themeNames = lang === "zh"
+        ? { auto: "自适应", dark: "深色", light: "浅色" }
+        : { auto: "Auto", dark: "Dark", light: "Light" };
+      document.querySelectorAll(".mode-seg[data-theme-choice]").forEach((btn) => {
+        const tc = btn.dataset.themeChoice;
+        btn.textContent = themeNames[tc] || tc;
+        btn.classList.toggle("active", themeChoice === tc);
+      });
+      document.querySelectorAll(".mode-seg[data-lang-choice]").forEach((btn) => {
+        btn.classList.toggle("active", lang === btn.dataset.langChoice);
       });
     }
 
@@ -757,13 +793,18 @@
         }
         proj.sort((a, b) => a.z - b.z);
 
-        ctx.fillStyle = getComputedStyle(cv).color;
+        const cvStyle = getComputedStyle(cv);
+        const rimColor = getComputedStyle(document.documentElement).getPropertyValue("--orb-dot-rim").trim();
+        ctx.fillStyle = cvStyle.color;
+        ctx.strokeStyle = rimColor || "rgba(0, 0, 0, 0.35)";
+        ctx.lineWidth = 1.1;
         for (let i = 0; i < proj.length; i++) {
           const d = proj[i], depth = (d.z + 1) * 0.5;
-          ctx.globalAlpha = 0.18 + 0.78 * Math.pow(depth, 1.3);
+          ctx.globalAlpha = 0.24 + 0.74 * Math.pow(depth, 1.25);
           ctx.beginPath();
-          ctx.arc(d.x, d.y, 1.05 + 1.9 * depth, 0, Math.PI * 2);
+          ctx.arc(d.x, d.y, 1.1 + 1.9 * depth, 0, Math.PI * 2);
           ctx.fill();
+          ctx.stroke();
         }
         ctx.globalAlpha = 1;
         return true;
@@ -1245,16 +1286,67 @@
       applyIconsAndI18n();
     }
 
+    async function openSettingsWindow() {
+      const a = pyApi();
+      if (a && typeof a.open_settings_window === "function") await a.open_settings_window();
+      else await openFullWindow();
+    }
+
+    async function syncBackdropTheme() {
+      if (themeChoice !== "auto") return;
+      const a = pyApi();
+      if (!a || typeof a.probe_backdrop_luma !== "function") return;
+      try {
+        const res = await a.probe_backdrop_luma();
+        if (res && res.ok && (res.suggested_theme === "dark" || res.suggested_theme === "light")) {
+          if (document.documentElement.dataset.theme !== res.suggested_theme) {
+            document.documentElement.dataset.theme = res.suggested_theme;
+          }
+        }
+      } catch (_e) {}
+    }
+
+    async function closeCtxMenu() {
+      if (!modeOpen) return;
+      modeOpen = false;
+      document.getElementById("ctxMenu").classList.remove("open");
+      if (!isExpanded && !isWorking) await setHostMode("compact");
+    }
+
+    async function openCtxMenu() {
+      modeOpen = true;
+      document.getElementById("ctxMenu").classList.add("open");
+      if (!isExpanded && !isWorking) await setHostMode("working");
+    }
+
+    const shellEl = document.querySelector(".shell");
     const promptInput = document.getElementById("promptInput");
+    function setAwake(on) { shellEl.classList.toggle("awake", Boolean(on)); }
     promptInput.addEventListener("input", () => {
       document.getElementById("sendBtn").classList.toggle("ready", promptInput.value.trim().length > 0);
+      setAwake(true);
     });
+    promptInput.addEventListener("focus", () => setAwake(true));
+    promptInput.addEventListener("blur", () => { if (!isWorking && !isRecording && !modeOpen) setAwake(false); });
+    shellEl.addEventListener("mouseenter", () => { syncBackdropTheme(); });
+    shellEl.addEventListener("contextmenu", (e) => {
+      const sel = window.getSelection ? String(window.getSelection()) : "";
+      if (e.target === promptInput && sel) return;
+      e.preventDefault();
+      if (modeOpen) closeCtxMenu();
+      else openCtxMenu();
+    });
+    document.addEventListener("click", (e) => {
+      if (modeOpen && !document.getElementById("ctxMenu").contains(e.target)) closeCtxMenu();
+    });
+    window.addEventListener("focus", () => { initPrefs(); syncBackdropTheme(); });
+
     promptInput.addEventListener("keydown", (e) => {
       if (e.key === "Enter") { e.preventDefault(); sendChat(); }
       if (e.key === "Escape") {
         if (isRecording) stopRecording();
         else if (isWorking) cancelActiveWork();
-        else if (modeOpen) { modeOpen = false; document.getElementById("modePopover").classList.remove("open"); }
+        else if (modeOpen) closeCtxMenu();
         else if (isExpanded) showCompact();
       }
     });
@@ -1278,18 +1370,33 @@
       micWasRecordingAtDown = false;
     });
 
-    document.getElementById("modeBtn").onclick = async () => {
-      modeOpen = !modeOpen;
-      document.getElementById("modePopover").classList.toggle("open", modeOpen);
-      document.getElementById("modeBtn").classList.toggle("active", modeOpen);
-      if (modeOpen && !isExpanded && !isWorking) await setHostMode("working");
-      else if (!modeOpen && !isExpanded && !isWorking) await setHostMode("compact");
+    document.getElementById("ctxSettingsBtn").onclick = async () => {
+      await closeCtxMenu();
+      await openSettingsWindow();
     };
     document.querySelectorAll(".mode-seg[data-control-mode]").forEach((btn) => {
       btn.onclick = () => setMode({ control_mode: btn.dataset.controlMode });
     });
     document.querySelectorAll(".mode-seg[data-resource-mode]").forEach((btn) => {
       btn.onclick = () => setMode({ resource_mode: btn.dataset.resourceMode });
+    });
+    document.querySelectorAll(".mode-seg[data-theme-choice]").forEach((btn) => {
+      btn.onclick = async () => {
+        themeChoice = btn.dataset.themeChoice;
+        window._bobThemeChoice = themeChoice;
+        if (themeChoice === "auto") await syncBackdropTheme();
+        else window._bobApplyTheme(themeChoice);
+        applyIconsAndI18n();
+        await savePrefs({ theme: themeChoice });
+      };
+    });
+    document.querySelectorAll(".mode-seg[data-lang-choice]").forEach((btn) => {
+      btn.onclick = async () => {
+        lang = btn.dataset.langChoice === "en" ? "en" : "zh";
+        applyIconsAndI18n();
+        if (appState) updateMeta(appState);
+        await savePrefs({ lang });
+      };
     });
     document.getElementById("toggleReplyBtn").onclick = async () => {
       if (!hasReply) return;
@@ -1311,20 +1418,6 @@
       } catch (_e) {}
     };
     document.getElementById("openFullBtn").onclick = openFullWindow;
-    document.getElementById("fullBtn").onclick = openFullWindow;
-    document.getElementById("themeBtn").onclick = async () => {
-      themeChoice = isDarkNow() ? "light" : "dark";
-      window._bobThemeChoice = themeChoice;
-      window._bobApplyTheme(themeChoice);
-      applyIconsAndI18n();
-      await savePrefs({ theme: themeChoice });
-    };
-    document.getElementById("langBtn").onclick = async () => {
-      lang = lang === "zh" ? "en" : "zh";
-      applyIconsAndI18n();
-      if (appState) updateMeta(appState);
-      await savePrefs({ lang });
-    };
     document.getElementById("killBtn").onclick = async () => {
       const triggered = appState && appState.kill_switch && appState.kill_switch.triggered;
       await api("/api/actions/kill-switch", "POST", { mode: triggered ? "reset" : "trigger" });
@@ -1338,8 +1431,9 @@
     };
 
     applyIconsAndI18n();
-    initPrefs();
+    initPrefs().then(() => syncBackdropTheme());
     refreshState();
+    setInterval(() => { if (!document.hidden && themeChoice === "auto") syncBackdropTheme(); }, 2500);
   </script>
 </body>
 </html>

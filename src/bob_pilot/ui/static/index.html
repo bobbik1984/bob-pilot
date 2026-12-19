@@ -382,6 +382,46 @@
       </div>
 
       <div class="section">
+        <h3 id="appearanceSecTitle">外观、语言与运行模式</h3>
+        <div class="row">
+          <label style="flex: 1;">
+            <span id="lblThemePref">外观主题</span>
+            <select id="themeSelect">
+              <option value="auto">自适应背景</option>
+              <option value="dark">深色</option>
+              <option value="light">浅色</option>
+            </select>
+          </label>
+          <label style="flex: 1;">
+            <span id="lblLangPref">界面语言</span>
+            <select id="langSelect">
+              <option value="zh">中文</option>
+              <option value="en">English</option>
+            </select>
+          </label>
+        </div>
+        <div class="row">
+          <label style="flex: 1;">
+            <span id="lblCtrlMode">操作权限</span>
+            <select id="ctrlModeSelect">
+              <option value="observe">只看</option>
+              <option value="tutor">指引 (画框)</option>
+              <option value="copilot">协作 (默认)</option>
+              <option value="auto">代办</option>
+            </select>
+          </label>
+          <label style="flex: 1;">
+            <span id="lblResMode">资源档位</span>
+            <select id="resModeSelect">
+              <option value="eco">节省</option>
+              <option value="balanced">均衡 (默认)</option>
+              <option value="live">实时</option>
+            </select>
+          </label>
+        </div>
+      </div>
+
+      <div class="section">
         <h3 id="pluginSecTitle"></h3>
         <div id="pluginDesc" class="muted"></div>
         <div class="row">
@@ -845,10 +885,58 @@
       if (e.target.id === "drawerBackdrop") document.getElementById("drawerBackdrop").classList.remove("open");
     };
 
-    document.getElementById("langBtn").onclick = () => { lang = lang === "zh" ? "en" : "zh"; applyI18n(); };
-    document.getElementById("themeBtn").onclick = () => {
+    function applyThemePref(choice) {
+      const dark = choice === "dark" || (choice === "auto" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+      document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+      const sel = document.getElementById("themeSelect");
+      if (sel) sel.value = choice;
+    }
+
+    async function loadHudPrefsIntoPanel() {
+      try {
+        const p = await api("/api/hud/prefs");
+        if (p && p.theme) applyThemePref(p.theme);
+        if (p && (p.lang === "zh" || p.lang === "en")) {
+          lang = p.lang;
+          const ls = document.getElementById("langSelect");
+          if (ls) ls.value = lang;
+          applyI18n();
+        }
+        const cm = document.getElementById("ctrlModeSelect");
+        const rm = document.getElementById("resModeSelect");
+        if (cm && p && p.control_mode) cm.value = p.control_mode;
+        if (rm && p && p.resource_mode) rm.value = p.resource_mode;
+      } catch (_e) {}
+    }
+
+    document.getElementById("langBtn").onclick = async () => {
+      lang = lang === "zh" ? "en" : "zh";
+      const ls = document.getElementById("langSelect");
+      if (ls) ls.value = lang;
+      applyI18n();
+      try { await api("/api/hud/prefs", "POST", { lang }); } catch (_e) {}
+    };
+    document.getElementById("themeBtn").onclick = async () => {
       const dark = document.documentElement.getAttribute("data-theme") === "dark";
-      document.documentElement.setAttribute("data-theme", dark ? "light" : "dark");
+      const next = dark ? "light" : "dark";
+      applyThemePref(next);
+      try { await api("/api/hud/prefs", "POST", { theme: next }); } catch (_e) {}
+    };
+    document.getElementById("themeSelect").onchange = async (e) => {
+      const next = e.target.value;
+      applyThemePref(next);
+      try { await api("/api/hud/prefs", "POST", { theme: next }); } catch (_e) {}
+    };
+    document.getElementById("langSelect").onchange = async (e) => {
+      lang = e.target.value === "en" ? "en" : "zh";
+      applyI18n();
+      try { await api("/api/hud/prefs", "POST", { lang }); } catch (_e) {}
+    };
+    document.getElementById("ctrlModeSelect").onchange = async (e) => {
+      try { await api("/api/modes", "POST", { control_mode: e.target.value }); } catch (_e) {}
+    };
+    document.getElementById("resModeSelect").onchange = async (e) => {
+      try { await api("/api/modes", "POST", { resource_mode: e.target.value }); } catch (_e) {}
     };
 
     document.getElementById("killBtn").onclick = async () => {
@@ -994,7 +1082,11 @@
 
     applyI18n();
     addMsg(t("welcome"), "bot");
+    loadHudPrefsIntoPanel();
     refreshState();
+    if (new URLSearchParams(window.location.search).get("settings") === "1") {
+      document.getElementById("drawerBackdrop").classList.add("open");
+    }
   </script>
 </body>
 </html>
