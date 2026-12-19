@@ -13,15 +13,19 @@ from typing import Any
 
 from bob_pilot.doctor import collect_environment_report
 from bob_pilot.executor.web_executor import WebExecutor
-from bob_pilot.host.safety import KillSwitch
-from bob_pilot.perception.browser_session import BrowserSessionManager
+from bob_pilot.host.safety import KillSwitch, default_foreground_probe
+from bob_pilot.perception.browser_session import BrowserSessionManager, SessionState
+from bob_pilot.perception.desktop_vision import FrameDiffTracker, capture_region_png
+from bob_pilot.perception.feishu_connector import FeishuDualTrackAdapter
 from bob_pilot.perception.wechat_copilot import (
+    ALLOWED_WECHAT_PROCESSES,
     capture_window_in_memory,
     find_visible_window_rect,
     stage_draft_to_clipboard,
 )
+from bob_pilot.runtime.recipes import RecipeReplayer, RecipeStore
 from bob_pilot.security.audit import AuditLogger
-from bob_pilot.security.policy import ActionGate, ActionRequest
+from bob_pilot.security.policy import ActionGate, ActionRequest, BudgetLedger, load_policy
 
 
 def _default_state_root() -> Path:
@@ -39,7 +43,18 @@ class BobPilotMcpService:
 
     def __init__(self, state_root: Path | None = None, *, policy_path: Path | None = None) -> None:
         self.state_root = Path(state_root) if state_root else _default_state_root()
-        self.action_gate = ActionGate(policy_path=policy_path)
+        policy_data = load_policy(policy_path)
+        budget_cfg = policy_data.get("budget", {})
+        self.budget_ledger = BudgetLedger(
+            daily_soft_usd=budget_cfg.get("daily_soft_usd", 2.8),
+            monthly_degrade_usd=budget_cfg.get("monthly_degrade_usd", 80.0),
+            monthly_hard_stop_usd=budget_cfg.get("monthly_hard_stop_usd", 95.0),
+            max_steps_per_task=budget_cfg.get("max_steps_per_task", 25),
+            max_seconds_per_task=budget_cfg.get("max_seconds_per_task", 180.0),
+            max_cost_per_task_usd=budget_cfg.get("max_cost_per_task_usd", 0.20),
+            state_path=self.state_root / "budget_ledger.json",
+        )
+        self.action_gate = ActionGate(policy=policy_data, budget_ledger=self.budget_ledger)
         self.kill_switch = KillSwitch()
         self.audit_logger = AuditLogger(self.state_root / "logs" / "audit.jsonl")
         self.session = BrowserSessionManager(self.state_root)
@@ -49,6 +64,10 @@ class BobPilotMcpService:
             kill_switch=self.kill_switch,
             audit_logger=self.audit_logger,
         )
+        self.frame_diff = FrameDiffTracker()
+        self.feishu = FeishuDualTrackAdapter(action_gate=self.action_gate)
+        self.recipe_store = RecipeStore(self.state_root / "recipes")
+        self.recipe_replayer = RecipeReplayer(self.web_executor)
 
     def doctor(self) -> dict[str, Any]:
         return collect_environment_report().to_dict()
@@ -108,6 +127,12 @@ class BobPilotMcpService:
     def browser_open(self, *, profile_name: str = "work", url: str = "", headless: bool = False) -> dict[str, Any]:
         if self.kill_switch.is_triggered:
             return {"ok": False, "status": "emergency_stopped", "message": self.kill_switch.reason}
+        if self.session.state == SessionState.PAUSED_FOR_HUMAN:
+            return {
+                "ok": False,
+                "status": "paused_for_human",
+                "message": "Cannot reopen browser while paused for human handoff",
+            }
         self.session.open(profile_name=profile_name, headless=headless)
         self.audit_logger.record("browser_open", profile=profile_name, channel=self.session.channel_used)
         if url:
@@ -155,11 +180,31 @@ class BobPilotMcpService:
         if rect is None:
             return {"ok": False, "status": "window_not_found", "message": "Visible WeChat window not found"}
 
-        # Evaluate the ACTUAL matched window title against ActionGate before capturing pixels.
+        # Fail closed on unverifiable OR non-WeChat executable identity.
+        if not rect.process_name or rect.pid <= 0 or rect.process_name.lower() not in ALLOWED_WECHAT_PROCESSES:
+            self.audit_logger.record("wechat_capture_denied", rule_id="wechat_process_unverified_or_mismatch")
+            return {
+                "ok": False,
+                "status": "denied",
+                "message": f"Matched window process '{rect.process_name}' is missing or not an allowed WeChat executable",
+            }
+
+        # Require WeChat to be the active foreground window so overlapping windows are not captured.
+        fg = default_foreground_probe()
+        if fg.is_elevated or (fg.hwnd and fg.hwnd != rect.hwnd):
+            self.audit_logger.record("wechat_capture_denied", rule_id="wechat_not_foreground_or_occluded")
+            return {
+                "ok": False,
+                "status": "denied",
+                "message": "WeChat window must be in the foreground (not occluded) before screen capture",
+            }
+
+        # Evaluate BOTH actual matched process and window title against ActionGate before capturing pixels.
         decision = self.action_gate.evaluate(
             ActionRequest(
                 channel="wechat",
                 action="wechat_capture_readonly",
+                origin_or_process=rect.process_name,
                 window_title=rect.title,
             )
         )
@@ -203,6 +248,76 @@ class BobPilotMcpService:
 
     def audit_tail(self, *, limit: int = 20) -> list[dict[str, Any]]:
         return self.audit_logger.tail(limit=limit)
+
+    def desktop_capture_diff(self, *, max_long_edge: int = 1280) -> dict[str, Any]:
+        if self.kill_switch.is_triggered:
+            return {"ok": False, "status": "emergency_stopped", "message": self.kill_switch.reason}
+        fg = default_foreground_probe()
+        if fg.is_elevated:
+            self.audit_logger.record("desktop_capture_denied", rule_id="foreground_elevated")
+            return {"ok": False, "status": "denied", "message": "Foreground window is elevated or unverifiable"}
+        fg_title = ""
+        if fg.hwnd:
+            fg_rect = find_visible_window_rect(("",))
+            if fg_rect and fg_rect.hwnd == fg.hwnd:
+                fg_title = fg_rect.title
+        decision = self.action_gate.evaluate(
+            ActionRequest(
+                channel="desktop",
+                action="capture_window",
+                origin_or_process=fg.process_name or "unknown.exe",
+                window_title=fg_title,
+            )
+        )
+        if not decision.allowed:
+            return {"ok": False, "status": "denied", "message": decision.reason}
+        frame = capture_region_png(max_long_edge=max_long_edge)
+        diff = self.frame_diff.check(frame.phash_hex)
+        self.audit_logger.record(
+            "desktop_capture_diff",
+            backend=frame.backend,
+            width=frame.width,
+            height=frame.height,
+            bytes=len(frame.png_bytes),
+            changed=diff.changed,
+            hamming_distance=diff.hamming_distance,
+        )
+        return {
+            "ok": True,
+            "backend": frame.backend,
+            "width": frame.width,
+            "height": frame.height,
+            "bytes": len(frame.png_bytes),
+            "phash": frame.phash_hex,
+            "changed": diff.changed,
+            "hamming_distance": diff.hamming_distance,
+        }
+
+    def feishu_status(self) -> dict[str, Any]:
+        return self.feishu.status()
+
+    def recipe_list(self) -> list[dict[str, Any]]:
+        return self.recipe_store.list_recipes()
+
+    def recipe_replay(self, *, recipe_name: str, params_json: str = "{}") -> dict[str, Any]:
+        if self.kill_switch.is_triggered:
+            return {"ok": False, "status": "emergency_stopped", "message": self.kill_switch.reason}
+        if not self.session.is_open:
+            return {"ok": False, "status": "browser_closed", "message": "Open a browser session before replaying a recipe"}
+        try:
+            params = json.loads(params_json or "{}")
+            if not isinstance(params, dict):
+                return {"ok": False, "status": "invalid_params", "message": "params_json must be a JSON object"}
+            recipe = self.recipe_store.load(recipe_name)
+            res = self.recipe_replayer.replay(recipe, {str(k): str(v) for k, v in params.items()})
+        except Exception as exc:
+            self.audit_logger.record("recipe_replay", recipe=recipe_name, ok=False, error=str(exc))
+            return {"ok": False, "status": "error", "message": str(exc)}
+        self.audit_logger.record("recipe_replay", recipe=recipe_name, ok=res.get("ok", False))
+        return res
+
+    def budget_status(self) -> dict[str, Any]:
+        return self.budget_ledger.status()
 
 
 def build_mcp_server(service: BobPilotMcpService | None = None):
@@ -297,6 +412,31 @@ def build_mcp_server(service: BobPilotMcpService | None = None):
     def pilot_audit_tail(limit: int = 20) -> str:
         """Read the latest sanitized JSONL audit log entries."""
         return json.dumps(svc.audit_tail(limit=limit), ensure_ascii=False, indent=2)
+
+    @mcp.tool()
+    def pilot_desktop_capture_diff(max_long_edge: int = 1280) -> str:
+        """Capture virtual desktop diff metadata (phash + changed flag; no disk save)."""
+        return json.dumps(svc.desktop_capture_diff(max_long_edge=max_long_edge), ensure_ascii=False)
+
+    @mcp.tool()
+    def pilot_feishu_status() -> str:
+        """Show compliant Feishu dual-track status (official API/CLI vs web client)."""
+        return json.dumps(svc.feishu_status(), ensure_ascii=False)
+
+    @mcp.tool()
+    def pilot_recipe_list() -> str:
+        """List saved $0 deterministic web recipes."""
+        return json.dumps(svc.recipe_list(), ensure_ascii=False)
+
+    @mcp.tool()
+    def pilot_recipe_replay(recipe_name: str, params_json: str = "{}") -> str:
+        """Replay a saved web recipe at $0 LLM cost through ActionGate safety checks."""
+        return json.dumps(svc.recipe_replay(recipe_name=recipe_name, params_json=params_json), ensure_ascii=False)
+
+    @mcp.tool()
+    def pilot_budget_status() -> str:
+        """Inspect daily and monthly API spend ledger and hard-stop status."""
+        return json.dumps(svc.budget_status(), ensure_ascii=False)
 
     return mcp
 

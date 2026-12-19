@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import time
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -88,6 +90,8 @@ class BudgetLedger:
         self._month_key = now.strftime("%Y-%m")
         self.daily_spend_usd = 0.0
         self.monthly_spend_usd = 0.0
+        self.corrupted: bool = False
+        self.corrupted_reason: str = ""
         if self.state_path and self.state_path.exists():
             self._load()
 
@@ -105,15 +109,28 @@ class BudgetLedger:
     def _load(self) -> None:
         try:
             data = json.loads(self.state_path.read_text(encoding="utf-8"))  # type: ignore[union-attr]
+            if not isinstance(data, dict):
+                raise ValueError("budget state root must be a JSON object")
+            required = {"day", "month", "daily_spend_usd", "monthly_spend_usd"}
+            if not required.issubset(data.keys()):
+                raise ValueError(f"missing required budget fields: {sorted(required - set(data.keys()))}")
+            monthly_val = float(data["monthly_spend_usd"])
+            daily_val = float(data["daily_spend_usd"])
+            if not (math.isfinite(monthly_val) and monthly_val >= 0.0):
+                raise ValueError("monthly_spend_usd must be finite and >= 0")
+            if not (math.isfinite(daily_val) and daily_val >= 0.0):
+                raise ValueError("daily_spend_usd must be finite and >= 0")
             if data.get("month") == self._month_key:
-                self.monthly_spend_usd = float(data.get("monthly_spend_usd", 0.0))
+                self.monthly_spend_usd = monthly_val
             if data.get("day") == self._day_key:
-                self.daily_spend_usd = float(data.get("daily_spend_usd", 0.0))
-        except (OSError, ValueError, TypeError):
-            pass
+                self.daily_spend_usd = daily_val
+        except (OSError, ValueError, TypeError) as exc:
+            # Fail closed on corrupted persisted budget state instead of resetting spend to $0.
+            self.corrupted = True
+            self.corrupted_reason = f"corrupted_budget_state_fail_closed: {exc}"
 
     def _save(self) -> None:
-        if not self.state_path:
+        if not self.state_path or self.corrupted:
             return
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
@@ -122,7 +139,23 @@ class BudgetLedger:
             "daily_spend_usd": round(self.daily_spend_usd, 6),
             "monthly_spend_usd": round(self.monthly_spend_usd, 6),
         }
-        self.state_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        tmp_path = self.state_path.with_suffix(f"{self.state_path.suffix}.{uuid.uuid4().hex[:8]}.tmp")
+        tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        tmp_path.replace(self.state_path)
+
+    def status(self) -> dict[str, Any]:
+        self._roll_periods()
+        return {
+            "day": self._day_key,
+            "month": self._month_key,
+            "daily_spend_usd": round(self.daily_spend_usd, 6),
+            "daily_soft_usd": self.daily_soft_usd,
+            "monthly_spend_usd": round(self.monthly_spend_usd, 6),
+            "monthly_degrade_usd": self.monthly_degrade_usd,
+            "monthly_hard_stop_usd": self.monthly_hard_stop_usd,
+            "corrupted": self.corrupted,
+            "corrupted_reason": self.corrupted_reason,
+        }
 
     def check(
         self,
@@ -130,6 +163,8 @@ class BudgetLedger:
         task_state: TaskBudgetState | None = None,
     ) -> tuple[bool, bool, str]:
         """Return (allowed, degrade_model, reason)."""
+        if self.corrupted:
+            return False, True, self.corrupted_reason or "corrupted_budget_state_fail_closed"
         self._roll_periods()
         projected_monthly = self.monthly_spend_usd + max(0.0, estimated_cost_usd)
         if projected_monthly > self.monthly_hard_stop_usd:
@@ -157,8 +192,12 @@ class BudgetLedger:
         return True, degrade, reason
 
     def record_spend(self, cost_usd: float, task_state: TaskBudgetState | None = None) -> None:
+        if self.corrupted:
+            return
         self._roll_periods()
         delta = max(0.0, float(cost_usd))
+        if not math.isfinite(delta):
+            return
         self.daily_spend_usd += delta
         self.monthly_spend_usd += delta
         if task_state is not None:
@@ -228,7 +267,7 @@ class ActionGate:
         title_lower = (req.window_title or "").lower()
         action = req.action
 
-        if req.channel == "wechat" or "wechat" in proc_lower or "weixin" in proc_lower or "微信" in title_lower:
+        if req.channel == "wechat" or proc_lower in {"wechat.exe", "weixin.exe"} or "微信" in title_lower:
             if action == "read_ui_tree" and not self._wechat_guard.get("allow_uia", False):
                 return GateDecision(
                     allowed=False,
@@ -237,7 +276,7 @@ class ActionGate:
                     reason="WeChat UIA access is permanently forbidden (BP-D-005)",
                     rule_id="wechat_no_uia",
                 )
-            if action in {"click_element", "type_draft", "send_message"} and req.channel != "clipboard":
+            if action in {"click_element", "type_draft", "send_message"}:
                 if not self._wechat_guard.get("allow_auto_send", False):
                     return GateDecision(
                         allowed=False,
@@ -247,10 +286,14 @@ class ActionGate:
                         rule_id="wechat_no_auto_input",
                     )
 
-        if (req.channel == "feishu_desktop" or "feishu" in proc_lower or "lark.exe" in proc_lower) and (
-            not self._feishu_policy.get("desktop_gui_allowed", False)
-            and action in {"click_element", "type_draft", "send_message", "read_ui_tree"}
-        ):
+        is_feishu_desktop = (
+            req.channel == "feishu_desktop"
+            or (
+                req.channel == "desktop"
+                and (proc_lower in {"feishu.exe", "lark.exe", "feishu", "lark"} or "飞书" in title_lower)
+            )
+        )
+        if is_feishu_desktop and not self._feishu_policy.get("desktop_gui_allowed", False):
             return GateDecision(
                 allowed=False,
                 requires_human_confirm=False,

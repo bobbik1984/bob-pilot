@@ -1,23 +1,16 @@
 # BobPilot — 需求池（todo.md）
 
-> 尚未进入当前施工合同的需求、人工验收门与后续改进。当前活动任务只看 [docs/CURRENT_STAGE.md](docs/CURRENT_STAGE.md)。
+> 当前活动任务与实机体验清单只看 [docs/CURRENT_STAGE.md](docs/CURRENT_STAGE.md)。
 
-## P1 人工验收门（进入 P2 前）
-- [ ] 在 2–3 个真实常用网页后台验收专用 Work Profile 登录态复用与 HITL 挂起/Resume
-- [ ] 前台打开真实微信 PC 4.0 验收 `pilot_wechat_capture_readonly` 与剪贴板草稿（0 崩溃 / 0 自动退出）
-- [ ] 决定是否将 `bob-pilot` stdio MCP Server 写入 Antigravity / Codex 全局配置
-- [ ] 授权安装 P2 依赖（`dxcam`、`imagehash`）并只读查询 OpenAI `/v1/models` 核实可用模型
+## 待用户实机体验（可随时执行）
+- [ ] 用 `python -X utf8 -m bob_pilot.cli browser-open --profile work --url <常用网址>` 体验隔离工作浏览器与登录态复用
+- [ ] 前台打开真实微信 PC 4.0，运行 `python -X utf8 -m bob_pilot.cli wechat-check` 确认 0 崩溃 / 0 自动退出
+- [ ] 重启/重载 Antigravity 或 Codex 后在对话中直接调用 `bob-pilot` MCP 工具
 
-## P2 排队（通用视觉兜底 + 飞书双轨 + 配方与预算路由）
-- [ ] 加固 `default_foreground_probe`（真实 Win32 进程名与提权 token 探测，失败 fail-closed）
-- [ ] `BudgetLedger` 默认落盘原子写与显式任务边界重置
-- [ ] `wechat_copilot` 增加真实窗口进程名校验与遮挡检测
-- [ ] `dxcam` DXGI Dirty Rects + WinRT CPU OCR + 通用 ROI/SoM 视觉兜底
-- [ ] 飞书官方 OpenAPI / CLI 主轨与网页版辅轨
-- [ ] 站点配方（Recipe）录制与 `$0` 本地重放
-- [ ] OpenAI `$100` API 分层模型路由实测
-
-## P3 排队（浅层 UIA + 语音 + Even G2）
+## P3 排队（浅层 UIA + 语音 + 加固 + Even G2）
+- [ ] `BudgetLedger` 增加跨进程文件锁（并发 MCP 多进程安全）
+- [ ] `dxcam` 多显示器坐标覆盖一致性归并与 `pilot_hitl_resume` 人工令牌校验
+- [ ] `detect_feishu_channel` 区分“CLI/变量存在”与“已实际鉴权”
 - [ ] 浅层单点 UIA 辅助（禁整树遍历、禁微信/飞书）
 - [ ] Push-to-Talk 按键语音（Silero VAD CPU + 流式 STT + 10 秒 Follow-up 窗）
 - [ ] 接入 `bob-agent-next` 端侧 MCP 客户端与 Even Realities G2 HUD WebSocket 审批桥接

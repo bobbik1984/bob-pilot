@@ -119,8 +119,86 @@ class WebFocusLock:
             )
 
 
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_TOKEN_QUERY = 0x0008
+_TOKEN_ELEVATION_CLASS = 20
+_ERROR_ACCESS_DENIED = 5
+
+
+def _query_process_name_and_elevation(pid: int) -> tuple[str, bool]:
+    """Win32 process basename & elevation probe using explicit 64-bit HANDLE types. Fail-closed."""
+    if sys.platform != "win32" or pid <= 0:
+        return "", True
+
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    kernel32.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.LPWSTR,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+
+    advapi32.OpenProcessToken.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.HANDLE),
+    ]
+    advapi32.OpenProcessToken.restype = wintypes.BOOL
+    advapi32.GetTokenInformation.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    advapi32.GetTokenInformation.restype = wintypes.BOOL
+
+    proc_handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not proc_handle:
+        # Fail closed on ANY OpenProcess failure (cannot verify identity or elevation).
+        return "", True
+
+    process_name = ""
+    is_elevated = True
+    try:
+        buf_len = wintypes.DWORD(512)
+        buf = ctypes.create_unicode_buffer(buf_len.value)
+        if kernel32.QueryFullProcessImageNameW(proc_handle, 0, buf, ctypes.byref(buf_len)):
+            process_name = buf.value.rsplit("\\", 1)[-1]
+
+        token_handle = wintypes.HANDLE()
+        if advapi32.OpenProcessToken(proc_handle, _TOKEN_QUERY, ctypes.byref(token_handle)):
+            try:
+                elevation = wintypes.DWORD(0)
+                ret_len = wintypes.DWORD(0)
+                ok = advapi32.GetTokenInformation(
+                    token_handle,
+                    _TOKEN_ELEVATION_CLASS,
+                    ctypes.byref(elevation),
+                    ctypes.sizeof(elevation),
+                    ctypes.byref(ret_len),
+                )
+                if ok:
+                    is_elevated = bool(elevation.value)
+            finally:
+                kernel32.CloseHandle(token_handle)
+    finally:
+        kernel32.CloseHandle(proc_handle)
+
+    return process_name, is_elevated
+
+
 def default_foreground_probe() -> ForegroundWindowInfo:
-    """Read-only Win32 foreground window probe (no UIA calls)."""
+    """Read-only Win32 foreground window probe with process name and elevation check."""
     if sys.platform != "win32":
         return ForegroundWindowInfo(hwnd=0, pid=0, process_name="")
     user32 = ctypes.windll.user32
@@ -128,7 +206,9 @@ def default_foreground_probe() -> ForegroundWindowInfo:
     pid = ctypes.c_ulong(0)
     if hwnd:
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-    return ForegroundWindowInfo(hwnd=hwnd, pid=int(pid.value))
+    pid_val = int(pid.value)
+    proc_name, is_elevated = _query_process_name_and_elevation(pid_val)
+    return ForegroundWindowInfo(hwnd=hwnd, pid=pid_val, process_name=proc_name, is_elevated=is_elevated)
 
 
 @dataclass
@@ -155,11 +235,10 @@ class DesktopFocusLock:
             raise FocusLostError(
                 f"Desktop PID drifted: expected={self.expected_pid} actual={info.pid}"
             )
-        if (
-            self.expected_process_name
-            and info.process_name
-            and info.process_name.lower() != self.expected_process_name.lower()
+        if self.expected_process_name and (
+            not info.process_name
+            or info.process_name.lower() != self.expected_process_name.lower()
         ):
             raise FocusLostError(
-                f"Desktop process drifted: expected={self.expected_process_name} actual={info.process_name}"
+                f"Desktop process drifted or unverifiable: expected={self.expected_process_name} actual={info.process_name!r}"
             )

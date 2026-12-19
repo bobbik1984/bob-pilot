@@ -32,6 +32,8 @@ class WindowRect:
     top: int
     right: int
     bottom: int
+    pid: int = 0
+    process_name: str = ""
 
     @property
     def width(self) -> int:
@@ -44,6 +46,49 @@ class WindowRect:
     @property
     def bbox(self) -> tuple[int, int, int, int]:
         return (self.left, self.top, self.right, self.bottom)
+
+
+ALLOWED_WECHAT_PROCESSES: tuple[str, ...] = ("wechat.exe", "weixin.exe")
+
+
+def _query_window_pid_and_process(hwnd: int) -> tuple[int, str]:
+    """Read-only Win32 PID & process basename lookup with 64-bit HANDLE safety (zero UIA)."""
+    if sys.platform != "win32" or not hwnd:
+        return 0, ""
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    kernel32.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.LPWSTR,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+
+    pid = wintypes.DWORD(0)
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    pid_val = int(pid.value)
+    if pid_val <= 0:
+        return 0, ""
+    proc_name = ""
+    handle = kernel32.OpenProcess(0x1000, False, pid_val)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if handle:
+        try:
+            buf_len = wintypes.DWORD(512)
+            buf = ctypes.create_unicode_buffer(buf_len.value)
+            if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(buf_len)):
+                proc_name = buf.value.rsplit("\\", 1)[-1]
+        finally:
+            kernel32.CloseHandle(handle)
+    return pid_val, proc_name
 
 
 @dataclass(frozen=True)
@@ -101,6 +146,7 @@ def find_visible_window_rect(
         if any(t in title.lower() for t in targets):
             rect = _RECT()
             if user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+                pid_val, proc_name = _query_window_pid_and_process(int(hwnd))
                 wr = WindowRect(
                     hwnd=int(hwnd),
                     title=title,
@@ -108,6 +154,8 @@ def find_visible_window_rect(
                     top=int(rect.top),
                     right=int(rect.right),
                     bottom=int(rect.bottom),
+                    pid=pid_val,
+                    process_name=proc_name,
                 )
                 if wr.width >= 100 and wr.height >= 100:
                     found.append(wr)
@@ -147,10 +195,12 @@ def _win32_clipboard_writer(text: str) -> tuple[str, ...]:
 
     dword_zero = struct.pack("<I", 0)
     # Register all custom formats before touching the clipboard contents.
-    format_ids = [
-        (fmt_name, win32clipboard.RegisterClipboardFormat(fmt_name))
-        for fmt_name in PRIVACY_CLIPBOARD_FORMATS
-    ]
+    format_ids: list[tuple[str, int]] = []
+    for fmt_name in PRIVACY_CLIPBOARD_FORMATS:
+        fmt_id = int(win32clipboard.RegisterClipboardFormat(fmt_name))
+        if fmt_id <= 0:
+            raise RuntimeError(f"RegisterClipboardFormat failed for {fmt_name}")
+        format_ids.append((fmt_name, fmt_id))
 
     applied_flags: list[str] = []
     win32clipboard.OpenClipboard()

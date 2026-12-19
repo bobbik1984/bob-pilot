@@ -1,58 +1,36 @@
 project_id: bob_pilot
 name: bob-pilot
 stage: dev
-current_phase: P1
-overall_percent: 45
+current_phase: P2
+overall_percent: 78
 updated_at: "2026-12-19"
 
 milestones:
   - id: P0
     title: "立项与环境基线"
     status: done
-    tasks:
-      - id: P0-1
-        title: "创建独立仓库骨架、PDLC 文档与默认安全策略"
-        status: done
-      - id: P0-2
-        title: "实现零依赖 bob_pilot.doctor 探针并通过单元测试"
-        status: done
-      - id: P0-3
-        title: "绑定 GitHub 远端仓库 bobbik1984/bob-pilot 并推送 main"
-        status: done
-      - id: P0-4
-        title: "复用当前 Python 3.13 环境并安装 uiautomation"
-        status: done
   - id: P1
     title: "Web 原生主干 + 统一安全底盘 + MCP + 微信零 UIA 副驾"
+    status: done
+  - id: P2
+    title: "通用桌面视觉兜底 + 飞书双轨 + 配方重放 + 多池路由 + MCP 双端接入"
     status: in_progress
     tasks:
-      - id: P1-D1
-        title: "归并 BP-D-005、验证 Edge 持久化上下文"
+      - id: P2-MCP
+        title: "接入 Antigravity 与 Codex CLI 全局 MCP 配置并验证 stdio 15 工具握手"
         status: done
-      - id: P1-D2
-        title: "ActionGate 四级策略、预算账本与脱敏审计（34 项单测）"
+      - id: P2-Deps
+        title: "安装 imagehash、dxcam 与 mss"
         status: done
-      - id: P1-D3
-        title: "双轨焦点锁、KillSwitch 急停与防死循环状态机"
+      - id: P2-Core
+        title: "完成桌面视觉、飞书双轨、$0 配方重放、多池路由与友好 CLI"
         status: done
-      - id: P1-D4-D5
-        title: "Work Profile 持久化会话、混合感知、HITL 与 WebExecutor（真实 Edge E2E）"
+      - id: P2-Audit
+        title: "Gemini Neon 4 High + Codex Astra 6.3 双独立审查与 P0/P1 修复"
         status: done
-      - id: P1-D6
-        title: "localhost stdio Desktop MCP Server（含安全加固）"
-        status: done
-      - id: P1-D7
-        title: "零 UIA 微信只读副驾与隐私标记剪贴板草稿（AST 不变量测试）"
-        status: done
-      - id: P1-Audit
-        title: "Codex Astra 6.3 独立对抗审查与 P0/P1 修复"
-        status: done
-      - id: P1-HumanGate
-        title: "真实办公站点与前台微信 PC 4.0 人工验收"
+      - id: P2-HumanAccept
+        title: "实机体验常用网页 Work Profile 与前台微信 PC 4.0 wechat-check"
         status: pending
-  - id: P2
-    title: "通用桌面视觉兜底 + 飞书双轨 + 配方重放 + OpenAI $100 分层路由"
-    status: pending
   - id: P3
     title: "浅层 UIA 辅助 + 按键语音 + Bob 1/X & Even G2 HUD 协同"
     status: pending

@@ -230,6 +230,26 @@ class ActionGateRedTeamTests(unittest.TestCase):
         self.assertFalse(d.allowed)
         self.assertEqual(d.rule_id, "budget_hard_stop")
 
+    def test_budget_corrupted_state_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            state_file = Path(td) / "budget_ledger.json"
+            state_file.write_text("{invalid json", encoding="utf-8")
+            ledger = BudgetLedger(state_path=state_file)
+            self.assertTrue(ledger.corrupted)
+            gate = ActionGate(budget_ledger=ledger)
+            d = gate.evaluate(ActionRequest(channel="web", action="page_snapshot"))
+            self.assertFalse(d.allowed)
+            self.assertEqual(d.rule_id, "budget_hard_stop")
+
+    def test_budget_atomic_save_and_reload(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            state_file = Path(td) / "budget_ledger.json"
+            ledger = BudgetLedger(state_path=state_file)
+            ledger.record_spend(1.25)
+            reloaded = BudgetLedger(state_path=state_file)
+            self.assertAlmostEqual(reloaded.monthly_spend_usd, 1.25, places=4)
+            self.assertFalse(reloaded.corrupted)
+
     # --- Audit sanitization ---
     def test_audit_url_strips_query_credentials_and_fragment(self) -> None:
         cleaned = strip_url_for_audit("https://user:pass@example.com:8443/cb?code=secret123&token=xyz#frag")

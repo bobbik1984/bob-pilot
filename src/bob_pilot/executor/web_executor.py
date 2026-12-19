@@ -92,6 +92,11 @@ class WebExecutor:
         self._focus_lock: WebFocusLock | None = None
         self._last_snapshot: PageSnapshot | None = None
 
+    def start_new_task(self) -> None:
+        """Reset per-task step/time/cost bounds while keeping daily/monthly ledger totals."""
+        self.task_state = TaskBudgetState()
+        self.loop_breaker.reset()
+
     def _pin_focus(self) -> None:
         page = self.session.page
         self._focus_lock = WebFocusLock(

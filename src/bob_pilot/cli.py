@@ -1,0 +1,85 @@
+"""User-friendly CLI entrypoint for BobPilot (`python -X utf8 -m bob_pilot.cli`)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+
+from bob_pilot.doctor import collect_environment_report, format_report
+
+
+def main(argv: list[str] | None = None) -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+    parser = argparse.ArgumentParser(prog="bob-pilot", description="BobPilot Windows Desktop Execution Organ CLI")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_doc = sub.add_parser("doctor", help="Run zero-dependency environment probe.")
+    p_doc.add_argument("--json", action="store_true")
+
+    p_br = sub.add_parser("browser-open", help="Open dedicated Edge/Chrome Work Profile for interactive login.")
+    p_br.add_argument("--profile", default="work")
+    p_br.add_argument("--url", default="https://example.com")
+
+    p_wx = sub.add_parser("wechat-check", help="Test zero-UIA WeChat read-only capture & optional clipboard draft.")
+    p_wx.add_argument("--stage-draft", default="", help="Optional draft text to place in privacy clipboard.")
+
+    sub.add_parser("feishu-status", help="Show compliant Feishu dual-track channel status.")
+    sub.add_parser("recipe-list", help="List saved $0 deterministic web recipes.")
+    sub.add_parser("budget-status", help="Show current daily/monthly API budget ledger.")
+
+    args = parser.parse_args(argv)
+
+    # Keep `doctor` truly zero-dependency (lazy-import service only for other subcommands).
+    if args.command == "doctor":
+        rep = collect_environment_report()
+        if args.json:
+            print(json.dumps(rep.to_dict(), ensure_ascii=False, indent=2))
+        else:
+            print(format_report(rep))
+        return 0
+
+    from bob_pilot.mcp_server.server import BobPilotMcpService
+
+    svc = BobPilotMcpService()
+
+    if args.command == "browser-open":
+        print(f"正在打开专用工作浏览器 Profile='{args.profile}' -> {args.url}")
+        print("说明：此目录与你日常 Edge 完全隔离，登录后 Cookie 会自动持久化保留。")
+        res = svc.browser_open(profile_name=args.profile, url=args.url, headless=False)
+        print(json.dumps({"ok": res.get("ok"), "status": res.get("status")}, ensure_ascii=False))
+        try:
+            input("完成登录或查看后，在此按 Enter 安全关闭浏览器...")
+        except EOFError:
+            pass
+        finally:
+            svc.session.close()
+        return 0
+
+    if args.command == "wechat-check":
+        res = svc.wechat_capture_readonly(window_title_hint="微信")
+        print("微信只读检测结果:", json.dumps(res, ensure_ascii=False))
+        if args.stage_draft:
+            dr = svc.clipboard_stage_draft(text=args.stage_draft)
+            print("剪贴板草稿结果:", json.dumps(dr, ensure_ascii=False))
+        return 0
+
+    if args.command == "feishu-status":
+        print(json.dumps(svc.feishu_status(), ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "recipe-list":
+        print(json.dumps(svc.recipe_list(), ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "budget-status":
+        print(json.dumps(svc.budget_status(), ensure_ascii=False, indent=2))
+        return 0
+
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

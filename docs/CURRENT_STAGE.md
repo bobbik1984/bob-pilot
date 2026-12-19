@@ -1,28 +1,24 @@
 # BobPilot — 当前阶段与施工合同（CURRENT_STAGE）
 
-> **当前阶段**：**P1 代码与离线/本地 E2E 已交付，等待人工真实验收门（Human Acceptance Gate）**
-> **下一阶段**：P2 — 通用桌面视觉兜底（DXGI/OCR/ROI/SoM）+ 飞书双轨 + 配方重放 + OpenAI `$100` 分层路由
+> **当前阶段**：**P2 代码交付 + Antigravity/Codex 双端 MCP 正式接入已完成（`68` 项全量回归验证中/收尾），等待用户实机体验验收**
+> **下一阶段**：P3 — 浅层单点 UIA、PTT 按键语音、Bob `1`/`X` 挂载与 Even Realities G2 HUD 审批桥接
 
-## 1. P1 已完成交付（2026-12-19，详见 [验证证据](evidence/2026-12-19-p1-autonomous-sprint-verification.md)）
+## 1. 已完成里程碑
 
-- `[x]` `BP-D-005` 路线翻转归并（Web 优先 60% / 视觉兜底与微信只读 30% / 浅层 UIA 10%）、策略升级至 `schema_version: 2`
-- `[x]` D1：`doctor.py` 扩展 Edge/Chrome 探测 + Playwright/Edge 持久化上下文冒烟通过
-- `[x]` D2：`security/policy.py`（确定性 `ActionGate` + `BudgetLedger`）与 `security/audit.py`（秘密与 URL Query 脱敏 JSONL）
-- `[x]` D3：`host/safety.py`（`KillSwitch`、双击 `Esc` 状态机、双轨 `WebFocusLock`/`DesktopFocusLock`）与 `runtime/loop_breaker.py`
-- `[x]` D4–D5：`perception/browser_session.py`（隔离 Work Profile + HITL 挂起/Resume）、`perception/hybrid_perceptor.py`（压缩 AXTree/SoM + 密码脱敏 + 按需 ROI + 滑动窗口）、`executor/web_executor.py`
-- `[x]` D6：`mcp_server/server.py`（stdio FastMCP Server，全工具过门禁与审计，禁调用方自批 `human_confirmed` 与自重置急停）
-- `[x]` D7：`perception/wechat_copilot.py`（零 UIA 进程外窗口捕获 + 隐私标记剪贴板草稿）及 AST 不变量测试
-- `[x]` Codex Astra 6.3 独立对抗审查（P0/P1 修复完成，待最终测试全绿与推送）
+- `[x]` **P0**：建仓、PDLC 文档、GitHub 远端绑定、`bob_pilot.doctor`
+- `[x]` **P1**：`BP-D-005` 路线翻转、Playwright Work Profile 持久化、混合感知/HITL、确定性 `ActionGate` & 脱敏审计、双轨焦点锁 & 急停 & 防死循环、stdio FastMCP Server、零 UIA 微信副驾、Codex 独立审查 P0/P1 修复
+- `[x]` **MCP 双端正式接入**：已写入 Antigravity 与 Codex CLI 全局配置（备份与 JSON/TOML 校验通过），真实子进程 `initialize` + `tools/list` 15 工具握手通过
+- `[x]` **P2**：
+  - 安装 `imagehash 5.0.3`、`dxcam 0.3.0`、`mss 10.2.0`
+  - `perception/desktop_vision.py`（抓屏降采样 + `phash` 帧差分 + WinRT CPU OCR + SoM 标号）
+  - `perception/feishu_connector.py`（飞书官方 API/CLI 主轨 + 网页版辅轨，禁桌面 GUI）
+  - `runtime/recipes.py`（敏感词/Origin 强校验、`$0` 本地确定性配方重放）
+  - `router/model_router.py`（优先 Antigravity Neon High + OpenAI `$100` 池硬熔断路由）
+  - `cli.py`（友好命令行：`doctor` / `browser-open` / `wechat-check` / `feishu-status` / `recipe-list` / `budget-status`）
+  - 双模型独立审查（Gemini Neon 4 High + Codex Astra 6.3）全部 P0/P1 修复
 
-## 2. 人工验收门（仅需用户确认以下 4 项即可启动 P2）
+## 2. 等待你实机体验（随时可用）
 
-- `[ ]` 在 2–3 个真实日常办公站点测试专用 Work Profile 首次登录与 HITL Resume
-- `[ ]` 在前台打开真实微信 PC 4.0，实测 `pilot_wechat_capture_readonly` 与剪贴板草稿（0 崩溃 / 0 自动退出）
-- `[ ]` 授权是否将 `bob-pilot` stdio MCP Server 登记进 Antigravity / Codex 全局配置
-- `[ ]` 授权安装 P2 依赖（`dxcam`、`imagehash`）并只读查询 OpenAI `/v1/models` 核实可用模型
-
-## 3. P2 顺延加固项（来自 Codex 审查）
-
-- `[ ]` `default_foreground_probe` 补充真实 Win32 进程名与提权 token 探测（探测失败 fail-closed）
-- `[ ]` `BudgetLedger` 默认落盘原子写与显式任务边界重置
-- `[ ]` `wechat_copilot` 补充实际窗口进程名校验与遮挡检测
+- `[ ]` 运行 `python -X utf8 -m bob_pilot.cli browser-open --profile work --url https://你的常用后台`，确认登录态复用
+- `[ ]` 前台打开真实微信 PC 4.0，运行 `python -X utf8 -m bob_pilot.cli wechat-check`，确认 0 崩溃 / 0 自动退出
+- `[ ]` 重启/重载一次 Antigravity 或 Codex 会话后，即可直接对话调用 `bob-pilot` MCP 工具
