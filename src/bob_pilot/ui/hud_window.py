@@ -1,0 +1,392 @@
+"""Native Windows floating pet / Siri HUD shell powered by pywebview (Edge WebView2).
+
+Features:
+- Frameless, topmost, draggable, resizable window centered around the Spinning Atom Orb.
+- `WDA_EXCLUDEFROMCAPTURE` screenshot stealth so BobPilot's own captures never see the HUD.
+- Windows 11 rounded corners + soft alpha glass feel.
+- Global `Alt+Space` toggle hotkey (pure Win32 RegisterHotKey).
+- Geometry clamp helpers decoupled from live GUI for fast unit testing.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import sys
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+COMPACT_HEIGHT = 158
+WORKING_HEIGHT = 212
+DEFAULT_WIDTH = 440
+DEFAULT_EXPANDED_HEIGHT = 440
+
+_WDA_EXCLUDEFROMCAPTURE = 0x00000011
+_DWMWA_WINDOW_CORNER_PREFERENCE = 33
+_DWMWCP_ROUND = 2
+_GWL_EXSTYLE = -20
+_WS_EX_LAYERED = 0x00080000
+_LWA_ALPHA = 0x00000002
+_MOD_ALT = 0x0001
+_MOD_NOREPEAT = 0x4000
+_VK_SPACE = 0x20
+_WM_HOTKEY = 0x0312
+_WM_QUIT = 0x0012
+
+
+@dataclass(frozen=True)
+class HudWindowPrefs:
+    x: int | None = None
+    y: int | None = None
+    width: int = DEFAULT_WIDTH
+    expanded_height: int = DEFAULT_EXPANDED_HEIGHT
+    theme: str = "light"
+    lang: str = "zh"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "x": self.x,
+            "y": self.y,
+            "width": self.width,
+            "expanded_height": self.expanded_height,
+            "theme": self.theme,
+            "lang": self.lang,
+        }
+
+
+def clamp_prefs(raw: dict[str, Any] | None) -> HudWindowPrefs:
+    """Validate and clamp persisted HUD preferences safely."""
+    data = raw if isinstance(raw, dict) else {}
+
+    def _opt_int(val: Any) -> int | None:
+        if val is None or val == "":
+            return None
+        try:
+            return int(val)
+        except (TypeError, ValueError):
+            return None
+
+    try:
+        width = int(data.get("width", DEFAULT_WIDTH))
+    except (TypeError, ValueError):
+        width = DEFAULT_WIDTH
+    width = max(340, min(760, width))
+
+    try:
+        expanded_h = int(data.get("expanded_height", DEFAULT_EXPANDED_HEIGHT))
+    except (TypeError, ValueError):
+        expanded_h = DEFAULT_EXPANDED_HEIGHT
+    expanded_h = max(260, min(720, expanded_h))
+
+    theme = str(data.get("theme", "light")).lower()
+    if theme not in {"light", "dark"}:
+        theme = "light"
+    lang = str(data.get("lang", "zh")).lower()
+    if lang not in {"zh", "en"}:
+        lang = "zh"
+
+    return HudWindowPrefs(
+        x=_opt_int(data.get("x")),
+        y=_opt_int(data.get("y")),
+        width=width,
+        expanded_height=expanded_h,
+        theme=theme,
+        lang=lang,
+    )
+
+
+def compute_clamped_geometry(
+    x: int | None,
+    y: int | None,
+    width: int,
+    height: int,
+    screen_w: int,
+    screen_h: int,
+    *,
+    margin: int = 16,
+) -> tuple[int, int, int, int]:
+    """Clamp window geometry inside screen bounds; nudge upward when expanding near bottom."""
+    sw = max(400, int(screen_w))
+    sh = max(300, int(screen_h))
+    w = max(340, min(sw - margin * 2, int(width)))
+    h = max(COMPACT_HEIGHT, min(sh - margin * 2, int(height)))
+
+    if x is None:
+        nx = sw - w - 36
+    else:
+        nx = int(x)
+    if y is None:
+        ny = max(margin, sh - h - 90)
+    else:
+        ny = int(y)
+
+    nx = max(margin, min(sw - w - margin, nx))
+    ny = max(margin, min(sh - h - margin, ny))
+    return nx, ny, w, h
+
+
+def _get_screen_size() -> tuple[int, int]:
+    if sys.platform != "win32":
+        return 1920, 1080
+    user32 = ctypes.windll.user32
+    return int(user32.GetSystemMetrics(0) or 1920), int(user32.GetSystemMetrics(1) or 1080)
+
+
+def apply_hud_window_styles(hwnd: int) -> dict[str, bool]:
+    """Apply screenshot stealth, Win11 rounded corners, and soft glass alpha to HUD window."""
+    result = {"exclude_capture": False, "rounded_corners": False, "alpha": False}
+    if sys.platform != "win32" or not hwnd:
+        return result
+    target = int(hwnd)
+    user32 = ctypes.windll.user32
+    try:
+        user32.SetWindowDisplayAffinity.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        user32.SetWindowDisplayAffinity.restype = ctypes.c_bool
+        result["exclude_capture"] = bool(user32.SetWindowDisplayAffinity(ctypes.c_void_p(target), _WDA_EXCLUDEFROMCAPTURE))
+    except Exception:
+        pass
+    try:
+        pref = ctypes.c_int(_DWMWCP_ROUND)
+        hr = ctypes.windll.dwmapi.DwmSetWindowAttribute(
+            ctypes.c_void_p(target),
+            _DWMWA_WINDOW_CORNER_PREFERENCE,
+            ctypes.byref(pref),
+            ctypes.sizeof(pref),
+        )
+        result["rounded_corners"] = (int(hr) == 0)
+    except Exception:
+        pass
+    try:
+        style = int(user32.GetWindowLongW(target, _GWL_EXSTYLE))
+        user32.SetWindowLongW(target, _GWL_EXSTYLE, style | _WS_EX_LAYERED)
+        result["alpha"] = bool(user32.SetLayeredWindowAttributes(target, 0, 245, _LWA_ALPHA))
+    except Exception:
+        pass
+    return result
+
+
+def _find_hud_hwnd(title: str = "BobPilot HUD") -> int:
+    if sys.platform != "win32":
+        return 0
+    user32 = ctypes.windll.user32
+    return int(user32.FindWindowW(None, title) or 0)
+
+
+class GlobalHotkeyListener:
+    """Global Alt+Space hotkey listener on a lightweight Win32 message thread."""
+
+    def __init__(self, callback: Callable[[], None], *, hotkey_id: int = 1) -> None:
+        self._callback = callback
+        self._hotkey_id = int(hotkey_id)
+        self._thread: threading.Thread | None = None
+        self._thread_id: int = 0
+        self._stop_event = threading.Event()
+
+    def start(self) -> None:
+        if sys.platform != "win32" or self._thread is not None:
+            return
+        self._thread = threading.Thread(target=self._run, daemon=True, name="bobpilot-hotkey")
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        if sys.platform == "win32" and self._thread_id:
+            try:
+                ctypes.windll.user32.PostThreadMessageW(self._thread_id, _WM_QUIT, 0, 0)
+            except Exception:
+                pass
+
+    def _run(self) -> None:
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        self._thread_id = int(kernel32.GetCurrentThreadId())
+        if not user32.RegisterHotKey(None, self._hotkey_id, _MOD_ALT | _MOD_NOREPEAT, _VK_SPACE):
+            return
+
+        class _POINT(ctypes.Structure):
+            _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+        class _MSG(ctypes.Structure):
+            _fields_ = [
+                ("hwnd", ctypes.c_void_p),
+                ("message", ctypes.c_uint),
+                ("wParam", ctypes.c_size_t),
+                ("lParam", ctypes.c_ssize_t),
+                ("time", ctypes.c_uint32),
+                ("pt", _POINT),
+            ]
+
+        msg = _MSG()
+        try:
+            while not self._stop_event.is_set():
+                ret = int(user32.GetMessageW(ctypes.byref(msg), None, 0, 0))
+                if ret <= 0:
+                    break
+                if int(msg.message) == _WM_HOTKEY and int(msg.wParam) == self._hotkey_id:
+                    try:
+                        self._callback()
+                    except Exception:
+                        pass
+        finally:
+            try:
+                user32.UnregisterHotKey(None, self._hotkey_id)
+            except Exception:
+                pass
+
+
+class HudWindowBridge:
+    """JS-callable API exposed inside hud.html as `window.pywebview.api`."""
+
+    def __init__(
+        self,
+        *,
+        prefs_getter: Callable[[], dict[str, Any]],
+        prefs_saver: Callable[[dict[str, Any]], None],
+        open_full_fn: Callable[[], None],
+    ) -> None:
+        self._window: Any = None
+        self._mode: str = "compact"
+        self._hidden: bool = False
+        self._prefs_getter = prefs_getter
+        self._prefs_saver = prefs_saver
+        self._open_full_fn = open_full_fn
+
+    def attach(self, window: Any) -> None:
+        self._window = window
+
+    def _current_prefs(self) -> HudWindowPrefs:
+        return clamp_prefs(self._prefs_getter())
+
+    def set_mode(self, mode: str) -> dict[str, Any]:
+        clean = str(mode or "compact").lower()
+        if clean not in {"compact", "working", "expanded"}:
+            clean = "compact"
+        self._mode = clean
+        if self._window is None:
+            return {"ok": False, "mode": clean}
+        prefs = self._current_prefs()
+        target_h = (
+            COMPACT_HEIGHT
+            if clean == "compact"
+            else WORKING_HEIGHT
+            if clean == "working"
+            else prefs.expanded_height
+        )
+        sw, sh = _get_screen_size()
+        try:
+            cur_x = int(self._window.x)
+            cur_y = int(self._window.y)
+            cur_w = int(self._window.width)
+        except Exception:
+            cur_x, cur_y, cur_w = prefs.x, prefs.y, prefs.width
+        nx, ny, nw, nh = compute_clamped_geometry(cur_x, cur_y, cur_w, target_h, sw, sh)
+        try:
+            self._window.resize(nw, nh)
+            self._window.move(nx, ny)
+        except Exception:
+            return {"ok": False, "mode": clean}
+        return {"ok": True, "mode": clean, "geometry": [nx, ny, nw, nh]}
+
+    def open_full_window(self) -> dict[str, bool]:
+        self._open_full_fn()
+        return {"ok": True}
+
+    def toggle_visibility(self) -> dict[str, Any]:
+        if self._window is None:
+            return {"ok": False}
+        try:
+            if self._hidden:
+                self._window.show()
+                self._hidden = False
+            else:
+                self._window.hide()
+                self._hidden = True
+            return {"ok": True, "hidden": self._hidden}
+        except Exception:
+            return {"ok": False}
+
+    def save_geometry(self) -> dict[str, bool]:
+        if self._window is None:
+            return {"ok": False}
+        try:
+            patch: dict[str, Any] = {
+                "x": int(self._window.x),
+                "y": int(self._window.y),
+                "width": int(self._window.width),
+            }
+            if self._mode == "expanded":
+                patch["expanded_height"] = int(self._window.height)
+            self._prefs_saver(patch)
+            return {"ok": True}
+        except Exception:
+            return {"ok": False}
+
+
+def launch_hud_window(
+    url: str,
+    *,
+    full_url: str,
+    prefs_getter: Callable[[], dict[str, Any]],
+    prefs_saver: Callable[[dict[str, Any]], None],
+    open_full_fn: Callable[[str], None],
+    title: str = "BobPilot HUD",
+) -> bool:
+    """Launch the frameless topmost Spinning Atom Orb HUD. Returns False if pywebview unavailable."""
+    try:
+        import webview
+    except Exception:
+        return False
+
+    prefs = clamp_prefs(prefs_getter())
+    sw, sh = _get_screen_size()
+    x, y, w, h = compute_clamped_geometry(prefs.x, prefs.y, prefs.width, COMPACT_HEIGHT, sw, sh)
+    bridge = HudWindowBridge(
+        prefs_getter=prefs_getter,
+        prefs_saver=prefs_saver,
+        open_full_fn=lambda: open_full_fn(full_url),
+    )
+
+    try:
+        win = webview.create_window(
+            title,
+            url=url,
+            js_api=bridge,
+            width=w,
+            height=h,
+            x=x,
+            y=y,
+            frameless=True,
+            easy_drag=False,
+            on_top=True,
+            resizable=True,
+            min_size=(340, COMPACT_HEIGHT),
+        )
+    except Exception:
+        return False
+
+    bridge.attach(win)
+    hotkey = GlobalHotkeyListener(bridge.toggle_visibility)
+
+    def _on_shown() -> None:
+        hwnd = _find_hud_hwnd(title)
+        if hwnd:
+            apply_hud_window_styles(hwnd)
+        hotkey.start()
+
+    def _on_geom(_arg1=None, _arg2=None) -> None:
+        bridge.save_geometry()
+
+    try:
+        win.events.shown += _on_shown
+        win.events.moved += _on_geom
+        win.events.resized += _on_geom
+    except Exception:
+        pass
+
+    try:
+        webview.start(gui="edgechromium" if sys.platform == "win32" else None)
+    finally:
+        hotkey.stop()
+        bridge.save_geometry()
+    return True

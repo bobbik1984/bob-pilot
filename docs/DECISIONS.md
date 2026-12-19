@@ -53,3 +53,12 @@
   2. **继续永久禁止**：微信 UIA 遍历、Hook/DLL 注入、读内存/数据库、后台轮询、自动输入文字与自动发消息；隐私黑名单（微信支付/银行/密码管理器/`.env`）和飞书桌面客户端 GUI 仍保持硬拦截。
   3. 桌面鼠标操作采用 Per-Monitor-V2 DPI 物理坐标、贝塞尔曲线缓动轨迹、非激活穿透点击光环、点击前 `GetForegroundWindow()` 焦点锁以及**人类抢回控制权毫秒级急停**（鼠标偏移 `> 45px` 或按 `Esc` 立刻中止且零点击）。
   4. 新增纯 DOM 安全 Markdown 渲染器（零 `innerHTML`）与 WinRT OCR `zh-Hans-CN` 优先识别 + 默认折叠展示。
+
+## BP-D-008：P6 独立旋转原子球悬浮桌宠 HUD（Siri 式拉长单条回复 + 截屏隐身）
+- **状态**：Accepted（2026-12-19，用户明确确认）
+- **背景**：大聊天窗口在桌面执行时容易遮挡画面并与目标软件争抢焦点；用户希望先独立跑通“旋转原子球 + 下方输入框 + 回复时向下拉长浮空卡”的 Siri/桌宠形态，平时不绑定 `bob-agent`。
+- **结论**：
+  1. 默认启动模式切换为 **旋转原子球悬浮桌宠**（`pywebview` 复用 Windows 自带 Edge WebView2，极轻零 Chromium 打包），提供 `GET /hud`、`GET/POST /api/hud/prefs` 与 `Alt+Space` 全局呼出/隐藏热键；完整面板保留在 `/`（点右上角 `⚙` 或 `.\scripts\launch-ui.ps1 -Full` 打开）。
+  2. 对悬浮 HUD 启用 `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` 实现“人眼可见、截屏隐身”，彻底避免 BobPilot 自身截屏被浮空回复卡遮挡；配合 Win11 圆角与柔光半透明背景。
+  3. 仅展示最新一条回复（支持拖拽位置、拖拉边缘调大小、Markdown 表格与 `*斜体*` 纯 DOM 安全渲染），执行中自动加速原子球旋转并展示实时步骤状态。
+  4. `focus_desktop_window` 增加 `SwitchToThisWindow` 回退，提高切回 BobPilot 窗口成功率。

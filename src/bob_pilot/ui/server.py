@@ -27,8 +27,10 @@ from bob_pilot.mcp_server.server import BobPilotMcpService
 from bob_pilot.router.brain_store import BrainClient, BrainConfigStore
 from bob_pilot.runtime.agent_loop import StandaloneAgentLoop
 from bob_pilot.security.audit import sanitize_text
+from bob_pilot.ui.hud_window import clamp_prefs, launch_hud_window
 
 _STATIC_HTML = Path(__file__).resolve().parent / "static" / "index.html"
+_HUD_HTML = Path(__file__).resolve().parent / "static" / "hud.html"
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost"})
 
 
@@ -94,6 +96,32 @@ class BobPilotUiApp:
         with self._activity_lock:
             return self.current_activity
 
+    def _hud_prefs_path(self) -> Path:
+        return self.service.state_root / "hud_prefs.json"
+
+    def get_hud_prefs(self) -> dict[str, Any]:
+        p = self._hud_prefs_path()
+        if not p.exists():
+            return clamp_prefs(None).to_dict()
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            return clamp_prefs(data if isinstance(data, dict) else None).to_dict()
+        except (OSError, ValueError, TypeError):
+            return clamp_prefs(None).to_dict()
+
+    def update_hud_prefs(self, patch: dict[str, Any]) -> dict[str, Any]:
+        merged = self.get_hud_prefs()
+        for k in ("x", "y", "width", "expanded_height", "theme", "lang"):
+            if k in patch:
+                merged[k] = patch[k]
+        cleaned = clamp_prefs(merged).to_dict()
+        p = self._hud_prefs_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps(cleaned, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(p)
+        return cleaned
+
     def run_in_browser_thread(self, fn: Any, *args: Any, **kwargs: Any) -> Any:
         """Keep sync_playwright calls pinned to one dedicated OS thread."""
         return self._browser_executor.submit(fn, *args, **kwargs).result()
@@ -135,6 +163,11 @@ class BobPilotUiApp:
 
     def render_index_html(self) -> bytes:
         raw = _STATIC_HTML.read_text(encoding="utf-8")
+        injected = raw.replace("__BOB_PILOT_TOKEN__", self.session_token)
+        return injected.encode("utf-8")
+
+    def render_hud_html(self) -> bytes:
+        raw = _HUD_HTML.read_text(encoding="utf-8")
         injected = raw.replace("__BOB_PILOT_TOKEN__", self.session_token)
         return injected.encode("utf-8")
 
@@ -224,10 +257,32 @@ def create_http_server(
                 self.wfile.write(body)
                 return
 
+            if self.path == "/hud" or self.path.startswith("/hud?"):
+                body = app.render_hud_html()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Frame-Options", "DENY")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header(
+                    "Content-Security-Policy",
+                    "default-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'",
+                )
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
             if self.path == "/api/state":
                 if not self._check_auth():
                     return
                 self._send_json(200, app.get_state())
+                return
+
+            if self.path == "/api/hud/prefs":
+                if not self._check_auth():
+                    return
+                self._send_json(200, app.get_hud_prefs())
                 return
 
             if self.path == "/api/activity":
@@ -245,6 +300,13 @@ def create_http_server(
                 body = self._read_json()
             except Exception as exc:
                 self._send_json(400, {"ok": False, "error": str(exc)})
+                return
+
+            if self.path == "/api/hud/prefs":
+                try:
+                    self._send_json(200, {"ok": True, **app.update_hud_prefs(body)})
+                except Exception as exc:
+                    self._send_json(400, {"ok": False, "error": sanitize_text(str(exc))})
                 return
 
             if self.path == "/api/brain":
@@ -387,14 +449,41 @@ def _open_app_window(url: str) -> None:
     webbrowser.open(url)
 
 
-def serve_ui(*, port: int = 18790, open_window: bool = True) -> int:
+def serve_ui(*, port: int = 18790, open_window: bool = True, mode: str = "hud") -> int:
     app = BobPilotUiApp()
     server = create_http_server(app, host="127.0.0.1", port=port)
     actual_port = server.server_address[1]
-    url = f"http://127.0.0.1:{actual_port}/"
-    print(f"BobPilot 可视化界面已启动：{url}（仅本机 127.0.0.1 可访问，Ctrl+C 退出）")
+    full_url = f"http://127.0.0.1:{actual_port}/"
+    hud_url = f"http://127.0.0.1:{actual_port}/hud"
+    clean_mode = str(mode or "hud").lower()
+
+    if clean_mode == "hud" and open_window:
+        print(f"BobPilot 旋转原子球悬浮桌宠已启动：{hud_url}（按 Alt+Space 呼出/隐藏，点 ⚙ 打开完整面板）")
+        srv_thread = threading.Thread(target=server.serve_forever, daemon=True, name="bobpilot-http")
+        srv_thread.start()
+        try:
+            launched = launch_hud_window(
+                hud_url,
+                full_url=full_url,
+                prefs_getter=app.get_hud_prefs,
+                prefs_saver=app.update_hud_prefs,
+                open_full_fn=_open_app_window,
+            )
+            if not launched:
+                print("未检测到可用的 WebView2/pywebview 运行时，已自动回退到完整桌面窗口。")
+                _open_app_window(full_url)
+                srv_thread.join()
+        except KeyboardInterrupt:
+            print("\n正在安全关闭 BobPilot...")
+        finally:
+            server.shutdown()
+            app.close()
+            server.server_close()
+        return 0
+
+    print(f"BobPilot 可视化界面已启动：{full_url}（仅本机 127.0.0.1 可访问，Ctrl+C 退出）")
     if open_window:
-        threading.Timer(0.4, lambda: _open_app_window(url)).start()
+        threading.Timer(0.4, lambda: _open_app_window(full_url)).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:

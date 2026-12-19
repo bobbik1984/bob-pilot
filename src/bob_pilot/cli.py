@@ -35,6 +35,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("hud-preview", help="Preview a sample Even Realities G2 3-line HUD approval card.")
     p_ui = sub.add_parser("ui", help="Launch visible local desktop UI window (127.0.0.1 only).")
     p_ui.add_argument("--port", type=int, default=18790)
+    p_ui.add_argument("--full", action="store_true", help="Open full dashboard/settings window instead of floating Atom Orb HUD.")
     p_ui.add_argument("--no-open", action="store_true")
 
     args = parser.parse_args(argv)
@@ -51,7 +52,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "ui":
         from bob_pilot.ui.server import serve_ui
 
-        return serve_ui(port=args.port, open_window=not args.no_open)
+        return serve_ui(port=args.port, open_window=not args.no_open, mode="full" if args.full else "hud")
 
     from bob_pilot.mcp_server.server import BobPilotMcpService
 

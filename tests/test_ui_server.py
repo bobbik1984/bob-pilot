@@ -163,6 +163,33 @@ class UiServerTests(unittest.TestCase):
         self.assertIn("boom context lost", payload["reply"])
         self.assertEqual(self.app.get_activity(), "")
 
+    def test_hud_page_and_prefs_endpoints(self) -> None:
+        code_hud, html = self._req("/hud")
+        self.assertEqual(code_hud, 200)
+        self.assertIn(self.app.session_token, html)
+        self.assertIn("bob-atom-orb", html)
+        self.assertIn("pywebview-drag-region", html)
+
+        code_no_tok, _ = self._req("/api/hud/prefs")
+        self.assertEqual(code_no_tok, 403)
+
+        code_save, raw_save = self._req(
+            "/api/hud/prefs",
+            method="POST",
+            body={"theme": "dark", "lang": "en", "width": 9999, "expanded_height": 100},
+            token=self.app.session_token,
+        )
+        self.assertEqual(code_save, 200)
+        saved = json.loads(raw_save)
+        self.assertEqual(saved["theme"], "dark")
+        self.assertEqual(saved["lang"], "en")
+        self.assertEqual(saved["width"], 760)
+        self.assertEqual(saved["expanded_height"], 260)
+
+        code_get, raw_get = self._req("/api/hud/prefs", token=self.app.session_token)
+        self.assertEqual(code_get, 200)
+        self.assertEqual(json.loads(raw_get)["theme"], "dark")
+
 
 if __name__ == "__main__":
     unittest.main()

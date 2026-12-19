@@ -249,6 +249,11 @@ def focus_desktop_window(hwnd: int) -> dict[str, Any]:
                     attached_tgt = bool(user32.AttachThreadInput(cur_tid, tgt_tid, True))
                 user32.BringWindowToTop(target)
                 user32.SetForegroundWindow(target)
+                if int(user32.GetForegroundWindow() or 0) != target:
+                    try:
+                        user32.SwitchToThisWindow(ctypes.c_void_p(target), True)
+                    except Exception:
+                        pass
             finally:
                 if attached_tgt:
                     user32.AttachThreadInput(cur_tid, tgt_tid, False)

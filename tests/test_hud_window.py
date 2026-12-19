@@ -1,0 +1,41 @@
+"""Unit tests for HUD window preference clamping and screen-bounds geometry math."""
+
+from __future__ import annotations
+
+import unittest
+
+from bob_pilot.ui.hud_window import COMPACT_HEIGHT, clamp_prefs, compute_clamped_geometry
+
+
+class HudWindowTests(unittest.TestCase):
+    def test_clamp_prefs_bounds_and_defaults(self) -> None:
+        p_def = clamp_prefs(None)
+        self.assertEqual(p_def.theme, "light")
+        self.assertEqual(p_def.lang, "zh")
+
+        p_bad = clamp_prefs({"width": 50, "expanded_height": 9999, "theme": "neon", "lang": "jp", "x": "oops", "y": 120})
+        self.assertEqual(p_bad.width, 340)
+        self.assertEqual(p_bad.expanded_height, 720)
+        self.assertEqual(p_bad.theme, "light")
+        self.assertEqual(p_bad.lang, "zh")
+        self.assertIsNone(p_bad.x)
+        self.assertEqual(p_bad.y, 120)
+
+    def test_compute_clamped_geometry_nudges_up_near_bottom(self) -> None:
+        # Positioned near bottom-right: expanding from compact to 440px must stay inside screen.
+        nx, ny, nw, nh = compute_clamped_geometry(1600, 900, 440, 440, 1920, 1080, margin=16)
+        self.assertEqual(nw, 440)
+        self.assertEqual(nh, 440)
+        self.assertEqual(nx, 1920 - 440 - 16)
+        self.assertEqual(ny, 1080 - 440 - 16)
+
+        # Default None placement stays valid and inside screen.
+        dx, dy, dw, dh = compute_clamped_geometry(None, None, 440, COMPACT_HEIGHT, 1920, 1080)
+        self.assertGreaterEqual(dx, 16)
+        self.assertGreaterEqual(dy, 16)
+        self.assertLessEqual(dx + dw, 1920 - 16)
+        self.assertLessEqual(dy + dh, 1080 - 16)
+
+
+if __name__ == "__main__":
+    unittest.main()
