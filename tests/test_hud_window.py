@@ -36,6 +36,14 @@ class HudWindowTests(unittest.TestCase):
         self.assertLessEqual(dx + dw, 1920 - 16)
         self.assertLessEqual(dy + dh, 1080 - 16)
 
+    def test_4k_150_dpi_stale_physical_coords_pull_back_into_logical_screen(self) -> None:
+        # On 4K 150% Windows, logical screen is 2560x1440; stale physical (3364, 1912) must clamp inside.
+        nx, ny, nw, nh = compute_clamped_geometry(3364, 1912, 440, COMPACT_HEIGHT, 2560, 1440, margin=16)
+        self.assertLessEqual(nx + nw, 2560 - 16)
+        self.assertLessEqual(ny + nh, 1440 - 16)
+        self.assertGreaterEqual(nx, 16)
+        self.assertGreaterEqual(ny, 16)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -168,6 +168,7 @@ class UiServerTests(unittest.TestCase):
         self.assertEqual(code_hud, 200)
         self.assertIn(self.app.session_token, html)
         self.assertIn("bob-atom-orb", html)
+        self.assertIn("orb-fib", html)
         self.assertIn("pywebview-drag-region", html)
 
         code_no_tok, _ = self._req("/api/hud/prefs")

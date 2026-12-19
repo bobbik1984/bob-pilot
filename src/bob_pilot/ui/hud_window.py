@@ -126,15 +126,33 @@ def compute_clamped_geometry(
     return nx, ny, w, h
 
 
-def _get_screen_size() -> tuple[int, int]:
+def _get_logical_screen_size() -> tuple[int, int]:
+    """Return primary screen size in LOGICAL pixels (matches pywebview coordinates)."""
+    try:
+        import webview
+
+        screens = getattr(webview, "screens", None) or []
+        if screens:
+            return int(screens[0].width), int(screens[0].height)
+    except Exception:
+        pass
     if sys.platform != "win32":
         return 1920, 1080
     user32 = ctypes.windll.user32
-    return int(user32.GetSystemMetrics(0) or 1920), int(user32.GetSystemMetrics(1) or 1080)
+    phys_w = int(user32.GetSystemMetrics(0) or 1920)
+    phys_h = int(user32.GetSystemMetrics(1) or 1080)
+    scale = 1.0
+    try:
+        dpi = int(user32.GetDpiForSystem() or 96)
+        if dpi > 96:
+            scale = dpi / 96.0
+    except Exception:
+        pass
+    return max(400, int(round(phys_w / scale))), max(300, int(round(phys_h / scale)))
 
 
 def apply_hud_window_styles(hwnd: int) -> dict[str, bool]:
-    """Apply screenshot stealth, Win11 rounded corners, and soft glass alpha to HUD window."""
+    """Apply screenshot stealth and Win11 rounded corners without breaking WebView2 composition."""
     result = {"exclude_capture": False, "rounded_corners": False, "alpha": False}
     if sys.platform != "win32" or not hwnd:
         return result
@@ -157,12 +175,7 @@ def apply_hud_window_styles(hwnd: int) -> dict[str, bool]:
         result["rounded_corners"] = (int(hr) == 0)
     except Exception:
         pass
-    try:
-        style = int(user32.GetWindowLongW(target, _GWL_EXSTYLE))
-        user32.SetWindowLongW(target, _GWL_EXSTYLE, style | _WS_EX_LAYERED)
-        result["alpha"] = bool(user32.SetLayeredWindowAttributes(target, 0, 245, _LWA_ALPHA))
-    except Exception:
-        pass
+    # Intentionally skip WS_EX_LAYERED on Edge WebView2 DirectComposition windows to prevent blank/black rendering.
     return result
 
 
@@ -273,7 +286,7 @@ class HudWindowBridge:
             if clean == "working"
             else prefs.expanded_height
         )
-        sw, sh = _get_screen_size()
+        sw, sh = _get_logical_screen_size()
         try:
             cur_x = int(self._window.x)
             cur_y = int(self._window.y)
@@ -339,7 +352,7 @@ def launch_hud_window(
         return False
 
     prefs = clamp_prefs(prefs_getter())
-    sw, sh = _get_screen_size()
+    sw, sh = _get_logical_screen_size()
     x, y, w, h = compute_clamped_geometry(prefs.x, prefs.y, prefs.width, COMPACT_HEIGHT, sw, sh)
     bridge = HudWindowBridge(
         prefs_getter=prefs_getter,

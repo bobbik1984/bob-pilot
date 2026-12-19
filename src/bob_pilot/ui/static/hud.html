@@ -6,62 +6,68 @@
   <meta name="bob-pilot-token" content="__BOB_PILOT_TOKEN__" />
   <title>BobPilot</title>
   <style>
+    /* Unified Bob Design Tokens (aligned with bob-bot/gateway/public/index.html) */
     :root {
-      --bg-root: rgba(246, 248, 252, 0.94);
-      --bg-primary: #ffffff;
-      --bg-secondary: #eef2f7;
-      --bg-tertiary: #e3e8f2;
-      --text-primary: #141923;
-      --text-secondary: #4e596c;
-      --text-tertiary: #7b8698;
-      --accent-primary: #2563eb;
-      --accent-hover: #1d4ed8;
-      --orb-core: #38bdf8;
-      --orb-ring: #2563eb;
-      --orb-glow: rgba(37, 99, 235, 0.28);
-      --color-success: #16a34a;
-      --color-warning: #d97706;
-      --color-error: #dc2626;
-      --border-subtle: rgba(20, 25, 35, 0.11);
-      --shadow-card: 0 8px 24px rgba(15, 23, 42, 0.1);
-      --radius-lg: 18px;
-      --radius-md: 12px;
+      color-scheme: light;
+      --bg: #f5f6fa;
+      --surface: #ffffff;
+      --surface-2: #eef0f6;
+      --surface-3: #e2e6ef;
+      --text: #171c28;
+      --muted: #667085;
+      --line: #e4e7ee;
+      --accent: #2f6bff;
+      --accent-text: #ffffff;
+      --accent-soft: #e8efff;
+      --accent-ink: #2152cc;
+      --danger: #d64545;
+      --danger-soft: #fdeceb;
+      --ok: #1f9d6b;
+      --warn: #a96a12;
+      --orb-dot-base: #3c404a;
+      --orb-dot-alert: #2776bb;
+      --shadow-1: 0 1px 2px rgba(16, 24, 40, .05);
+      --shadow: 0 1px 2px rgba(16, 24, 40, .04), 0 8px 24px rgba(16, 24, 40, .08);
+      --ease: cubic-bezier(.2, .8, .2, 1);
     }
 
-    [data-theme="dark"] {
-      --bg-root: rgba(15, 19, 27, 0.94);
-      --bg-primary: #171c26;
-      --bg-secondary: #1f2735;
-      --bg-tertiary: #293346;
-      --text-primary: #eef2f7;
-      --text-secondary: #b1bcd0;
-      --text-tertiary: #77839a;
-      --accent-primary: #60a5fa;
-      --accent-hover: #93c5fd;
-      --orb-core: #7dd3fc;
-      --orb-ring: #60a5fa;
-      --orb-glow: rgba(96, 165, 250, 0.36);
-      --color-success: #22c55e;
-      --color-warning: #f59e0b;
-      --color-error: #ef4444;
-      --border-subtle: rgba(255, 255, 255, 0.12);
-      --shadow-card: 0 10px 28px rgba(0, 0, 0, 0.42);
+    html[data-theme="dark"] {
+      color-scheme: dark;
+      --bg: #0e1117;
+      --surface: #161a22;
+      --surface-2: #1f242e;
+      --surface-3: #2b313d;
+      --text: #e8ebf2;
+      --muted: #98a2b3;
+      --line: #272d39;
+      --accent: #4b7dff;
+      --accent-text: #ffffff;
+      --accent-soft: #1a2748;
+      --accent-ink: #a3bcff;
+      --danger: #f0736f;
+      --danger-soft: #3a1c1e;
+      --ok: #4cc38a;
+      --warn: #e3ad52;
+      --orb-dot-base: #d6d7de;
+      --orb-dot-alert: #4da3ff;
+      --shadow-1: 0 1px 2px rgba(0, 0, 0, .4);
+      --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 8px 24px rgba(0, 0, 0, .4);
     }
 
     html, body {
       height: 100%;
       width: 100%;
       scrollbar-gutter: stable;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
-      background: var(--bg-root);
-      color: var(--text-primary);
+      font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
       overflow: hidden;
     }
 
     * { box-sizing: border-box; margin: 0; padding: 0; }
 
     ::-webkit-scrollbar { width: 5px; height: 5px; }
-    ::-webkit-scrollbar-thumb { background: var(--bg-tertiary); border-radius: 999px; }
+    ::-webkit-scrollbar-thumb { background: var(--surface-3); border-radius: 999px; }
     ::-webkit-scrollbar-track { background: transparent; }
 
     .shell {
@@ -70,8 +76,8 @@
       flex-direction: column;
       padding: 10px 12px 10px;
       gap: 8px;
-      border: 1px solid var(--border-subtle);
-      background: var(--bg-root);
+      border: 1px solid var(--line);
+      background: var(--bg);
     }
 
     .orb-stage {
@@ -88,23 +94,23 @@
 
     .stage-left {
       position: absolute;
-      left: 0;
+      left: 2px;
       top: 4px;
       display: flex;
       align-items: center;
       gap: 6px;
       font-size: 11px;
-      color: var(--text-tertiary);
+      color: var(--muted);
     }
 
     .status-dot {
-      width: 8px;
-      height: 8px;
+      width: 7px;
+      height: 7px;
       border-radius: 50%;
-      background: var(--color-success);
+      background: var(--ok);
     }
-    .status-dot.working { background: var(--accent-primary); }
-    .status-dot.stopped { background: var(--color-error); }
+    .status-dot.think { background: var(--orb-dot-alert); }
+    .status-dot.stopped { background: var(--danger); }
 
     .stage-right {
       position: absolute;
@@ -122,103 +128,47 @@
       border-radius: 999px;
       border: 1px solid transparent;
       background: transparent;
-      color: var(--text-secondary);
+      color: var(--muted);
       font-size: 12px;
       display: inline-flex;
       align-items: center;
       justify-content: center;
       cursor: pointer;
-      transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+      transition: background 0.16s var(--ease), color 0.16s var(--ease), border-color 0.16s var(--ease);
     }
     .icon-btn:hover {
-      background: var(--bg-secondary);
-      color: var(--text-primary);
-      border-color: var(--border-subtle);
+      background: var(--surface-2);
+      color: var(--text);
+      border-color: var(--line);
     }
-    .icon-btn.danger:hover { color: var(--color-error); border-color: var(--color-error); }
-    .icon-btn.stopped { color: var(--color-error); border-color: var(--color-error); background: var(--bg-secondary); }
+    .icon-btn.danger:hover { color: var(--danger); border-color: var(--danger); background: var(--danger-soft); }
+    .icon-btn.stopped { color: var(--danger); border-color: var(--danger); background: var(--danger-soft); }
 
-    /* Spinning Atom Orb */
-    .atom-wrap {
-      width: 68px;
-      height: 68px;
-      border-radius: 50%;
-      display: flex;
+    /* Authentic Bob 3D Fibonacci Point Cloud Orb */
+    .orb {
+      --s: 68px;
+      position: relative;
+      width: var(--s);
+      height: var(--s);
+      flex: none;
+      display: inline-flex;
       align-items: center;
       justify-content: center;
-      position: relative;
+      cursor: pointer;
     }
-    .atom-halo {
-      position: absolute;
-      inset: 4px;
-      border-radius: 50%;
-      background: radial-gradient(circle, var(--orb-glow) 0%, transparent 72%);
-      animation: breathe 3.4s ease-in-out infinite;
+    .orb-fib {
+      width: 100%;
+      height: 100%;
+      display: block;
+      color: var(--orb-dot-base);
+      transition: color 0.25s ease;
     }
-    .atom-wrap.working .atom-halo {
-      animation: breathe-fast 0.9s ease-in-out infinite;
-    }
-    .atom-wrap.stopped .atom-halo {
-      opacity: 0.45;
-      animation: none;
-    }
+    .orb[data-state="think"] .orb-fib,
+    .orb[data-state="wait"] .orb-fib { color: var(--orb-dot-alert); }
+    .orb[data-state="stopped"] .orb-fib { color: var(--danger); }
 
-    #bob-atom-orb {
-      width: 64px;
-      height: 64px;
-      position: relative;
-      z-index: 1;
-      overflow: visible;
-    }
-
-    .orbit {
-      fill: none;
-      stroke: var(--orb-ring);
-      stroke-width: 1.9;
-      opacity: 0.85;
-      transform-origin: 50px 50px;
-    }
-    .atom-wrap.stopped .orbit { stroke: var(--color-error); opacity: 0.7; }
-    .atom-wrap.stopped .nucleus { fill: var(--color-error); }
-    .atom-wrap.stopped .electron { fill: var(--color-error); }
-
-    .orbit-1 { animation: spin-a 6.2s linear infinite; }
-    .orbit-2 { animation: spin-b 7.4s linear infinite; }
-    .orbit-3 { animation: spin-c 5.4s linear infinite; }
-
-    .atom-wrap.working .orbit-1 { animation-duration: 1.35s; }
-    .atom-wrap.working .orbit-2 { animation-duration: 1.65s; }
-    .atom-wrap.working .orbit-3 { animation-duration: 1.15s; }
-
-    .atom-wrap.stopped .orbit-1,
-    .atom-wrap.stopped .orbit-2,
-    .atom-wrap.stopped .orbit-3 { animation-play-state: paused; }
-
-    .nucleus {
-      fill: var(--orb-core);
-      filter: drop-shadow(0 0 6px var(--orb-glow));
-    }
-    .electron { fill: var(--accent-primary); }
-
-    @keyframes spin-a {
-      from { transform: rotate(0deg); }
-      to { transform: rotate(360deg); }
-    }
-    @keyframes spin-b {
-      from { transform: rotate(120deg); }
-      to { transform: rotate(480deg); }
-    }
-    @keyframes spin-c {
-      from { transform: rotate(240deg); }
-      to { transform: rotate(-120deg); }
-    }
-    @keyframes breathe {
-      0%, 100% { transform: scale(0.92); opacity: 0.72; }
-      50% { transform: scale(1.08); opacity: 1; }
-    }
-    @keyframes breathe-fast {
-      0%, 100% { transform: scale(0.9); opacity: 0.85; }
-      50% { transform: scale(1.18); opacity: 1; }
+    @media (prefers-reduced-motion: reduce) {
+      .orb-fib { transition: none !important; }
     }
 
     /* Command input dock */
@@ -227,31 +177,32 @@
       display: flex;
       align-items: center;
       gap: 6px;
-      padding: 6px 8px 6px 14px;
-      background: var(--bg-primary);
-      border: 1px solid var(--border-subtle);
+      padding: 6px 6px 6px 14px;
+      background: var(--surface);
+      border: 1px solid var(--line);
       border-radius: 999px;
-      box-shadow: var(--shadow-card);
+      box-shadow: var(--shadow-1);
     }
+    .input-dock:focus-within { border-color: var(--accent); }
     .input-dock input {
       flex: 1;
       border: none;
       outline: none;
       background: transparent;
-      color: var(--text-primary);
+      color: var(--text);
       font-size: 13px;
       line-height: 1.4;
       min-width: 0;
     }
-    .input-dock input::placeholder { color: var(--text-tertiary); }
+    .input-dock input::placeholder { color: var(--muted); }
 
     .send-btn {
       width: 30px;
       height: 30px;
       border-radius: 50%;
       border: none;
-      background: var(--accent-primary);
-      color: var(--bg-primary);
+      background: var(--accent);
+      color: var(--accent-text);
       font-size: 14px;
       font-weight: 700;
       cursor: pointer;
@@ -259,9 +210,9 @@
       align-items: center;
       justify-content: center;
       flex-shrink: 0;
-      transition: background 0.14s ease, transform 0.1s ease;
+      transition: transform 0.12s var(--ease), opacity 0.12s var(--ease);
     }
-    .send-btn:hover { background: var(--accent-hover); }
+    .send-btn:active { transform: scale(0.95); }
     .send-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 
     /* Working live bar */
@@ -271,11 +222,11 @@
       align-items: center;
       gap: 8px;
       padding: 8px 12px;
-      background: var(--bg-secondary);
-      border: 1px solid var(--border-subtle);
-      border-radius: var(--radius-md);
+      background: var(--surface-2);
+      border: 1px solid var(--line);
+      border-radius: 14px;
       font-size: 12px;
-      color: var(--text-secondary);
+      color: var(--muted);
     }
     .working-bar.open { display: flex; }
 
@@ -285,10 +236,10 @@
       flex: 1;
       min-height: 0;
       flex-direction: column;
-      background: var(--bg-primary);
-      border: 1px solid var(--border-subtle);
-      border-radius: var(--radius-lg);
-      box-shadow: var(--shadow-card);
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 20px;
+      box-shadow: var(--shadow);
       overflow: hidden;
     }
     .reply-panel.open { display: flex; }
@@ -300,50 +251,50 @@
       justify-content: space-between;
       gap: 6px;
       padding: 6px 10px;
-      background: var(--bg-secondary);
-      border-bottom: 1px solid var(--border-subtle);
+      background: var(--surface-2);
+      border-bottom: 1px solid var(--line);
       font-size: 11px;
-      color: var(--text-tertiary);
+      color: var(--muted);
       cursor: grab;
       user-select: none;
     }
     .reply-actions { display: flex; align-items: center; gap: 4px; }
     .mini-btn {
-      padding: 2px 7px;
+      padding: 2px 8px;
       border-radius: 999px;
-      border: 1px solid var(--border-subtle);
-      background: var(--bg-primary);
-      color: var(--text-secondary);
+      border: 1px solid var(--line);
+      background: var(--surface);
+      color: var(--muted);
       font-size: 11px;
       cursor: pointer;
     }
-    .mini-btn:hover { background: var(--bg-tertiary); color: var(--text-primary); }
+    .mini-btn:hover { background: var(--surface-3); color: var(--text); }
 
     .reply-body {
       flex: 1;
       min-height: 0;
       overflow-y: auto;
-      padding: 10px 12px 12px;
+      padding: 10px 14px 12px;
       font-size: 13px;
       line-height: 1.55;
       word-break: break-word;
     }
-    .reply-body.warn { color: var(--color-warning); }
+    .reply-body.warn { color: var(--warn); }
 
     .reply-trace {
       flex-shrink: 0;
       padding: 5px 12px;
-      border-top: 1px solid var(--border-subtle);
-      background: var(--bg-secondary);
+      border-top: 1px solid var(--line);
+      background: var(--surface-2);
       font-size: 11px;
-      color: var(--text-tertiary);
+      color: var(--muted);
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
 
     /* Safe pure-DOM Markdown */
-    .md-h { font-weight: 700; margin: 7px 0 3px; color: var(--text-primary); }
+    .md-h { font-weight: 700; margin: 7px 0 3px; color: var(--text); }
     .md-h.h1 { font-size: 15px; }
     .md-h.h2 { font-size: 14px; }
     .md-h.h3 { font-size: 13px; }
@@ -352,50 +303,38 @@
     .md-quote {
       margin: 5px 0;
       padding: 5px 9px;
-      border-left: 3px solid var(--accent-primary);
-      background: var(--bg-secondary);
-      color: var(--text-secondary);
-      border-radius: 0 6px 6px 0;
+      border-left: 3px solid var(--accent);
+      background: var(--surface-2);
+      color: var(--muted);
+      border-radius: 0 8px 8px 0;
     }
-    .md-hr {
-      border: none;
-      border-top: 1px solid var(--border-subtle);
-      margin: 6px 0;
-    }
+    .md-hr { border: none; border-top: 1px solid var(--line); margin: 6px 0; }
     .md-code {
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       font-size: 11.5px;
-      padding: 1px 4px;
-      border-radius: 4px;
-      background: var(--bg-tertiary);
-      color: var(--text-primary);
+      padding: 1px 5px;
+      border-radius: 6px;
+      background: var(--surface-2);
+      color: var(--text);
     }
     .md-pre {
       margin: 5px 0;
       padding: 8px;
-      border-radius: 8px;
-      border: 1px solid var(--border-subtle);
-      background: var(--bg-secondary);
+      border-radius: 10px;
+      border: 1px solid var(--line);
+      background: var(--surface-2);
       overflow-x: auto;
       font-size: 11.5px;
     }
     .md-table-wrap { overflow-x: auto; margin: 6px 0; }
-    .md-table {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 12px;
-    }
+    .md-table { width: 100%; border-collapse: collapse; font-size: 12px; }
     .md-table th, .md-table td {
-      border: 1px solid var(--border-subtle);
+      border: 1px solid var(--line);
       padding: 4px 7px;
       text-align: left;
       vertical-align: top;
     }
-    .md-table th {
-      background: var(--bg-secondary);
-      font-weight: 600;
-      color: var(--text-primary);
-    }
+    .md-table th { background: var(--surface-2); font-weight: 600; color: var(--text); }
     .hidden { display: none !important; }
   </style>
 </head>
@@ -404,26 +343,11 @@
     <div class="orb-stage pywebview-drag-region">
       <div class="stage-left">
         <span id="statusDot" class="status-dot"></span>
-        <span id="shortcutHint">Alt+Space</span>
+        <span>Alt+Space</span>
       </div>
 
-      <div id="atomWrap" class="atom-wrap">
-        <div class="atom-halo"></div>
-        <svg id="bob-atom-orb" viewBox="0 0 100 100" aria-label="BobPilot Atom Orb">
-          <g class="orbit-1">
-            <ellipse class="orbit" cx="50" cy="50" rx="40" ry="15" />
-            <circle class="electron" cx="90" cy="50" r="3.6" />
-          </g>
-          <g class="orbit-2">
-            <ellipse class="orbit" cx="50" cy="50" rx="40" ry="15" />
-            <circle class="electron" cx="10" cy="50" r="3.3" />
-          </g>
-          <g class="orbit-3">
-            <ellipse class="orbit" cx="50" cy="50" rx="40" ry="15" />
-            <circle class="electron" cx="50" cy="35" r="3.1" />
-          </g>
-          <circle class="nucleus" cx="50" cy="50" r="9" />
-        </svg>
+      <div id="bob-atom-orb" class="orb" data-state="nap" title="BobPilot">
+        <canvas class="orb-fib" aria-hidden="true"></canvas>
       </div>
 
       <div class="stage-right">
@@ -446,7 +370,7 @@
 
     <div id="replyPanel" class="reply-panel">
       <div class="reply-header pywebview-drag-region">
-        <span id="replyMeta">BobPilot</span>
+        <span id="replyMeta">Bob</span>
         <div class="reply-actions">
           <button id="copyBtn" class="mini-btn" type="button"></button>
           <button id="openFullBtn" class="mini-btn" type="button"></button>
@@ -494,12 +418,98 @@
     let hasReply = false;
     let isExpanded = false;
     let pollTimer = null;
+    let speakResetTimer = null;
 
     function t(k) { return (I18N[lang] && I18N[lang][k]) || k; }
+    function pyApi() { return (window.pywebview && window.pywebview.api) ? window.pywebview.api : null; }
 
-    function pyApi() {
-      return (window.pywebview && window.pywebview.api) ? window.pywebview.api : null;
-    }
+    /* Authentic 3D Fibonacci Point Cloud Orb renderer (aligned with bob-bot) */
+    const bobOrb = (() => {
+      const makeFib = (n) => {
+        const pts = [];
+        const g = Math.PI * (3 - Math.sqrt(5));
+        for (let i = 0; i < n; i++) {
+          const y = 1 - (i / Math.max(1, n - 1)) * 2;
+          const r = Math.sqrt(Math.max(0, 1 - y * y));
+          const th = g * i;
+          pts.push({ x: Math.cos(th) * r, y, z: Math.sin(th) * r });
+        }
+        return pts;
+      };
+      const FIB_BIG = makeFib(64);
+      const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
+      let raf = 0, lastT = 0, simT = 0, pokeAt = -1e9;
+      const orbEl = document.getElementById("bob-atom-orb");
+      const cv = orbEl.querySelector("canvas.orb-fib");
+
+      function paint(state, nowT, pokeGain) {
+        const rect = cv.getBoundingClientRect();
+        const w = rect.width, h = rect.height;
+        if (!w || !h) return false;
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const tw = Math.round(w * dpr), th = Math.round(h * dpr);
+        if (cv.width !== tw || cv.height !== th) { cv.width = tw; cv.height = th; }
+        const ctx = cv.getContext("2d");
+        if (!ctx) return false;
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clearRect(0, 0, w, h);
+
+        const cx = w / 2, cy = h / 2, baseR = Math.min(w, h) * 0.43;
+        const speed = state === "think" ? 1.55 : state === "speak" ? 0.95 : state === "wait" ? 0.18 : 0.32;
+        const ay = nowT * speed;
+        const ax = 0.38 + Math.sin(nowT * 0.35) * 0.14;
+        const cosY = Math.cos(ay), sinY = Math.sin(ay), cosX = Math.cos(ax), sinX = Math.sin(ax);
+        const contract = (state === "think" ? 0.86 + 0.08 * Math.sin(nowT * 4.2) : 1.0) * pokeGain;
+
+        const proj = [];
+        for (let i = 0; i < FIB_BIG.length; i++) {
+          const p = FIB_BIG[i];
+          const x1 = p.x * cosY - p.z * sinY, z1 = p.x * sinY + p.z * cosY;
+          const y2 = p.y * cosX - z1 * sinX, z2 = p.y * sinX + z1 * cosX;
+          const radial = state === "speak" ? contract + 0.09 * Math.sin(nowT * 6.5 - p.y * 4.0) : contract;
+          proj.push({ x: cx + x1 * baseR * radial, y: cy + y2 * baseR * radial, z: z2 });
+        }
+        proj.sort((a, b) => a.z - b.z);
+
+        ctx.fillStyle = getComputedStyle(cv).color;
+        for (let i = 0; i < proj.length; i++) {
+          const d = proj[i], depth = (d.z + 1) * 0.5;
+          ctx.globalAlpha = 0.16 + 0.80 * Math.pow(depth, 1.35);
+          ctx.beginPath();
+          ctx.arc(d.x, d.y, 1.05 + 1.85 * depth, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+        return true;
+      }
+
+      function frame(now) {
+        raf = 0;
+        if (document.hidden) return;
+        if (!lastT) lastT = now;
+        const dt = Math.min(0.05, Math.max(0, (now - lastT) / 1000));
+        lastT = now;
+        const still = reduce.matches;
+        if (!still) simT += dt;
+        const uPoke = Math.min(1, Math.max(0, (now - pokeAt) / 1000));
+        const pokeGain = uPoke < 1 && !still ? 1 + 0.14 * Math.sin(uPoke * Math.PI * 2.5) * (1 - uPoke) : 1;
+        const ok = paint(orbEl.dataset.state || "nap", still ? 0 : simT, pokeGain);
+        if (!still && ok) raf = requestAnimationFrame(frame);
+      }
+
+      function wake() {
+        if (!raf && !document.hidden) { lastT = 0; raf = requestAnimationFrame(frame); }
+      }
+
+      orbEl.addEventListener("click", () => { pokeAt = performance.now(); wake(); });
+      document.addEventListener("visibilitychange", wake);
+      new MutationObserver(wake).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+      requestAnimationFrame(wake);
+      return {
+        setState(s) { orbEl.dataset.state = s; wake(); },
+        poke() { pokeAt = performance.now(); wake(); },
+      };
+    })();
 
     async function setHostMode(mode) {
       const a = pyApi();
@@ -509,9 +519,7 @@
     }
 
     async function savePrefs(patch) {
-      try {
-        await api("/api/hud/prefs", "POST", patch);
-      } catch (_e) {}
+      try { await api("/api/hud/prefs", "POST", patch); } catch (_e) {}
     }
 
     async function api(path, method = "GET", body = null) {
@@ -539,17 +547,13 @@
     }
 
     function setOrbState(stateName) {
-      const wrap = document.getElementById("atomWrap");
       const dot = document.getElementById("statusDot");
       const killBtn = document.getElementById("killBtn");
-      wrap.classList.remove("working", "stopped");
-      dot.classList.remove("working", "stopped");
+      dot.classList.remove("think", "stopped");
       killBtn.classList.remove("stopped");
-      if (stateName === "working") {
-        wrap.classList.add("working");
-        dot.classList.add("working");
-      } else if (stateName === "stopped") {
-        wrap.classList.add("stopped");
+      bobOrb.setState(stateName);
+      if (stateName === "think") dot.classList.add("think");
+      if (stateName === "stopped") {
         dot.classList.add("stopped");
         killBtn.classList.add("stopped");
       }
@@ -562,31 +566,21 @@
       const cap = bud.monthly_hard_stop_usd || 95;
       document.getElementById("replyMeta").textContent =
         brain.has_key ? `${brain.model || brain.provider} · $${spend}/$${cap}` : t("noKey");
-      if (st && st.kill_switch && st.kill_switch.triggered) {
-        setOrbState("stopped");
-      }
+      if (st && st.kill_switch && st.kill_switch.triggered) setOrbState("stopped");
     }
 
     function appendInlineMarkdown(parent, text) {
       const re = /(\*\*[^*]+\*\*|`[^`]+`|\*[^*\n]+\*)/g;
-      let last = 0;
-      let m;
+      let last = 0, m;
       while ((m = re.exec(text)) !== null) {
         if (m.index > last) parent.appendChild(document.createTextNode(text.slice(last, m.index)));
         const tok = m[0];
         if (tok.startsWith("**") && tok.endsWith("**")) {
-          const el = document.createElement("strong");
-          el.textContent = tok.slice(2, -2);
-          parent.appendChild(el);
+          const el = document.createElement("strong"); el.textContent = tok.slice(2, -2); parent.appendChild(el);
         } else if (tok.startsWith("`") && tok.endsWith("`")) {
-          const el = document.createElement("code");
-          el.className = "md-code";
-          el.textContent = tok.slice(1, -1);
-          parent.appendChild(el);
+          const el = document.createElement("code"); el.className = "md-code"; el.textContent = tok.slice(1, -1); parent.appendChild(el);
         } else if (tok.startsWith("*") && tok.endsWith("*")) {
-          const el = document.createElement("em");
-          el.textContent = tok.slice(1, -1);
-          parent.appendChild(el);
+          const el = document.createElement("em"); el.textContent = tok.slice(1, -1); parent.appendChild(el);
         } else {
           parent.appendChild(document.createTextNode(tok));
         }
@@ -596,134 +590,82 @@
     }
 
     function parseTableCells(line) {
-      const inner = line.trim().replace(/^\|/, "").replace(/\|$/, "");
-      return inner.split("|").map((c) => c.trim());
+      return line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
     }
 
     function isTableSeparator(line) {
-      const s = line.trim();
-      return /^\|?(\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?$/.test(s);
+      return /^\|?(\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?$/.test(line.trim());
     }
 
     function renderMarkdownSafe(container, rawText) {
       container.replaceChildren();
       const lines = String(rawText || "").replace(/\r\n/g, "\n").split("\n");
-      let inCode = false;
-      let codeBuf = [];
-      let listEl = null;
-      let listTag = "";
+      let inCode = false, codeBuf = [], listEl = null, listTag = "";
       const flushList = () => { listEl = null; listTag = ""; };
 
       for (let i = 0; i < lines.length; i++) {
-        const line = lines[i];
-        const trimmed = line.trim();
+        const line = lines[i], trimmed = line.trim();
         if (trimmed.startsWith("```")) {
           flushList();
           if (inCode) {
-            const pre = document.createElement("pre");
-            pre.className = "md-pre";
-            const code = document.createElement("code");
-            code.textContent = codeBuf.join("\n");
-            pre.appendChild(code);
-            container.appendChild(pre);
-            codeBuf = [];
-            inCode = false;
-          } else {
-            inCode = true;
-          }
+            const pre = document.createElement("pre"); pre.className = "md-pre";
+            const code = document.createElement("code"); code.textContent = codeBuf.join("\n");
+            pre.appendChild(code); container.appendChild(pre);
+            codeBuf = []; inCode = false;
+          } else { inCode = true; }
           continue;
         }
         if (inCode) { codeBuf.push(line); continue; }
         if (!trimmed) { flushList(); continue; }
         if (/^---+$/.test(trimmed)) {
-          flushList();
-          const hr = document.createElement("hr");
-          hr.className = "md-hr";
-          container.appendChild(hr);
-          continue;
+          flushList(); const hr = document.createElement("hr"); hr.className = "md-hr"; container.appendChild(hr); continue;
         }
-
-        // Markdown table
         if (trimmed.includes("|") && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
           flushList();
-          const wrap = document.createElement("div");
-          wrap.className = "md-table-wrap";
-          const table = document.createElement("table");
-          table.className = "md-table";
-          const thead = document.createElement("thead");
-          const hrRow = document.createElement("tr");
+          const wrap = document.createElement("div"); wrap.className = "md-table-wrap";
+          const table = document.createElement("table"); table.className = "md-table";
+          const thead = document.createElement("thead"); const hrRow = document.createElement("tr");
           for (const cell of parseTableCells(line)) {
-            const th = document.createElement("th");
-            appendInlineMarkdown(th, cell);
-            hrRow.appendChild(th);
+            const th = document.createElement("th"); appendInlineMarkdown(th, cell); hrRow.appendChild(th);
           }
-          thead.appendChild(hrRow);
-          table.appendChild(thead);
+          thead.appendChild(hrRow); table.appendChild(thead);
           const tbody = document.createElement("tbody");
           i += 2;
           while (i < lines.length && lines[i].trim().includes("|") && !isTableSeparator(lines[i])) {
             const tr = document.createElement("tr");
             for (const cell of parseTableCells(lines[i])) {
-              const td = document.createElement("td");
-              appendInlineMarkdown(td, cell);
-              tr.appendChild(td);
+              const td = document.createElement("td"); appendInlineMarkdown(td, cell); tr.appendChild(td);
             }
-            tbody.appendChild(tr);
-            i++;
+            tbody.appendChild(tr); i++;
           }
-          i--;
-          table.appendChild(tbody);
-          wrap.appendChild(table);
-          container.appendChild(wrap);
+          i--; table.appendChild(tbody); wrap.appendChild(table); container.appendChild(wrap);
           continue;
         }
-
         const hMatch = trimmed.match(/^(#{1,4})\s+(.*)$/);
         if (hMatch) {
-          flushList();
-          const h = document.createElement("div");
-          h.className = `md-h h${Math.min(3, hMatch[1].length)}`;
-          appendInlineMarkdown(h, hMatch[2]);
-          container.appendChild(h);
-          continue;
+          flushList(); const h = document.createElement("div"); h.className = `md-h h${Math.min(3, hMatch[1].length)}`;
+          appendInlineMarkdown(h, hMatch[2]); container.appendChild(h); continue;
         }
         if (trimmed.startsWith("> ")) {
-          flushList();
-          const q = document.createElement("div");
-          q.className = "md-quote";
-          appendInlineMarkdown(q, trimmed.slice(2));
-          container.appendChild(q);
-          continue;
+          flushList(); const q = document.createElement("div"); q.className = "md-quote";
+          appendInlineMarkdown(q, trimmed.slice(2)); container.appendChild(q); continue;
         }
         const ulMatch = trimmed.match(/^[-*]\s+(.*)$/);
         const olMatch = trimmed.match(/^\d+\.\s+(.*)$/);
         if (ulMatch || olMatch) {
           const want = ulMatch ? "ul" : "ol";
           if (!listEl || listTag !== want) {
-            listEl = document.createElement(want);
-            listEl.className = "md-list";
-            listTag = want;
-            container.appendChild(listEl);
+            listEl = document.createElement(want); listEl.className = "md-list"; listTag = want; container.appendChild(listEl);
           }
-          const li = document.createElement("li");
-          appendInlineMarkdown(li, (ulMatch || olMatch)[1]);
-          listEl.appendChild(li);
-          continue;
+          const li = document.createElement("li"); appendInlineMarkdown(li, (ulMatch || olMatch)[1]); listEl.appendChild(li); continue;
         }
-        flushList();
-        const p = document.createElement("div");
-        p.className = "md-p";
-        appendInlineMarkdown(p, line);
-        container.appendChild(p);
+        flushList(); const p = document.createElement("div"); p.className = "md-p";
+        appendInlineMarkdown(p, line); container.appendChild(p);
       }
-
       if (inCode && codeBuf.length) {
-        const pre = document.createElement("pre");
-        pre.className = "md-pre";
-        const code = document.createElement("code");
-        code.textContent = codeBuf.join("\n");
-        pre.appendChild(code);
-        container.appendChild(pre);
+        const pre = document.createElement("pre"); pre.className = "md-pre";
+        const code = document.createElement("code"); code.textContent = codeBuf.join("\n");
+        pre.appendChild(code); container.appendChild(pre);
       }
     }
 
@@ -736,10 +678,11 @@
     }
 
     async function showWorking(text) {
+      if (speakResetTimer) { clearTimeout(speakResetTimer); speakResetTimer = null; }
       document.getElementById("replyPanel").classList.remove("open");
       document.getElementById("workingText").textContent = text || t("working");
       document.getElementById("workingBar").classList.add("open");
-      setOrbState("working");
+      setOrbState("think");
       await setHostMode("working");
     }
 
@@ -759,12 +702,16 @@
       body.classList.toggle("warn", !res.ok);
       if (res.ok) {
         renderMarkdownSafe(body, txt);
+        setOrbState("speak");
+        speakResetTimer = setTimeout(() => setOrbState("nap"), 3500);
       } else {
         body.replaceChildren();
         body.textContent = txt;
+        setOrbState(res.approval_card ? "wait" : "nap");
       }
 
       if (res.approval_card) {
+        setOrbState("wait");
         const btn = document.createElement("button");
         btn.className = "mini-btn";
         btn.style.marginTop = "8px";
@@ -790,11 +737,8 @@
 
     async function openFullWindow() {
       const a = pyApi();
-      if (a && typeof a.open_full_window === "function") {
-        await a.open_full_window();
-      } else {
-        window.open("/", "_blank");
-      }
+      if (a && typeof a.open_full_window === "function") await a.open_full_window();
+      else window.open("/", "_blank");
     }
 
     async function sendChat() {
@@ -809,9 +753,7 @@
       pollTimer = setInterval(async () => {
         try {
           const act = await api("/api/activity");
-          if (act && act.activity) {
-            document.getElementById("workingText").textContent = act.activity;
-          }
+          if (act && act.activity) document.getElementById("workingText").textContent = act.activity;
         } catch (_e) {}
       }, 700);
 
@@ -824,7 +766,6 @@
         clearInterval(pollTimer);
         pollTimer = null;
         sendBtn.disabled = false;
-        setOrbState((appState && appState.kill_switch && appState.kill_switch.triggered) ? "stopped" : "idle");
         await refreshState();
       }
     }
@@ -843,9 +784,7 @@
           theme = p.theme === "dark" ? "dark" : "light";
           document.documentElement.setAttribute("data-theme", theme);
         }
-        if (p && p.lang) {
-          lang = p.lang === "en" ? "en" : "zh";
-        }
+        if (p && p.lang) lang = p.lang === "en" ? "en" : "zh";
       } catch (_e) {}
       applyI18n();
     }
@@ -853,13 +792,12 @@
     document.getElementById("sendBtn").onclick = sendChat;
     document.getElementById("promptInput").addEventListener("keydown", (e) => {
       if (e.key === "Enter") { e.preventDefault(); sendChat(); }
-      if (e.key === "Escape" && isExpanded) { showCompact(); }
+      if (e.key === "Escape" && isExpanded) showCompact();
     });
     document.getElementById("toggleReplyBtn").onclick = async () => {
       if (!hasReply) return;
-      if (isExpanded) {
-        await showCompact();
-      } else {
+      if (isExpanded) { await showCompact(); }
+      else {
         document.getElementById("replyPanel").classList.add("open");
         document.getElementById("toggleReplyBtn").textContent = "▴";
         isExpanded = true;
@@ -893,7 +831,7 @@
       const triggered = appState && appState.kill_switch && appState.kill_switch.triggered;
       await api("/api/actions/kill-switch", "POST", { mode: triggered ? "reset" : "trigger" });
       await refreshState();
-      setOrbState((appState && appState.kill_switch && appState.kill_switch.triggered) ? "stopped" : "idle");
+      setOrbState((appState && appState.kill_switch && appState.kill_switch.triggered) ? "stopped" : "nap");
     };
 
     initPrefs();
