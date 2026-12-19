@@ -12,10 +12,14 @@ from __future__ import annotations
 
 import ctypes
 import io
+import re
 import struct
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
+
+_SAFE_CROP_FILENAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,64}\.png$")
 
 PRIVACY_CLIPBOARD_FORMATS: tuple[str, ...] = (
     "ExcludeClipboardContentFromMonitorProcessing",
@@ -238,3 +242,48 @@ def stage_draft_to_clipboard(
         char_count=len(text),
         privacy_flags_set=applied,
     )
+
+
+def crop_png_bytes(png_bytes: bytes, x: int, y: int, w: int, h: int) -> bytes:
+    """Crop a rectangular region from an in-memory PNG screenshot (zero clicks on WeChat)."""
+    if not png_bytes:
+        raise ValueError("Source PNG bytes are empty")
+    from PIL import Image
+
+    img = Image.open(io.BytesIO(png_bytes)).convert("RGB")
+    x0, y0 = int(x), int(y)
+    cw, ch = int(w), int(h)
+    if cw <= 0 or ch <= 0:
+        raise ValueError("Crop width and height must be positive")
+    if x0 < 0 or y0 < 0 or x0 >= img.width or y0 >= img.height:
+        raise ValueError("Crop origin is outside image bounds")
+    x1 = min(img.width, x0 + cw)
+    y1 = min(img.height, y0 + ch)
+    cropped = img.crop((x0, y0, x1, y1))
+    out = io.BytesIO()
+    cropped.save(out, format="PNG")
+    return out.getvalue()
+
+
+_WINDOWS_RESERVED_STEMS = frozenset(
+    {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
+)
+
+
+def save_crop_safely(png_bytes: bytes, exports_dir: Path, filename: str = "wechat_crop.png") -> Path:
+    """Save cropped PNG bytes strictly inside `exports_dir` without overwriting existing files."""
+    clean_name = str(filename).strip()
+    if ".." in clean_name or "/" in clean_name or "\\" in clean_name or not _SAFE_CROP_FILENAME_RE.match(clean_name):
+        raise ValueError(f"Invalid export filename: {filename!r}")
+    stem = clean_name.rsplit(".", 1)[0].lower()
+    if stem in _WINDOWS_RESERVED_STEMS:
+        raise ValueError(f"Reserved Windows filename rejected: {filename!r}")
+    root = Path(exports_dir).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    target = (root / clean_name).resolve()
+    if target.parent != root:
+        raise ValueError("Export path escaped allowed exports directory")
+    # Exclusive create prevents silent overwrites bypassing red-tier overwrite_file gate.
+    with target.open("xb") as f:
+        f.write(png_bytes)
+    return target

@@ -1,8 +1,8 @@
 project_id: bob_pilot
 name: bob-pilot
 stage: dev
-current_phase: P3
-overall_percent: 92
+current_phase: P4
+overall_percent: 96
 updated_at: "2026-12-19"
 
 milestones:
@@ -17,17 +17,23 @@ milestones:
     status: done
   - id: P3
     title: "浅层 UIA + PTT 语音 + Even G2 HUD 桥接 + 纵深加固"
+    status: done
+  - id: P4
+    title: "独立可视化桌面前端 + BYOK 多大脑 + 微信多模态裁图 + DSH 插件"
     status: in_progress
     tasks:
-      - id: P3-Hardening
-        title: "跨进程预算锁、HITL 单次令牌私有化、飞书凭据完整性校验"
+      - id: P4-Brain
+        title: "BYOK 多大脑配置（OpenAI / Gemini / DeepSeek / Custom）"
         status: done
-      - id: P3-Modules
-        title: "隔离浅层 UIA、零独显 PTT 语音状态机、Even G2 HUD 审批桥接"
+      - id: P4-UI
+        title: "127.0.0.1 可视化桌面前端 + 微信截图拖拽裁图 + 独立 ReAct 循环"
         status: done
-      - id: P3-Audit
-        title: "Gemini Neon 4 High + Codex Astra 6.3 双独立审查与修复"
+      - id: P4-Plugin
+        title: "FastMCP Image 多模态回传（16 工具）+ DSH / bob-agent 插件片段"
         status: done
-      - id: P3-Hardware
-        title: "Even G2 真机 .ehpk 配对、麦克风 STT 与 Bob 1/X 挂载（可选）"
+      - id: P4-Audit
+        title: "Gemini Neon 4 High P4 审查与 P0/P1 修复"
+        status: done
+      - id: P4-UserTry
+        title: "用户实机启动可视化窗口填入真实 Key 体验"
         status: pending

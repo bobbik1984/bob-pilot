@@ -1,0 +1,339 @@
+"""Loopback-only HTTP server powering BobPilot's visible desktop window.
+
+Security invariants:
+- Binds strictly to `127.0.0.1` (refuses non-loopback hosts).
+- Every `/api/*` request requires a per-launch random `X-BobPilot-Token` header.
+- API keys are NEVER returned in plaintext (`has_key` + masked preview only).
+- HITL resume uses the server-side private token when triggered by the local human UI button.
+"""
+
+from __future__ import annotations
+
+import hmac
+import http.server
+import json
+import secrets
+import shutil
+import subprocess
+import sys
+import threading
+import webbrowser
+from pathlib import Path
+from typing import Any
+
+from bob_pilot.doctor import collect_environment_report
+from bob_pilot.mcp_server.server import BobPilotMcpService
+from bob_pilot.router.brain_store import BrainClient, BrainConfigStore
+from bob_pilot.runtime.agent_loop import StandaloneAgentLoop
+
+_STATIC_HTML = Path(__file__).resolve().parent / "static" / "index.html"
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost"})
+
+
+def _build_plugin_snippets() -> dict[str, str]:
+    repo_src = str(Path(__file__).resolve().parents[2]).replace("\\", "/")
+    mcp_json = json.dumps(
+        {
+            "mcpServers": {
+                "bob-pilot": {
+                    "command": "python",
+                    "args": ["-X", "utf8", "-m", "bob_pilot.mcp_server.server"],
+                    "env": {"PYTHONPATH": repo_src},
+                }
+            }
+        },
+        ensure_ascii=False,
+        indent=2,
+    )
+    codex_toml = (
+        '[mcp_servers.bob_pilot]\n'
+        'command = "python"\n'
+        'args = ["-X", "utf8", "-m", "bob_pilot.mcp_server.server"]\n'
+        'startup_timeout_sec = 30\n\n'
+        '[mcp_servers.bob_pilot.env]\n'
+        f'PYTHONPATH = "{repo_src}"\n'
+    )
+    return {
+        "deepseek_harness": mcp_json,
+        "bob_agent": mcp_json,
+        "antigravity": mcp_json,
+        "codex_cli": codex_toml,
+    }
+
+
+class BobPilotUiApp:
+    """Testable application state backing BobPilot's local HTTP UI."""
+
+    def __init__(
+        self,
+        service: BobPilotMcpService | None = None,
+        brain_store: BrainConfigStore | None = None,
+        *,
+        session_token: str | None = None,
+        brain_client: Any = None,
+    ) -> None:
+        self.service = service or BobPilotMcpService()
+        self.brain_store = brain_store or BrainConfigStore(self.service.state_root / "brain_config.json")
+        self.brain_client = brain_client or BrainClient(self.brain_store, self.service.budget_ledger)
+        self.agent_loop = StandaloneAgentLoop(self.service, self.brain_store, brain_client=self.brain_client)
+        self.session_token = session_token or secrets.token_urlsafe(24)
+
+    def get_state(self) -> dict[str, Any]:
+        doc = collect_environment_report().to_dict()
+        return {
+            "doctor": {
+                "os": f"{doc['os_name']} {doc['os_release']}",
+                "python_version": doc["python_version"],
+                "browsers": doc.get("browsers", {}),
+            },
+            "brain": self.brain_store.get_public_config(),
+            "budget": self.service.budget_status(),
+            "kill_switch": self.service.kill_switch.status(),
+            "session_state": self.service.session.state.value,
+            "pause_info": (
+                {
+                    "reason": self.service.session.pause_info.reason,
+                    "url": self.service.session.pause_info.url,
+                    "pending_action": self.service.session.pause_info.pending_action,
+                }
+                if self.service.session.pause_info
+                else None
+            ),
+            "feishu": self.service.feishu_status(),
+            "recipes": self.service.recipe_list(),
+            "has_wechat_capture": self.service._last_wechat_capture is not None,
+            "plugins": _build_plugin_snippets(),
+        }
+
+    def render_index_html(self) -> bytes:
+        raw = _STATIC_HTML.read_text(encoding="utf-8")
+        injected = raw.replace("__BOB_PILOT_TOKEN__", self.session_token)
+        return injected.encode("utf-8")
+
+
+def create_http_server(
+    app: BobPilotUiApp,
+    *,
+    host: str = "127.0.0.1",
+    port: int = 18790,
+) -> http.server.ThreadingHTTPServer:
+    if host not in _LOOPBACK_HOSTS:
+        raise ValueError(f"Refusing to bind UI server to non-loopback host: {host!r}")
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *args) -> None:  # noqa: A002
+            return
+
+        def _send_json(self, code: int, payload: dict[str, Any]) -> None:
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _check_host(self) -> bool:
+            host_hdr = (self.headers.get("Host") or "").strip().lower()
+            allowed_hosts = {
+                f"127.0.0.1:{self.server.server_address[1]}",
+                f"localhost:{self.server.server_address[1]}",
+                "127.0.0.1",
+                "localhost",
+            }
+            if host_hdr and host_hdr not in allowed_hosts:
+                self._send_json(403, {"ok": False, "error": "forbidden: invalid Host header"})
+                return False
+            return True
+
+        def _check_auth(self) -> bool:
+            if not self._check_host():
+                return False
+            origin = (self.headers.get("Origin") or "").strip().lower()
+            if origin:
+                allowed_origins = {
+                    f"http://127.0.0.1:{self.server.server_address[1]}",
+                    f"http://localhost:{self.server.server_address[1]}",
+                }
+                if origin not in allowed_origins:
+                    self._send_json(403, {"ok": False, "error": "forbidden: cross-origin request rejected"})
+                    return False
+            provided = self.headers.get("X-BobPilot-Token", "")
+            if not provided or not hmac.compare_digest(
+                provided.encode("utf-8"), app.session_token.encode("utf-8")
+            ):
+                self._send_json(403, {"ok": False, "error": "forbidden: invalid session token"})
+                return False
+            return True
+
+        def _read_json(self) -> dict[str, Any]:
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            if length > 2 * 1024 * 1024:
+                raise ValueError("Request body too large")
+            if length <= 0:
+                return {}
+            data = json.loads(self.rfile.read(length).decode("utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("JSON body must be an object")
+            return data
+
+        def do_GET(self) -> None:  # noqa: N802
+            if not self._check_host():
+                return
+            if self.path == "/" or self.path.startswith("/?"):
+                body = app.render_index_html()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Frame-Options", "DENY")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header(
+                    "Content-Security-Policy",
+                    "default-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'",
+                )
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
+            if self.path == "/api/state":
+                if not self._check_auth():
+                    return
+                self._send_json(200, app.get_state())
+                return
+
+            self._send_json(404, {"ok": False, "error": "not_found"})
+
+        def do_POST(self) -> None:  # noqa: N802
+            if not self._check_auth():
+                return
+            try:
+                body = self._read_json()
+            except Exception as exc:
+                self._send_json(400, {"ok": False, "error": str(exc)})
+                return
+
+            if self.path == "/api/brain":
+                try:
+                    pub = app.brain_store.update_config(
+                        provider=str(body.get("provider", "openai")),
+                        model=str(body.get("model", "")),
+                        base_url=str(body.get("base_url", "")),
+                        api_key=str(body["api_key"]) if "api_key" in body and body["api_key"] is not None else None,
+                        clear_key=bool(body.get("clear_key", False)),
+                        supports_vision=body["supports_vision"] if "supports_vision" in body else None,
+                    )
+                    self._send_json(200, {"ok": True, "brain": pub})
+                except Exception as exc:
+                    self._send_json(400, {"ok": False, "error": str(exc)})
+                return
+
+            if self.path == "/api/brain/test":
+                self._send_json(200, app.brain_client.test_connection())
+                return
+
+            if self.path == "/api/chat":
+                message = str(body.get("message", ""))
+                attach_wechat = bool(body.get("attach_last_wechat_image", False))
+                img_bytes = None
+                if attach_wechat and app.service._last_wechat_capture is not None:
+                    img_bytes = app.service._last_wechat_capture.png_bytes
+                res = app.agent_loop.run(message, image_png_bytes=img_bytes)
+                self._send_json(200, res)
+                return
+
+            if self.path == "/api/actions/wechat-capture":
+                res = app.service.wechat_capture_readonly(
+                    window_title_hint="微信",
+                    wait_seconds=float(body.get("wait_seconds", 3.0)),
+                    include_ocr=bool(body.get("include_ocr", True)),
+                    include_base64=True,
+                )
+                self._send_json(200, res)
+                return
+
+            if self.path == "/api/actions/wechat-crop":
+                try:
+                    cx = int(body.get("x", 0))
+                    cy = int(body.get("y", 0))
+                    cw = int(body.get("w", 100))
+                    ch = int(body.get("h", 100))
+                except (TypeError, ValueError):
+                    self._send_json(400, {"ok": False, "error": "x, y, w, h must be integers"})
+                    return
+                res = app.service.wechat_crop_last_capture(
+                    x=cx,
+                    y=cy,
+                    w=cw,
+                    h=ch,
+                    filename=str(body.get("filename", "wechat_crop.png")),
+                )
+                self._send_json(200 if res.get("ok") else 400, res)
+                return
+
+            if self.path == "/api/actions/clipboard-draft":
+                res = app.service.clipboard_stage_draft(text=str(body.get("text", "")))
+                self._send_json(200, res)
+                return
+
+            if self.path == "/api/actions/browser-open":
+                url = str(body.get("url", "https://www.feishu.cn/messenger/"))
+                profile = str(body.get("profile", "work"))
+                res = app.service.browser_open(profile_name=profile, url=url, headless=False)
+                self._send_json(200, res)
+                return
+
+            if self.path == "/api/actions/hitl-resume":
+                # Local authenticated human UI button supplies the private server-side token.
+                tok = app.service.session.peek_resume_token_for_local_human()
+                res = app.service.web_executor.resume(resume_token=tok, require_token=True)
+                self._send_json(200, {"ok": res.ok, "status": res.status, "message": res.message})
+                return
+
+            if self.path == "/api/actions/kill-switch":
+                mode = str(body.get("mode", "status"))
+                reason = str(body.get("reason", "ui_emergency_stop"))
+                res = app.service.kill_switch_op(mode=mode, reason=reason, allow_reset=True)
+                self._send_json(200, {"ok": True, "kill_switch": res})
+                return
+
+            self._send_json(404, {"ok": False, "error": "not_found"})
+
+    return http.server.ThreadingHTTPServer((host, int(port)), _Handler)
+
+
+def _open_app_window(url: str) -> None:
+    """Open a clean chromeless Edge/Chrome app window on Windows, else default browser."""
+    if sys.platform == "win32":
+        for exe in ("msedge.exe", "chrome.exe"):
+            path = shutil.which(exe)
+            if not path:
+                for base in (r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", r"C:\Program Files\Google\Chrome\Application\chrome.exe"):
+                    if Path(base).is_file() and exe.split(".")[0] in base.lower():
+                        path = base
+                        break
+            if path:
+                try:
+                    subprocess.Popen([path, f"--app={url}"])
+                    return
+                except OSError:
+                    continue
+    webbrowser.open(url)
+
+
+def serve_ui(*, port: int = 18790, open_window: bool = True) -> int:
+    app = BobPilotUiApp()
+    server = create_http_server(app, host="127.0.0.1", port=port)
+    actual_port = server.server_address[1]
+    url = f"http://127.0.0.1:{actual_port}/"
+    print(f"BobPilot 可视化界面已启动：{url}（仅本机 127.0.0.1 可访问，Ctrl+C 退出）")
+    if open_window:
+        threading.Timer(0.4, lambda: _open_app_window(url)).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\n正在安全关闭 BobPilot...")
+    finally:
+        app.service.session.close()
+        server.server_close()
+    return 0

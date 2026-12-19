@@ -6,6 +6,7 @@ NO network port is opened externally; Antigravity / Codex CLI connect over stdio
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import time
@@ -16,16 +17,19 @@ from bob_pilot.doctor import collect_environment_report
 from bob_pilot.executor.web_executor import WebExecutor
 from bob_pilot.host.safety import KillSwitch, default_foreground_probe
 from bob_pilot.perception.browser_session import BrowserSessionManager, SessionState
-from bob_pilot.perception.desktop_vision import FrameDiffTracker, capture_region_png
+from bob_pilot.perception.desktop_vision import FrameDiffTracker, capture_region_png, downscale_image, extract_ocr_text_winrt
 from bob_pilot.perception.feishu_connector import FeishuDualTrackAdapter
 from bob_pilot.perception.wechat_copilot import (
     ALLOWED_WECHAT_PROCESSES,
+    CaptureResult,
     capture_window_in_memory,
+    crop_png_bytes,
     find_visible_window_rect,
+    save_crop_safely,
     stage_draft_to_clipboard,
 )
 from bob_pilot.runtime.recipes import RecipeReplayer, RecipeStore
-from bob_pilot.security.audit import AuditLogger
+from bob_pilot.security.audit import AuditLogger, sanitize_text
 from bob_pilot.security.policy import ActionGate, ActionRequest, BudgetLedger, load_policy
 
 
@@ -69,6 +73,21 @@ class BobPilotMcpService:
         self.feishu = FeishuDualTrackAdapter(action_gate=self.action_gate)
         self.recipe_store = RecipeStore(self.state_root / "recipes")
         self.recipe_replayer = RecipeReplayer(self.web_executor)
+        self._last_wechat_capture: CaptureResult | None = None
+
+    def clear_wechat_cache(self) -> None:
+        self._last_wechat_capture = None
+
+    def _shrink_png(self, png_bytes: bytes, max_long_edge: int = 1280) -> bytes:
+        import io
+
+        from PIL import Image
+
+        img = Image.open(io.BytesIO(png_bytes)).convert("RGB")
+        img = downscale_image(img, max_long_edge=max_long_edge)
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        return buf.getvalue()
 
     def doctor(self) -> dict[str, Any]:
         return collect_environment_report().to_dict()
@@ -180,7 +199,14 @@ class BobPilotMcpService:
         res = self.web_executor.resume(resume_token=resume_token or None, require_token=True)
         return {"ok": res.ok, "status": res.status, "message": res.message, "data": res.data}
 
-    def wechat_capture_readonly(self, *, window_title_hint: str = "微信", wait_seconds: float = 0.0) -> dict[str, Any]:
+    def wechat_capture_readonly(
+        self,
+        *,
+        window_title_hint: str = "微信",
+        wait_seconds: float = 0.0,
+        include_ocr: bool = False,
+        include_base64: bool = False,
+    ) -> dict[str, Any]:
         if self.kill_switch.is_triggered:
             return {"ok": False, "status": "emergency_stopped", "message": self.kill_switch.reason}
 
@@ -201,9 +227,9 @@ class BobPilotMcpService:
                 "message": f"Matched window process '{rect.process_name}' is missing or not an allowed WeChat executable",
             }
 
-        # Require WeChat to be the active foreground window so overlapping windows are not captured.
+        # Require WeChat to be the active foreground window (strict HWND + PID match).
         fg = default_foreground_probe()
-        if fg.is_elevated or (fg.hwnd and fg.hwnd != rect.hwnd):
+        if fg.is_elevated or fg.hwnd != rect.hwnd or (fg.pid and rect.pid and fg.pid != rect.pid):
             self.audit_logger.record("wechat_capture_denied", rule_id="wechat_not_foreground_or_occluded")
             return {
                 "ok": False,
@@ -228,20 +254,62 @@ class BobPilotMcpService:
             return {"ok": False, "status": "denied", "message": decision.reason}
 
         cap = capture_window_in_memory(rect)
+        self._last_wechat_capture = cap
+
+        ocr_text = ""
+        if include_ocr and cap.ok and cap.png_bytes:
+            ocr_res = extract_ocr_text_winrt(cap.png_bytes)
+            if ocr_res.ok:
+                ocr_text = sanitize_text(ocr_res.text)[:2000]
+
         self.audit_logger.record(
             "wechat_capture_readonly",
             width=cap.width,
             height=cap.height,
             bytes=len(cap.png_bytes),
             saved_to_disk=cap.saved_to_disk,
+            has_ocr=bool(ocr_text),
         )
-        return {
+        out: dict[str, Any] = {
             "ok": cap.ok,
             "width": cap.width,
             "height": cap.height,
             "bytes": len(cap.png_bytes),
             "saved_to_disk": cap.saved_to_disk,
         }
+        if include_ocr:
+            out["ocr_text"] = ocr_text
+        if include_base64 and cap.ok and cap.png_bytes:
+            shrunk = self._shrink_png(cap.png_bytes, max_long_edge=1280)
+            out["image_base64"] = base64.b64encode(shrunk).decode("ascii")
+        return out
+
+    def wechat_crop_last_capture(
+        self,
+        *,
+        x: int,
+        y: int,
+        w: int,
+        h: int,
+        filename: str = "wechat_crop.png",
+    ) -> dict[str, Any]:
+        """Crop a region from the latest in-memory WeChat capture and save safely to exports/."""
+        if self.kill_switch.is_triggered:
+            return {"ok": False, "status": "emergency_stopped", "message": self.kill_switch.reason}
+        if self._last_wechat_capture is None or not self._last_wechat_capture.png_bytes:
+            return {"ok": False, "status": "no_capture", "message": "No in-memory WeChat capture available; capture first"}
+        decision = self.action_gate.evaluate(
+            ActionRequest(channel="desktop", action="create_file", target=filename, origin_or_process="bob-pilot")
+        )
+        if not decision.allowed:
+            return {"ok": False, "status": "denied", "message": decision.reason}
+        try:
+            cropped = crop_png_bytes(self._last_wechat_capture.png_bytes, x, y, w, h)
+            saved = save_crop_safely(cropped, self.state_root / "exports", filename=filename)
+        except Exception as exc:
+            return {"ok": False, "status": "invalid_crop", "message": str(exc)}
+        self.audit_logger.record("wechat_crop_saved", filename=saved.name, bytes=len(cropped))
+        return {"ok": True, "filename": saved.name, "path": str(saved), "bytes": len(cropped)}
 
     def clipboard_stage_draft(self, *, text: str) -> dict[str, Any]:
         if self.kill_switch.is_triggered:
@@ -414,9 +482,39 @@ def build_mcp_server(service: BobPilotMcpService | None = None):
         return json.dumps(svc.hitl_resume(resume_token=resume_token), ensure_ascii=False)
 
     @mcp.tool()
-    def pilot_wechat_capture_readonly(window_title_hint: str = "微信") -> str:
-        """Capture metadata of the visible WeChat window in-memory (zero UIA, never auto-sends)."""
-        return json.dumps(svc.wechat_capture_readonly(window_title_hint=window_title_hint), ensure_ascii=False)
+    def pilot_wechat_capture_readonly(
+        window_title_hint: str = "微信",
+        wait_seconds: float = 3.0,
+        include_ocr: bool = True,
+    ):
+        """Capture visible WeChat window in-memory and return metadata + PNG image (zero UIA)."""
+        from mcp.server.fastmcp import Image as McpImage
+
+        meta = svc.wechat_capture_readonly(
+            window_title_hint=window_title_hint,
+            wait_seconds=wait_seconds,
+            include_ocr=include_ocr,
+            include_base64=False,
+        )
+        meta_json = json.dumps(meta, ensure_ascii=False)
+        if meta.get("ok") and svc._last_wechat_capture is not None and svc._last_wechat_capture.png_bytes:
+            shrunk = svc._shrink_png(svc._last_wechat_capture.png_bytes, max_long_edge=1280)
+            return [meta_json, McpImage(data=shrunk, format="png")]
+        return meta_json
+
+    @mcp.tool()
+    def pilot_wechat_crop_image(
+        x: int,
+        y: int,
+        w: int,
+        h: int,
+        filename: str = "wechat_crop.png",
+    ) -> str:
+        """Crop a region from the latest in-memory WeChat capture into exports/ (zero clicks)."""
+        return json.dumps(
+            svc.wechat_crop_last_capture(x=x, y=y, w=w, h=h, filename=filename),
+            ensure_ascii=False,
+        )
 
     @mcp.tool()
     def pilot_clipboard_stage_draft(text: str) -> str:

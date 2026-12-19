@@ -1,0 +1,135 @@
+"""HTTP tests for BobPilot's loopback-only visible desktop UI server."""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+from bob_pilot.mcp_server.server import BobPilotMcpService
+from bob_pilot.router.brain_store import BrainConfigStore
+from bob_pilot.ui.server import BobPilotUiApp, create_http_server
+
+
+class UiServerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        root = Path(self._td.name)
+        self.svc = BobPilotMcpService(state_root=root)
+        self.store = BrainConfigStore(root / "brain.json")
+        self.app = BobPilotUiApp(service=self.svc, brain_store=self.store)
+        self.server = create_http_server(self.app, host="127.0.0.1", port=0)
+        self.base_url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self._td.cleanup()
+
+    def _req(self, path: str, *, method: str = "GET", body: dict | None = None, token: str | None = None):
+        headers = {}
+        if token is not None:
+            headers["X-BobPilot-Token"] = token
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(f"{self.base_url}{path}", data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, resp.read().decode("utf-8")
+        except urllib.error.HTTPError as err:
+            return err.code, err.read().decode("utf-8")
+
+    def test_refuses_non_loopback_bind(self) -> None:
+        with self.assertRaises(ValueError):
+            create_http_server(self.app, host="0.0.0.0", port=0)
+
+    def test_refuses_dns_rebinding_host_header(self) -> None:
+        req = urllib.request.Request(f"{self.base_url}/", headers={"Host": "evil.example:18790"})
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(req, timeout=5)
+        self.assertEqual(ctx.exception.code, 403)
+
+    def test_index_serves_and_api_requires_token(self) -> None:
+        code, html = self._req("/")
+        self.assertEqual(code, 200)
+        self.assertIn("BobPilot", html)
+        self.assertIn(self.app.session_token, html)
+
+        code_no_tok, _ = self._req("/api/state")
+        self.assertEqual(code_no_tok, 403)
+
+        code_ok, raw = self._req("/api/state", token=self.app.session_token)
+        self.assertEqual(code_ok, 200)
+        st = json.loads(raw)
+        self.assertIn("brain", st)
+        self.assertIn("deepseek_harness", st["plugins"])
+
+    def test_brain_update_masks_key_and_kill_switch_toggles(self) -> None:
+        code, raw = self._req(
+            "/api/brain",
+            method="POST",
+            body={"provider": "gemini", "api_key": "AIzaSecretValue123456"},
+            token=self.app.session_token,
+        )
+        self.assertEqual(code, 200)
+        self.assertNotIn("AIzaSecretValue123456", raw)
+        self.assertTrue(json.loads(raw)["brain"]["has_key"])
+
+        code_ks, _ = self._req(
+            "/api/actions/kill-switch",
+            method="POST",
+            body={"mode": "trigger"},
+            token=self.app.session_token,
+        )
+        self.assertEqual(code_ks, 200)
+        self.assertTrue(self.svc.kill_switch.is_triggered)
+
+        code_ks2, _ = self._req(
+            "/api/actions/kill-switch",
+            method="POST",
+            body={"mode": "reset"},
+            token=self.app.session_token,
+        )
+        self.assertEqual(code_ks2, 200)
+        self.assertFalse(self.svc.kill_switch.is_triggered)
+
+    def test_wechat_crop_rejects_traversal(self) -> None:
+        import io
+        from PIL import Image
+        from bob_pilot.perception.wechat_copilot import CaptureResult
+
+        img = Image.new("RGB", (200, 100), color=(10, 20, 30))
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        self.svc._last_wechat_capture = CaptureResult(
+            ok=True, message="ok", width=200, height=100, png_bytes=buf.getvalue()
+        )
+
+        bad_code, _ = self._req(
+            "/api/actions/wechat-crop",
+            method="POST",
+            body={"x": 0, "y": 0, "w": 50, "h": 50, "filename": "../evil.png"},
+            token=self.app.session_token,
+        )
+        self.assertEqual(bad_code, 400)
+
+        ok_code, raw = self._req(
+            "/api/actions/wechat-crop",
+            method="POST",
+            body={"x": 10, "y": 10, "w": 50, "h": 40, "filename": "ok_crop.png"},
+            token=self.app.session_token,
+        )
+        self.assertEqual(ok_code, 200)
+        self.assertTrue(json.loads(raw)["ok"])
+
+
+if __name__ == "__main__":
+    unittest.main()

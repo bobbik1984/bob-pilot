@@ -8,6 +8,8 @@ from pathlib import Path
 
 from bob_pilot.perception.wechat_copilot import (
     PRIVACY_CLIPBOARD_FORMATS,
+    crop_png_bytes,
+    save_crop_safely,
     stage_draft_to_clipboard,
 )
 
@@ -53,6 +55,24 @@ class WeChatCopilotInvariantTests(unittest.TestCase):
     def test_stage_draft_rejects_empty_text(self) -> None:
         res = stage_draft_to_clipboard("", writer=lambda _: PRIVACY_CLIPBOARD_FORMATS)
         self.assertFalse(res.ok)
+
+    def test_crop_and_save_safely_blocks_traversal(self) -> None:
+        import io
+        import tempfile
+        from PIL import Image
+
+        img = Image.new("RGB", (160, 120), color=(40, 80, 120))
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        cropped = crop_png_bytes(buf.getvalue(), 10, 20, 60, 50)
+        parsed = Image.open(io.BytesIO(cropped))
+        self.assertEqual(parsed.size, (60, 50))
+
+        with tempfile.TemporaryDirectory() as td:
+            out = save_crop_safely(cropped, Path(td) / "exports", "chat_img.png")
+            self.assertTrue(out.exists())
+            with self.assertRaises(ValueError):
+                save_crop_safely(cropped, Path(td) / "exports", "../escape.png")
 
 
 if __name__ == "__main__":

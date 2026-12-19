@@ -1,24 +1,24 @@
 # BobPilot — 当前阶段与施工合同（CURRENT_STAGE）
 
-> **当前阶段**：**P0 / P1 / P2 全部完成并获实机验收；P3 核心模块已全部交付（`80` 项回归 + 双模型审查加固），仅余真机外设可选联调**
+> **当前阶段**：**P0–P4 全部交付（独立可视化桌面前端 + BYOK 多大脑 + 微信多模态截图与框选裁图 + DSH / `bob-agent` 双模插件 + 92 项测试全绿）**
 
 ## 1. 已完成里程碑
 
-- `[x]` **P0**：建仓、PDLC 文档、GitHub 远端绑定、`bob_pilot.doctor`
-- `[x]` **P1**：`BP-D-005` 路线翻转、Playwright Work Profile 持久化、混合感知/HITL、确定性 `ActionGate` & 脱敏审计、双轨焦点锁 & 急停 & 防死循环、stdio FastMCP Server、零 UIA 微信副驾
-- `[x]` **P1/P2 实机人工验收**：隔离工作 Edge 打开飞书网页版通过；微信 PC 4.0 前台零 UIA 截屏（`1095×1014` 内存抓图不落盘）与 3 项隐私剪贴板草稿通过；Antigravity 原生 `call_mcp_tool` 调用 `pilot_doctor` / `pilot_budget_status` 通过
-- `[x]` **P2**：`desktop_vision.py`、`feishu_connector.py`、`recipes.py`、`model_router.py`、`cli.py`、双端 MCP 接入（15 工具）、双模型审查加固
-- `[x]` **P3**：
-  - `BudgetLedger` 跨进程文件锁 + `threading.Lock` + 跨期滚动防覆盖
-  - HITL 单次 `resume_token` 私有化（MCP 强制令牌、URL 脱敏、退时清理）
-  - `feishu_connector.py` 凭据完整性区分（`api_credentials_ready`）
-  - `perception/shallow_uia.py`（独立子进程 + HWND 真实身份反查 + `depth<=2 / controls<=25` + 密码脱敏）
-  - `host/voice_ptt.py`（零独显 PTT 状态机 + 半双工 TTS 降敏 + 10s 自动休眠）
-  - `host/hud_bridge.py`（Even Realities G2 3 行/36 字脱敏 HUD 卡 + 会话令牌认证 + 双击急停）
-  - 双模型独立审查（Gemini Neon 4 High + Codex Astra 6.3）全部 P0/P1/P2 修复
+- `[x]` **P0**：建仓、PDLC 文档、GitHub 远端、`bob_pilot.doctor`
+- `[x]` **P1**：`BP-D-005` 路线翻转、Playwright Work Profile 持久化、混合感知/HITL、确定性 `ActionGate` & 脱敏审计、双轨焦点锁 & 急停 & 防死循环、stdio FastMCP Server、零 UIA 微信副驾（实机验收通过）
+- `[x]` **P2**：桌面视觉兜底、飞书双轨、`$0` 配方重放、多池路由、CLI、Antigravity/Codex 双端 MCP 接入（实机验证通过）
+- `[x]` **P3**：跨进程预算文件锁、HITL 私有单次令牌、飞书凭据完整性校验、隔离浅层 UIA、零独显 PTT 语音状态机、Even G2 3 行 HUD 桥接
+- `[x]` **P4**：
+  - `router/brain_store.py`（BYOK 多大脑：OpenAI / Gemini / DeepSeek / Custom，防切服务商泄密）
+  - `runtime/agent_loop.py`（独立有界 ReAct 工具循环，每步过门禁与急停）
+  - `ui/server.py` + `ui/static/index.html`（`127.0.0.1` 防 DNS Rebinding 可视化桌面窗口，CSS Variables 明暗主题、中英双语、微信截图拖拽框选裁图、插件配置复制）
+  - `pilot_wechat_capture_readonly` 多模态 `FastMCP Image` 回传 + `pilot_wechat_crop_image` 独占保存（16 MCP 工具）
+  - `scripts/launch-ui.ps1` + `plugins/deepseek-harness/` 插件接入指南
+  - Gemini Neon 4 High P4 独立审查全部 P0/P1/P2 修复
 
-## 2. 后续可选真机联调
+## 2. 立即体验
 
-- `[ ]` Even Realities G2 手机 Even Hub `.ehpk` 桥接联调（可参考 `python -X utf8 -m bob_pilot.cli hud-preview`）
-- `[ ]` 可选安装 `sounddevice` 接入真实麦克风与 OpenAI 流式 STT
-- `[ ]` 待 `bob-agent-next` `WP-E4` MCP 客户端就绪后直接挂载为 Bob `1`/`X` 执行器官
+```powershell
+cd d:\Code\bob-pilot
+.\scripts\launch-ui.ps1
+```

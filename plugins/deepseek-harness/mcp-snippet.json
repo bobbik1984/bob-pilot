@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "bob-pilot": {
+      "command": "python",
+      "args": ["-X", "utf8", "-m", "bob_pilot.mcp_server.server"],
+      "env": {
+        "PYTHONPATH": "<path-to-bob-pilot>/src"
+      }
+    }
+  }
+}

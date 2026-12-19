@@ -87,6 +87,7 @@ class CliAndMcpStdioTests(unittest.TestCase):
                 "pilot_browser_act",
                 "pilot_hitl_resume",
                 "pilot_wechat_capture_readonly",
+                "pilot_wechat_crop_image",
                 "pilot_clipboard_stage_draft",
                 "pilot_audit_tail",
                 "pilot_desktop_capture_diff",

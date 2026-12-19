@@ -35,3 +35,12 @@
   3. **永久禁止**：微信 UIA 遍历、Hook/DLL 注入、读本地数据库、后台轮询、自动发消息；飞书桌面客户端 GUI 点击（飞书走官方 API/CLI 主轨 + 网页版辅轨）。
   4. **浏览器接管默认主线**：独立专用 Work Profile（不偷拷日常 Cookie、不争抢默认目录；应对 Chrome 136+ 禁用默认目录调试端口限制），遇到验证码/登录/敏感确认自动挂起交人工接力。
 - **理由**：把 80% 工程投入压在最高频、最稳定、不抢鼠标、零封号风险的 Web 主干，从根源避免重复造低价值 UIA 轮子。
+
+## BP-D-006：独立可视化桌面前端 + BYOK 多大脑配置 + DeepSeek Harness / PC `bob-agent` 双模插件
+- **状态**：Accepted（2026-12-19）
+- **背景**：普通用户不一定拥有 Antigravity 或 Codex，需要一个看得见、可独立运行、能自己选大脑（OpenAI / Gemini / DeepSeek / 兼容 API）的前端窗口，同时也可作为插件挂入 DeepSeek Harness (`dsh`) 或 PC 版 `bob-agent`。
+- **结论**：
+  1. 新增仅绑定 `127.0.0.1` 的离线轻量本地桌面 UI（`python -X utf8 -m bob_pilot.cli ui` / `scripts/launch-ui.ps1`，自动用 Edge `--app=` 无边框窗口打开）。
+  2. 提供 `BrainConfigStore`（BYOK 多服务商预设，仅存本机状态目录、接口只返回掩码、切换服务商/Origin 自动清空旧 Key 防外泄）。
+  3. 同步增强 `pilot_wechat_capture_readonly` 回传多模态 `FastMCP Image` + WinRT OCR，并新增 `pilot_wechat_crop_image` 内存框选裁图（全程零点击微信、零 UIA）。
+  4. 提供 `plugins/deepseek-harness/` 标准 MCP 配置片段，直接兼容 DSH / PC `bob-agent` / Antigravity / Codex。

@@ -16,6 +16,10 @@
 ```powershell
 $env:PYTHONPATH = "src"
 
+# 0. 启动独立可视化桌面窗口（可在设置里填 OpenAI / Gemini / DeepSeek API Key）
+.\scripts\launch-ui.ps1
+# 或：python -X utf8 -m bob_pilot.cli ui
+
 # 1. 环境自检（零第三方依赖）
 python -X utf8 -m bob_pilot.cli doctor
 
