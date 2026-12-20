@@ -118,3 +118,29 @@
   2. **纯原生 Win32 单胶囊输入条 + 可滚动回复卡**：零 WebView2/Electron，支持 Win11 圆角、明暗主题自适应、Cue Banner 实时进度显示、`Enter` 提交/打断、`Esc` 取消/收起、右侧 `↑`/`■` 动态切换、一键复制与步骤追踪，回复卡靠近屏幕底部自动向上翻转。
   3. **零依赖 WinHTTP BYOK 大脑与有界 ReAct 循环（`brain.rs`）**：自动兼容 Windows 系统代理与 TLS 1.3，直接复用 `%LOCALAPPDATA%\bob-pilot\brain_config.json` 与 `budget_ledger.json`，完整继承 P6.7–P6.9 安全/诚实完成/3 次硬中止/单轮单写/工具裁剪不变量；新增 `bob-pilot ask` 命令行入口。
   4. **单二进制体积**：**1.58 MB**（`1,660,416` bytes，零编译警告）。
+
+## BP-D-015：P8 统一架构定稿（整合竞品报告、L0–L3 漏斗、DeepSeek-1214、国内 DSH 生态与 Claude Opus 5.5 审查）
+- **状态**：Accepted（2026-12-20）
+- **背景**：综合五路输入（竞品分析与 10 道固定评测题、L0–L3 逐层加料伪 HTML 架构、`DeepSeek-V4.1-Flash-1214` / `deepseek-flash` 原生 Computer Use 能力与国内 DSH 插件生态、日常个人化体验需求、以及 Claude Opus 5.5 独立架构评审），正式锁定 P8.1 → P8.2 → P8.3 演进路线。
+- **核心决策**：
+  1. **双脑边界与静态一主一备路由**：
+     - 宿主驱动模式（Antigravity / Codex / DSH 通过 MCP 调用）：BobPilot 仅做确定性感知与执行，**内部绝不再调用大模型**。
+     - 独立桌宠模式：放弃“三模型并列 + 智能路由器”；默认主力推荐 **`deepseek-flash`（底层 `DeepSeek-V4.1-Flash-1214`）**，高频桌面步骤默认关闭长思考（`thinking.type = "disabled"`），国内免代理直连；`gpt-6.1-terra` 仅在显式开启 `allow_fallback: true` 时作为 2 次失败/校验不通过后的兜底，默认不跨渠道偷偷切换收费 API。
+  2. **缓存友好上下文策略（替代每步滑窗删图）**：
+     - 将固定前缀（System + Tools + 只读 `AGENTS.md`）保持逐字节稳定放在最前；运行中采用追加式历史 + 达到阈值时分段摘要压缩（而非每步滚动改写删除旧截图），以吃满 `deepseek-flash` 缓存命中折扣（`\$0.003/1M`）。
+     - 审计日志强制记录接口实际返回的 `reported_model` 与单任务用量（初始上限：25 步 / 180s / `\$0.20`）。
+  3. **浏览器复用与持久化 Agent 配置（放弃日常目录 CDP）**：
+     - 鉴于 Chrome 136+ / 新版 Edge 在默认用户目录下已禁用 `--remote-debugging-port`，不再尝试对日常浏览器挂载调试端口。
+     - 默认工具改为 `browser_open_url`：直接用用户日常 Edge/Chrome 新开标签页（不传 `--user-data-dir` 与 `--enable-automation`），100% 保留登录态且不覆盖当前页。
+     - 右键菜单保留「打开持久工作 Edge」（持久化 `%LOCALAPPDATA%\bob-pilot\edge_agent_profile`，登录一次长期复用）。
+  4. **极简桌宠交互、默认自身隐身与 UIPI 明确提示**：
+     - 输入框默认隐藏（0 遮挡），鼠标移到小球上**不抢焦点平滑浮现**，带过渡走廊防闪退，离开 1.2s 自动淡出收起；`Alt+Space` 键盘直达聚焦，右键保留「固定显示输入框」。
+     - HUD 三窗默认开启 `WDA_EXCLUDEFROMCAPTURE` 截屏隐身（右键可切换），避免模型误点悬浮球或输入框。
+     - 操作管理员提权窗口（UIPI 隔离）时返回明确中文提示，严禁静默失败。
+  5. **轻量个人化与安全边界**：
+     - 自动生成并只读热加载 `%LOCALAPPDATA%\bob-pilot\AGENTS.md`；近期 6 轮会话经 `sanitize_text` 脱敏后持久化至 `memory/recent_chat.json`。
+     - 环境变量 Key 发现仅检查白名单变量名（`DEEPSEEK_API_KEY` / `OPENAI_API_KEY` / `GEMINI_API_KEY` / `GOOGLE_API_KEY`），配置仅存 `env:VAR_NAME` 引用；严禁扫描或私读其他项目的 `.env`。
+     - 可选只读挂载 `project_registry.yaml`（`kb_lookup_projects`），严格屏蔽 `.env`/密钥/Cookie/凭据；外部屏幕内容永不自动改写规则或记忆。
+  6. **P8.2 / P8.3 锁定边界**：
+     - **P8.2**：先建 10 道固定评测回归题基座（`W1–W4 / D1–D3 / I1 / C1–C2`），再落地纯 Rust **L2 UIA 伪 HTML**（专用线程池 + `CacheRequest` 批量抓取 + 超时拉黑 60s + 快照新 ID + 边界框 + 质量分自动降级 L3，优先 `Invoke`/`Value` 少抢真实鼠标；**微信 PC 4.0 永久排除 UIA 子树与全局事件**）与 `desktop_zoom_crop` 局部放大镜。
+     - **P8.3**：Windows 原生 WinRT OCR（含中文语言包检测，零 OpenCV/RapidOCR）、线上表格**只读 TSV**（带隐私剪贴板标记不入 Win+V，写回走官方 API）、WinHTTP SSE 流式首步提速（严守每轮单写 + 焦点锁 + 差分校验，仅只读工具可并行）。

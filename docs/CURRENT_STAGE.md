@@ -1,6 +1,6 @@
 # BobPilot — 当前阶段与施工合同（CURRENT_STAGE）
 
-> **当前阶段**：**P0–P6.9 + P7 Phase 1–2 全部交付（1.58 MB 纯 Rust 单二进制 `bob-pilot.exe`：防穿透原子球 + 原生 Win32 单胶囊对话/回复卡 + WinHTTP BYOK 大脑 + 19 工具 stdio MCP）**
+> **当前阶段**：**P0–P6.9 + P7 + P8.1 全部交付（1.64 MB 纯 Rust 单二进制 `bob-pilot.exe`：DeepSeek-1214 主力 + 缓存友好循环 + 默认复用日常浏览器 + 悬停显隐极简小球 + `AGENTS.md` + 近期会话持久化 + `kb_lookup_projects`）**
 
 ## 1. 已完成里程碑
 
@@ -56,6 +56,12 @@
   - `rust/src/hud.rs`：圆球内部增加 `alpha=2` 圆形命中盘修复点间隙穿透，改用 `SetCapture` 联动拖拽 + 定时 `HWND_TOPMOST`；新增 Win11 圆角原生单胶囊输入框（`Enter` 发送/打断、`Esc` 取消/收起、`↑`/`■` 自动切换、Cue Banner 实时步骤）与自动防越界可滚动回复卡
   - `rust/src/brain.rs` + `rust/src/main.rs`：纯 WinHTTP HTTPS BYOK 客户端（复用 Windows 代理与 TLS 1.3，零 OpenSSL/tokio），复用 Python 的 `brain_config.json` 与 `budget_ledger.json`，完整实现有界 ReAct 桌面循环与 `bob-pilot ask`；LTO 发布版 **1.58 MB**（零警告）
   - `scripts/build-rs.ps1` + `scripts/launch-hud-rs.ps1`：Cargo 编译中间产物保留在本机配置的 `target-dir`，构建完成后自动同步单文件交付物至 `dist/bob-pilot.exe`（已 `.gitignore`），启动脚本优先运行 `dist/bob-pilot.exe`
+- `[x]` **P8.1（`BP-D-015`：DeepSeek-1214 主力 + 缓存友好循环 + 日常浏览器复用 + 悬停极简桌宠 + 个人化）**：
+  - `rust/src/brain.rs`：默认推荐 `deepseek-flash`（1214+，关闭长思考 `thinking.type="disabled"`，国内免代理直连）+ 可选授权兜底 `gpt-6.1-terra`（`allow_fallback=false` 默认不跨渠道切换）；缓存友好固定前缀 + 达到阈值分段摘要压缩；按缓存命中计费（`\$0.003/1M`）并审计记录实际返回 `reported_model` 与单任务限额（`25` 步 / `180s` / `\$0.20`）
+  - `rust/src/win32_desktop.rs`：新增 `browser_open_url`（直接复用用户日常 Edge/Chrome 新开标签页，不传 `--user-data-dir` 与 `--enable-automation`）；隔离工作窗改为持久化 `edge_agent_profile`；新增 UIPI 管理员提权窗口检测（`is_window_elevated`）明确中文提示
+  - `rust/src/state.rs`：`HudPrefs` 新增 `pin_input`（默认 `false`）与 `knowledge_registry`；自动生成并只读热加载 `%LOCALAPPDATA%\bob-pilot\AGENTS.md`；近期 6 轮会话经 `sanitize_text` 脱敏持久化至 `memory/recent_chat.json`；白名单环境变量 Key 引用（`env:VAR_NAME`，绝不私扫 `.env`）；纯 Rust 只读 `kb_lookup_projects`（屏蔽 `.env`/密钥/Cookie）
+  - `rust/src/hud.rs`：输入框默认隐藏（仅留纯小球 0 遮挡），鼠标移到小球上不抢焦点平滑浮现（含过渡走廊 + 离开 1.2s 自动收起 + `Alt+Space` 键盘聚焦 + 右键「固定显示输入框」与「打开工作规范 (AGENTS.md)」）；HUD 三窗默认开启 `WDA_EXCLUDEFROMCAPTURE` 截屏隐身
+  - 单测：**27/27 通过**；Release LTO 单二进制 **1.64 MB**（`1,724,416` bytes）
 
 ## 2. 立即体验
 

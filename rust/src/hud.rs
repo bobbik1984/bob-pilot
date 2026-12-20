@@ -158,7 +158,7 @@ pub fn render_reply_card(buf: &mut [u8], w: u32, h: u32, p: ReplyCardRender) {
     let thumb_w = (3.0 * s).max(2.0);
     let thumb_right = wf - (4.0 * s);
     let thumb_left = thumb_right - thumb_w;
-    let track_top = (12.0 * s);
+    let track_top = 12.0 * s;
     let track_bot = (hf - 12.0 * s).max(track_top + 10.0);
     let track_h = track_bot - track_top;
     let thumb_h = (track_h * p.thumb_ratio.clamp(0.15, 1.0)).max(16.0);
@@ -690,7 +690,10 @@ pub fn render_orb_frame(
 pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Result<(), String> {
     use crate::brain::{run_agent_turn, AgentReply, WinHttpTransport};
     use crate::safety::KillSwitch;
-    use crate::state::{load_prefs, read_budget_status, save_prefs_patch};
+    use crate::state::{
+        ensure_default_agents_md, load_prefs, load_recent_chat, read_budget_status,
+        save_prefs_patch, save_recent_chat,
+    };
     use crate::win32_desktop::{
         ensure_dpi_aware, get_screen_metrics, launch_clean_edge, stage_draft_to_clipboard,
     };
@@ -705,7 +708,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
     use windows_sys::Win32::Graphics::Gdi::{
         BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreatePen,
         CreateRoundRectRgn, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint,
-        FillRect, GetDC, IntersectClipRect, InvalidateRect, ReleaseDC, RestoreDC, RoundRect,
+        GetDC, IntersectClipRect, InvalidateRect, ReleaseDC, RestoreDC, RoundRect,
         SaveDC, SelectObject, SetBkColor, SetBkMode, SetTextColor, SetWindowRgn, UpdateWindow,
         AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
         CLEARTYPE_QUALITY, DIB_RGB_COLORS, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
@@ -755,6 +758,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
     const CMD_TOGGLE_STEALTH: usize = 303;
     const CMD_CLEAR_HISTORY: usize = 304;
     const CMD_TOGGLE_THEME: usize = 305;
+    const CMD_PIN_INPUT: usize = 306;
+    const CMD_OPEN_AGENTS_MD: usize = 307;
     const CMD_EXIT: usize = 399;
 
     enum HudUiEvent {
@@ -808,7 +813,10 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         last_frame: Instant,
         dark_mode: bool,
         stealth: bool,
+        pin_input: bool,
         input_visible: bool,
+        input_idle_since: Option<Instant>,
+        input_fade_alpha: f32,
         reply_visible: bool,
         is_working: bool,
         request_seq: u64,
@@ -894,11 +902,6 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
 
     fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
         (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
-    }
-
-    #[inline]
-    fn pt_in_tuple(x: i32, y: i32, r: (i32, i32, i32, i32)) -> bool {
-        x >= r.0 && x < r.2 && y >= r.1 && y < r.3
     }
 
     #[inline]
@@ -1033,8 +1036,9 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 let mut local_hist = hist_arc.lock().map(|g| g.clone()).unwrap_or_default();
                 let reply = run_agent_turn(&root, &trimmed, &mut local_hist, &cancel, &transport, &progress_cb);
                 if let Ok(mut g) = hist_arc.lock() {
-                    *g = local_hist;
+                    *g = local_hist.clone();
                 }
+                save_recent_chat(&root, &local_hist);
                 if let Ok(mut q) = q_arc.lock() {
                     q.push_back(HudUiEvent::Finished { seq, reply });
                 }
@@ -1717,6 +1721,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 }
                 let mut topmost_handles: Vec<HWND> = Vec::new();
                 let mut input_alpha_upd: Option<(HWND, u8)> = None;
+                let mut show_input_hwnd: Option<HWND> = None;
+                let mut hide_input_hwnd: Option<HWND> = None;
                 let mut reply_alpha_upd: Option<(HWND, u8)> = None;
                 let mut hide_reply_hwnd: Option<HWND> = None;
                 let mut inv_input_hwnd: Option<HWND> = None;
@@ -1776,16 +1782,41 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                             }
                             st.close_hovered = st.close_btn_alpha > 0.15 && over_close;
 
-                            // Input pill resting vs active opacity & send hover
-                            let mut over_input = false;
+                            // Input pill: hidden by default; non-focus-stealing hover reveal + corridor + 1.2s auto-hide
                             let focused = GetFocus() == st.edit_hwnd;
+                            let has_text = GetWindowTextLengthW(st.edit_hwnd) > 0;
+                            let mut in_rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                            GetWindowRect(st.input_hwnd, &mut in_rc);
+                            let over_input = st.input_visible
+                                && cur.x >= in_rc.left
+                                && cur.x < in_rc.right
+                                && cur.y >= in_rc.top
+                                && cur.y < in_rc.bottom;
+                            let gap_corridor = st.input_visible
+                                && cur.x >= in_rc.left
+                                && cur.x < in_rc.right
+                                && cur.y >= st.orb_y
+                                && cur.y <= in_rc.bottom;
+
+                            if !st.input_visible && (over_orb || st.pin_input || st.is_working) {
+                                st.input_visible = true;
+                                st.input_idle_since = None;
+                                st.input_fade_alpha = 220.0;
+                                show_input_hwnd = Some(st.input_hwnd);
+                                input_alpha_upd = Some((st.input_hwnd, 220));
+                            }
+
                             if st.input_visible {
-                                let mut in_rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-                                GetWindowRect(st.input_hwnd, &mut in_rc);
-                                over_input = cur.x >= in_rc.left
-                                    && cur.x < in_rc.right
-                                    && cur.y >= in_rc.top
-                                    && cur.y < in_rc.bottom;
+                                let keep_input = st.pin_input
+                                    || over_orb
+                                    || over_close
+                                    || gap_corridor
+                                    || over_input
+                                    || focused
+                                    || has_text
+                                    || st.is_working
+                                    || st.reply_visible
+                                    || st.menu_open;
                                 let next_active = over_input || focused || st.is_working;
                                 let bc = send_btn_circle(st.input_w, st.input_h, st.scale);
                                 let next_send_hover = over_input
@@ -1794,8 +1825,28 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                 let hover_changed = next_send_hover != st.send_hovered;
                                 st.input_active = next_active;
                                 st.send_hovered = next_send_hover;
-                                if active_changed {
-                                    input_alpha_upd = Some((st.input_hwnd, if next_active { 242 } else { 196 }));
+
+                                if keep_input {
+                                    st.input_idle_since = None;
+                                    let target_a = if next_active { 242.0 } else { 202.0 };
+                                    if (st.input_fade_alpha - target_a).abs() > 1.0 || active_changed {
+                                        st.input_fade_alpha = target_a;
+                                        input_alpha_upd = Some((st.input_hwnd, target_a.round() as u8));
+                                    }
+                                } else {
+                                    let since = *st.input_idle_since.get_or_insert_with(Instant::now);
+                                    if since.elapsed() >= Duration::from_millis(1200) {
+                                        st.input_fade_alpha = (st.input_fade_alpha - 18.0).max(0.0);
+                                        if st.input_fade_alpha <= 1.0 {
+                                            st.input_visible = false;
+                                            st.input_idle_since = None;
+                                            st.input_active = false;
+                                            st.send_hovered = false;
+                                            hide_input_hwnd = Some(st.input_hwnd);
+                                        } else {
+                                            input_alpha_upd = Some((st.input_hwnd, st.input_fade_alpha.round() as u8));
+                                        }
+                                    }
                                 }
                                 if active_changed || hover_changed {
                                     inv_input_hwnd = Some(st.input_hwnd);
@@ -1871,8 +1922,15 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 for h in topmost_handles {
                     SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                 }
+                if let Some(ih) = show_input_hwnd {
+                    ShowWindow(ih, SW_SHOWNOACTIVATE);
+                    InvalidateRect(ih, std::ptr::null(), 0);
+                }
                 if let Some((ih, alpha)) = input_alpha_upd {
                     SetLayeredWindowAttributes(ih, 0, alpha, LWA_ALPHA);
+                }
+                if let Some(ih) = hide_input_hwnd {
+                    ShowWindow(ih, SW_HIDE);
                 }
                 if let Some((rh, alpha)) = reply_alpha_upd {
                     SetLayeredWindowAttributes(rh, 0, alpha, LWA_ALPHA);
@@ -2065,7 +2123,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 let mut pt = POINT { x: 0, y: 0 };
                 GetCursorPos(&mut pt);
                 let hmenu = CreatePopupMenu();
-                let (cm, wm, dark, stopped, stealth, in_vis, root) = HUD_STATE.with(|cell| {
+                let (cm, wm, dark, stopped, stealth, pin_in, root) = HUD_STATE.with(|cell| {
                     let mut b = cell.borrow_mut();
                     let st = b.as_mut().unwrap();
                     st.menu_open = true;
@@ -2075,12 +2133,13 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                         st.dark_mode,
                         st.is_stopped,
                         st.stealth,
-                        st.input_visible,
+                        st.pin_input,
                         st.state_root.clone(),
                     )
                 });
                 let flag_if = |cond: bool| MF_STRING | if cond { MF_CHECKED } else { 0 };
-                AppendMenuW(hmenu, flag_if(in_vis), CMD_TOGGLE_INPUT, wide("显示/隐藏输入框").as_ptr());
+                AppendMenuW(hmenu, flag_if(pin_in), CMD_PIN_INPUT, wide("固定显示输入框").as_ptr());
+                AppendMenuW(hmenu, MF_STRING, CMD_OPEN_AGENTS_MD, wide("打开工作规范 (AGENTS.md)").as_ptr());
                 AppendMenuW(hmenu, MF_STRING, CMD_CLEAR_HISTORY, wide("清空对话上下文").as_ptr());
                 AppendMenuW(hmenu, MF_SEPARATOR, 0, std::ptr::null());
                 AppendMenuW(hmenu, flag_if(cm == "observe"), CMD_CTRL_OBSERVE, wide("权限: 只看 (Observe)").as_ptr());
@@ -2096,7 +2155,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 AppendMenuW(hmenu, MF_STRING, CMD_TOGGLE_THEME, wide(theme_lbl).as_ptr());
                 let kill_lbl = if stopped { "解除急停" } else { "紧急停止" };
                 AppendMenuW(hmenu, MF_STRING, CMD_TOGGLE_KILL, wide(kill_lbl).as_ptr());
-                AppendMenuW(hmenu, MF_STRING, CMD_OPEN_EDGE, wide("打开正常 Edge 工作窗").as_ptr());
+                AppendMenuW(hmenu, MF_STRING, CMD_OPEN_EDGE, wide("打开持久工作 Edge").as_ptr());
                 AppendMenuW(hmenu, flag_if(stealth), CMD_TOGGLE_STEALTH, wide("截屏隐身 (Stealth)").as_ptr());
                 AppendMenuW(hmenu, MF_SEPARATOR, 0, std::ptr::null());
                 AppendMenuW(hmenu, MF_STRING, CMD_EXIT, wide("退出 BobPilot").as_ptr());
@@ -2145,6 +2204,33 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                             }
                         }
                     }
+                    CMD_PIN_INPUT => {
+                        let next_pin = !pin_in;
+                        let mut patch = Map::new();
+                        patch.insert("pin_input".to_string(), json!(next_pin));
+                        let _ = save_prefs_patch(&root, &patch);
+                        let show_ih = HUD_STATE.with(|cell| {
+                            let mut b = cell.borrow_mut();
+                            let st = b.as_mut()?;
+                            st.pin_input = next_pin;
+                            if next_pin {
+                                st.input_visible = true;
+                                st.input_idle_since = None;
+                                st.input_fade_alpha = 202.0;
+                                Some(st.input_hwnd)
+                            } else {
+                                None
+                            }
+                        });
+                        if let Some(ih) = show_ih {
+                            SetLayeredWindowAttributes(ih, 0, 202, LWA_ALPHA);
+                            ShowWindow(ih, SW_SHOWNOACTIVATE);
+                        }
+                    }
+                    CMD_OPEN_AGENTS_MD => {
+                        let path = ensure_default_agents_md(&root);
+                        let _ = std::process::Command::new("notepad.exe").arg(path).spawn();
+                    }
                     CMD_CLEAR_HISTORY => {
                         let hide_rp = HUD_STATE.with(|cell| {
                             let mut b = cell.borrow_mut();
@@ -2155,6 +2241,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                             st.reply_visible = false;
                             Some(st.reply_hwnd)
                         });
+                        save_recent_chat(&root, &[]);
                         if let Some(rp) = hide_rp {
                             ShowWindow(rp, SW_HIDE);
                         }
@@ -2388,6 +2475,9 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         let old_edit_proc = SetWindowLongPtrW(edit_hwnd, GWLP_WNDPROC, edit_subclass_proc as *const () as isize);
         OLD_EDIT_PROC.with(|c| c.set(old_edit_proc));
 
+        let _ = ensure_default_agents_md(&state_root);
+        let init_history = load_recent_chat(&state_root);
+        let pin_input = prefs.pin_input;
         let init_budget = read_budget_status(&state_root);
         let init_spend = init_budget.get("monthly_spend_usd").and_then(|v| v.as_f64()).unwrap_or(0.0);
         let init_cap = init_budget.get("monthly_hard_stop_usd").and_then(|v| v.as_f64()).unwrap_or(95.0);
@@ -2438,8 +2528,11 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             last_sim_t: 0.0,
             last_frame: Instant::now(),
             dark_mode,
-            stealth: false,
-            input_visible: true,
+            stealth: true,
+            pin_input,
+            input_visible: pin_input,
+            input_idle_since: None,
+            input_fade_alpha: 202.0,
             reply_visible: false,
             is_working: false,
             request_seq: 0,
@@ -2448,7 +2541,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             last_reply_text: String::new(),
             control_mode: prefs.control_mode,
             wechat_mode: prefs.wechat_mode,
-            history: Arc::new(Mutex::new(Vec::new())),
+            history: Arc::new(Mutex::new(init_history)),
             event_queue: Arc::new(Mutex::new(VecDeque::new())),
             pixel_buf: vec![0u8; (stage_w * stage_h * 4) as usize],
             bg_brush: std::ptr::null_mut(),
@@ -2469,15 +2562,20 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             paint_orb(st);
             Some(compute_layout(st))
         });
-        // Layout, show & synchronously paint AFTER releasing borrow_mut().
+        // Layout, enable default self-stealth (WDA_EXCLUDEFROMCAPTURE) & show input only if pinned.
+        SetWindowDisplayAffinity(orb_hwnd, WDA_EXCLUDEFROMCAPTURE);
+        SetWindowDisplayAffinity(input_hwnd, WDA_EXCLUDEFROMCAPTURE);
+        SetWindowDisplayAffinity(reply_hwnd, WDA_EXCLUDEFROMCAPTURE);
         if let Some(snap) = init_layout {
             apply_layout(snap);
         }
-        ShowWindow(input_hwnd, SW_SHOWNOACTIVATE);
-        InvalidateRect(input_hwnd, std::ptr::null(), 1);
-        UpdateWindow(input_hwnd);
-        InvalidateRect(edit_hwnd, std::ptr::null(), 1);
-        UpdateWindow(edit_hwnd);
+        if pin_input {
+            ShowWindow(input_hwnd, SW_SHOWNOACTIVATE);
+            InvalidateRect(input_hwnd, std::ptr::null(), 1);
+            UpdateWindow(input_hwnd);
+            InvalidateRect(edit_hwnd, std::ptr::null(), 1);
+            UpdateWindow(edit_hwnd);
+        }
 
         let _ = RegisterHotKey(orb_hwnd, HOTKEY_TOGGLE, MOD_ALT | MOD_NOREPEAT, 0x20);
         SetTimer(orb_hwnd, TIMER_ANIM, 33, None);

@@ -255,6 +255,97 @@ pub fn build_clean_edge_args(profile_dir: &Path, port: u16, start_url: &str) -> 
     args
 }
 
+pub fn validate_http_url_for_browser(url: &str) -> Result<String, String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return Err("URL cannot be empty".to_string());
+    }
+    let low = trimmed.to_lowercase();
+    if !(low.starts_with("https://") || low.starts_with("http://")) {
+        return Err("Only http:// and https:// URLs are allowed".to_string());
+    }
+    if trimmed.chars().any(|c| c.is_control() || c == '"' || c == '\'') {
+        return Err("URL contains invalid control or quote characters".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn find_native_chrome_exe() -> Option<PathBuf> {
+    let mut candidates = vec![
+        PathBuf::from(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+        PathBuf::from(r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"),
+    ];
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        candidates.push(
+            PathBuf::from(local)
+                .join("Google")
+                .join("Chrome")
+                .join("Application")
+                .join("chrome.exe"),
+        );
+    }
+    candidates.into_iter().find(|p| p.exists())
+}
+
+/// Opens a URL in a new tab of the user's OWN daily Edge/Chrome browser (preserving all logins
+/// and bookmarks, never overwriting the active tab, and NEVER passing `--user-data-dir` or
+/// `--enable-automation`).
+pub fn open_url_in_user_browser(url: &str, gate: &ActionGate) -> Result<Value, String> {
+    let clean_url = validate_http_url_for_browser(url)?;
+    #[cfg(windows)]
+    let prefer_chrome = {
+        let wins = list_windows(gate, 40);
+        wins.iter().any(|w| w.process_name.eq_ignore_ascii_case("chrome.exe"))
+            && !wins.iter().any(|w| w.process_name.eq_ignore_ascii_case("msedge.exe"))
+    };
+    #[cfg(not(windows))]
+    let _ = gate;
+    #[cfg(not(windows))]
+    let prefer_chrome = false;
+
+    let (exe, browser_name) = if prefer_chrome {
+        match find_native_chrome_exe().or_else(find_native_edge_exe) {
+            Some(p) => {
+                let name = if p.to_string_lossy().to_lowercase().contains("chrome") {
+                    "chrome"
+                } else {
+                    "msedge"
+                };
+                (p, name)
+            }
+            None => return Err("未找到本机 Chrome 或 Edge 浏览器。".to_string()),
+        }
+    } else {
+        match find_native_edge_exe().or_else(find_native_chrome_exe) {
+            Some(p) => {
+                let name = if p.to_string_lossy().to_lowercase().contains("chrome") {
+                    "chrome"
+                } else {
+                    "msedge"
+                };
+                (p, name)
+            }
+            None => return Err("未找到本机 Edge 或 Chrome 浏览器。".to_string()),
+        }
+    };
+
+    match Command::new(&exe)
+        .arg(&clean_url)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(_) => Ok(json!({
+            "ok": true,
+            "status": "opened_in_user_browser",
+            "browser": browser_name,
+            "url": clean_url,
+            "message": format!("已在你的日常 {browser_name} 浏览器新标签页打开链接（保留全部登录态）。"),
+        })),
+        Err(e) => Err(format!("打开日常浏览器失败: {e}")),
+    }
+}
+
 pub fn launch_clean_edge(state_root: &Path, url: &str, port: u16) -> Value {
     let exe = match find_native_edge_exe() {
         Some(p) => p,
@@ -266,7 +357,7 @@ pub fn launch_clean_edge(state_root: &Path, url: &str, port: u16) -> Value {
             });
         }
     };
-    let profile_dir = state_root.join("profiles").join("edge_cdp");
+    let profile_dir = state_root.join("edge_agent_profile");
     let _ = std::fs::create_dir_all(&profile_dir);
     let args = build_clean_edge_args(&profile_dir, port, url);
     match Command::new(&exe)
@@ -280,7 +371,7 @@ pub fn launch_clean_edge(state_root: &Path, url: &str, port: u16) -> Value {
             "status": "launched",
             "cdp_url": format!("http://127.0.0.1:{port}"),
             "profile_dir": profile_dir.display().to_string(),
-            "message": "已启动原版正常 Edge 工作窗（无自动化测试标记）。请在此窗口登录一次。",
+            "message": "已启动持久化工作 Edge（登录一次长期复用，与日常浏览器隔离）。",
         }),
         Err(e) => json!({
             "ok": false,
@@ -775,6 +866,31 @@ fn check_calm_guard(expected_pos: (i32, i32), target_hwnd: isize, ks: &KillSwitc
     Ok(())
 }
 
+/// Detects if a target window belongs to an elevated (Administrator/UIPI-protected) process
+/// that a standard-privilege BobPilot cannot inject mouse/keyboard input into.
+#[cfg(windows)]
+pub fn is_window_elevated(hwnd: isize) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    if hwnd == 0 {
+        return false;
+    }
+    let mut pid: u32 = 0;
+    unsafe {
+        GetWindowThreadProcessId(hwnd as _, &mut pid);
+        if pid == 0 {
+            return false;
+        }
+        let hproc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if hproc.is_null() {
+            return GetLastError() == ERROR_ACCESS_DENIED;
+        }
+        CloseHandle(hproc);
+    }
+    false
+}
+
 #[cfg(windows)]
 pub fn move_and_click(
     target_hwnd: isize,
@@ -790,6 +906,14 @@ pub fn move_and_click(
         MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::SetCursorPos;
+
+    if target_hwnd != 0 && is_window_elevated(target_hwnd) {
+        return json!({
+            "ok": false,
+            "status": "elevated_window_uipi",
+            "message": "目标窗口以管理员权限运行（UIPI 隔离），普通权限的 BobPilot 无法向其发送鼠标点击，请手动操作或以管理员权限运行。"
+        });
+    }
 
     let (tx, ty) = norm_to_screen_pixel(rect, x_norm, y_norm);
     let start = get_cursor_pos();
@@ -961,6 +1085,13 @@ pub fn type_unicode_text(text: &str, target_hwnd: Option<isize>, press_enter: bo
         return json!({ "ok": false, "status": "emergency_stopped" });
     }
     if let Some(h) = target_hwnd {
+        if h != 0 && is_window_elevated(h) {
+            return json!({
+                "ok": false,
+                "status": "elevated_window_uipi",
+                "message": "目标窗口以管理员权限运行（UIPI 隔离），普通权限的 BobPilot 无法向其输入文字，请手动操作或以管理员权限运行。"
+            });
+        }
         unsafe {
             if h != 0 && GetForegroundWindow() as isize != h {
                 return json!({ "ok": false, "status": "focus_lost" });
@@ -1023,6 +1154,13 @@ pub fn press_hotkey(keys: &[String], target_hwnd: Option<isize>, ks: &KillSwitch
         return json!({ "ok": false, "status": "emergency_stopped" });
     }
     if let Some(h) = target_hwnd {
+        if h != 0 && is_window_elevated(h) {
+            return json!({
+                "ok": false,
+                "status": "elevated_window_uipi",
+                "message": "目标窗口以管理员权限运行（UIPI 隔离），普通权限的 BobPilot 无法向其输入文字，请手动操作或以管理员权限运行。"
+            });
+        }
         unsafe {
             if h != 0 && GetForegroundWindow() as isize != h {
                 return json!({ "ok": false, "status": "focus_lost" });
@@ -1055,6 +1193,13 @@ pub fn press_escape(target_hwnd: Option<isize>, ks: &KillSwitch) -> Value {
         return json!({ "ok": false, "status": "emergency_stopped" });
     }
     if let Some(h) = target_hwnd {
+        if h != 0 && is_window_elevated(h) {
+            return json!({
+                "ok": false,
+                "status": "elevated_window_uipi",
+                "message": "目标窗口以管理员权限运行（UIPI 隔离），普通权限的 BobPilot 无法向其输入文字，请手动操作或以管理员权限运行。"
+            });
+        }
         unsafe {
             if h != 0 && GetForegroundWindow() as isize != h {
                 return json!({ "ok": false, "status": "focus_lost" });
@@ -1172,6 +1317,15 @@ mod tests {
         let args = build_clean_edge_args(Path::new(r"C:\tmp\edge_cdp"), 9222, "https://www.youtube.com/");
         assert!(args.iter().any(|a| a == "--remote-debugging-port=9222"));
         assert!(!args.iter().any(|a| a.contains("enable-automation")));
+    }
+
+    #[test]
+    fn validate_browser_url_blocks_unsafe_schemes() {
+        assert!(validate_http_url_for_browser("https://www.youtube.com/").is_ok());
+        assert!(validate_http_url_for_browser("http://127.0.0.1:8080/").is_ok());
+        assert!(validate_http_url_for_browser("javascript:alert(1)").is_err());
+        assert!(validate_http_url_for_browser("file:///C:/Windows/System32").is_err());
+        assert!(validate_http_url_for_browser("https://example.com/\"evil").is_err());
     }
 
     #[test]
