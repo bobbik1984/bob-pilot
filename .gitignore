@@ -30,3 +30,6 @@ data/local/
 # OS noise
 .DS_Store
 Thumbs.db
+
+rust/target/
+dist/

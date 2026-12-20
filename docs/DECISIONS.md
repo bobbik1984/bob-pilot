@@ -100,3 +100,12 @@
   1. **单胶囊极简 HUD**：移除独立 `#workingBar`，将执行进度与停止按钮合入主 `.input-dock`（工作态内嵌状态文案 + 右侧 `■`；用户一打字立即切回 `↑`，回车自动打断旧任务并发送新指令，全程保持单行简洁）。
   2. **零扩展双轨浏览器（`browser_mode`）**：提供 `auto`（默认：公开页后台无感快读，登录态站点优先引导操作用户日常 Edge 或自动附着 9222 正常 Edge）、`user_edge`（直控用户现有 Edge）、`cdp_edge`（一键拉起无自动化标记的原版 `msedge.exe` 登录一次后后台复用）、`isolated`（独立隔离浏览器）。明确排除浏览器扩展作为主力方向。
   3. **微信三档交互开关（`wechat_mode`）**：默认 `readonly`；显式切换支持 `draft_assist`（视觉点击输入框填草稿，硬禁回车/发送）与 `interactive_confirm`（发送前强制经 `red` 级人工确认）。永久禁止 UIA 树遍历、Hook 注入、读本地数据库与后台轮询。
+
+## BP-D-013：P7 Phase 1 纯 Rust 单二进制 `bob-pilot.exe`（脱离 Python 与 WebView2）
+- **状态**：Accepted（2026-12-20，用户明确确认「开始P7」）
+- **背景**：借鉴 `lymvista/DeskDive`（MIT/Apache-2.0），用户希望获得无需 Python 运行时与 WebView2 壳的原生轻量单二进制桌面执行器官。
+- **结论**：
+  1. 在 `rust/` 建立纯 Rust `bob-pilot` v0.2.0 工程（仅依赖本机已缓存的 `windows-sys 0.59` / `serde` / `serde_json` / `base64` / `png` / `regex`），LTO+strip 发布版单二进制仅 **1.47 MB**（`1,538,560` bytes）。
+  2. 与 Python 原型 100% 共享 `%LOCALAPPDATA%\bob-pilot` 状态目录（`hud_prefs.json`、`kill_switch.json`、`desktop_writer.lock` 字节 0 锁协议、`budget_ledger.json`、`logs/audit.jsonl`）。
+  3. Phase 1 已交付：原生 Win32 逐像素透明旋转斐波那契原子球 HUD（`UpdateLayeredWindow` + `Alt+Space` + 右键菜单）、**SID 锁定 Windows Named Pipe** 单实例守护进程（`runtime.lock`）、纯 Win32 截屏/双线性缩放/ROI 局部差分/贝塞尔鼠标/Calm Guard/Unicode 打字/穿透光环与 Tutor 框/隐私剪贴板/无自动化标记原版 Edge 启动器、以及 **19 工具**原生 stdio JSON-RPC 2.0 MCP Server。
+  4. Python 原型代码完全保留未删，继续提供独立 Web 面板与 Playwright 后台网页能力；后续按需推进 P7 Phase 2（原生 HTTP BYOK + Gemini 4 Live WebSocket 语音）与 Phase 3（原生 CDP 网页桥）。

@@ -1,0 +1,518 @@
+//! Pure Rust stdio JSON-RPC 2.0 MCP Server (zero Python / zero external dependencies).
+
+use crate::ipc::{current_user_sid_string, pipe_name_for_current_user};
+use crate::safety::{ActionGate, ActionRequest, DesktopWriterLock, KillSwitch};
+use crate::state::{load_prefs, read_budget_status, save_prefs_patch, AuditLogger};
+use crate::win32_desktop::{
+    compute_ahash_hex, compute_roi_changed, downscale_rgb_bilinear, encode_png_rgb,
+    ensure_dpi_aware, find_native_edge_exe, get_screen_metrics, launch_clean_edge,
+    norm_to_screen_pixel,
+};
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use serde_json::{json, Map, Value};
+use std::io::{self, BufRead, Write};
+use std::path::{Path, PathBuf};
+
+pub fn print_mcp_config(exe_path: &Path) -> String {
+    let p = exe_path.display().to_string().replace('\\', "\\\\");
+    let json_cfg = json!({
+        "mcpServers": {
+            "bob-pilot": {
+                "command": exe_path.display().to_string(),
+                "args": ["mcp"]
+            }
+        }
+    });
+    let pretty_json = serde_json::to_string_pretty(&json_cfg).unwrap_or_default();
+    format!(
+        "=== Antigravity / DeepSeek Harness / bob-agent-next (JSON) ===\n{pretty_json}\n\n=== Codex CLI (~/.codex/config.toml) ===\n[mcp_servers.bob-pilot]\ncommand = \"{p}\"\nargs = [\"mcp\"]\n"
+    )
+}
+
+fn tool_defs() -> Value {
+    json!([
+        { "name": "pilot_doctor", "description": "Probe DPIv2, screen metrics, native Edge, SID pipe, and state root.", "inputSchema": { "type": "object", "properties": {} } },
+        { "name": "pilot_policy_check", "description": "Deterministically evaluate an action against ActionGate.", "inputSchema": { "type": "object", "properties": { "channel": { "type": "string" }, "action": { "type": "string" }, "target": { "type": "string" }, "origin_or_process": { "type": "string" }, "window_title": { "type": "string" }, "press_enter": { "type": "boolean" }, "human_confirmed": { "type": "boolean" } }, "required": ["channel", "action"] } },
+        { "name": "pilot_kill_switch", "description": "Inspect or trigger emergency stop (reset is local-human only).", "inputSchema": { "type": "object", "properties": { "mode": { "type": "string" }, "reason": { "type": "string" } } } },
+        { "name": "pilot_modes", "description": "Inspect or update control/resource/browser/wechat modes.", "inputSchema": { "type": "object", "properties": { "control_mode": { "type": "string" }, "resource_mode": { "type": "string" }, "browser_mode": { "type": "string" }, "wechat_mode": { "type": "string" } } } },
+        { "name": "pilot_budget_status", "description": "Inspect shared daily/monthly API spend ledger.", "inputSchema": { "type": "object", "properties": {} } },
+        { "name": "pilot_audit_tail", "description": "Read latest sanitized JSONL audit entries.", "inputSchema": { "type": "object", "properties": { "limit": { "type": "integer" } } } },
+        { "name": "pilot_clipboard_stage_draft", "description": "Stage a draft into Windows privacy clipboard.", "inputSchema": { "type": "object", "properties": { "text": { "type": "string" } }, "required": ["text"] } },
+        { "name": "pilot_launch_clean_edge", "description": "Launch native Edge without --enable-automation flags (CDP 9222).", "inputSchema": { "type": "object", "properties": { "url": { "type": "string" }, "port": { "type": "integer" } } } },
+        { "name": "pilot_desktop_list_windows", "description": "List visible non-blacklisted desktop windows.", "inputSchema": { "type": "object", "properties": { "max_windows": { "type": "integer" } } } },
+        { "name": "pilot_desktop_focus_window", "description": "Restore and focus a window by hwnd.", "inputSchema": { "type": "object", "properties": { "hwnd": { "type": "integer" } }, "required": ["hwnd"] } },
+        { "name": "pilot_desktop_capture_screen", "description": "Capture virtual desktop screen as PNG.", "inputSchema": { "type": "object", "properties": { "max_long_edge": { "type": "integer" } } } },
+        { "name": "pilot_desktop_capture_window", "description": "Capture a desktop window as PNG.", "inputSchema": { "type": "object", "properties": { "hwnd": { "type": "integer" }, "max_long_edge": { "type": "integer" } } } },
+        { "name": "pilot_desktop_click", "description": "Visual desktop click with Bezier curve, Calm Guard, and ROI diff.", "inputSchema": { "type": "object", "properties": { "x_norm": { "type": "number" }, "y_norm": { "type": "number" }, "hwnd": { "type": "integer" }, "button": { "type": "string" }, "double_click": { "type": "boolean" } }, "required": ["x_norm", "y_norm"] } },
+        { "name": "pilot_desktop_view_click", "description": "Read-only thumbnail view click (allowed on WeChat readonly).", "inputSchema": { "type": "object", "properties": { "hwnd": { "type": "integer" }, "x_norm": { "type": "number" }, "y_norm": { "type": "number" }, "double_click": { "type": "boolean" } }, "required": ["hwnd", "x_norm", "y_norm"] } },
+        { "name": "pilot_desktop_drag", "description": "Smooth drag between normalized coords.", "inputSchema": { "type": "object", "properties": { "x1_norm": { "type": "number" }, "y1_norm": { "type": "number" }, "x2_norm": { "type": "number" }, "y2_norm": { "type": "number" }, "hwnd": { "type": "integer" } }, "required": ["x1_norm", "y1_norm", "x2_norm", "y2_norm"] } },
+        { "name": "pilot_desktop_type", "description": "Type Unicode text into a non-blocked foreground window.", "inputSchema": { "type": "object", "properties": { "text": { "type": "string" }, "hwnd": { "type": "integer" }, "press_enter": { "type": "boolean" } }, "required": ["text"] } },
+        { "name": "pilot_desktop_hotkey", "description": "Send a validated safe hotkey combo.", "inputSchema": { "type": "object", "properties": { "keys": { "type": "array", "items": { "type": "string" } }, "hwnd": { "type": "integer" } }, "required": ["keys"] } },
+        { "name": "pilot_desktop_scroll", "description": "Scroll inside a desktop window.", "inputSchema": { "type": "object", "properties": { "hwnd": { "type": "integer" }, "dy": { "type": "integer" }, "x_norm": { "type": "number" }, "y_norm": { "type": "number" } }, "required": ["hwnd"] } },
+        { "name": "pilot_desktop_press_escape", "description": "Press Escape to close overlays/image viewers.", "inputSchema": { "type": "object", "properties": { "hwnd": { "type": "integer" } } } }
+    ])
+}
+
+fn text_content(val: &Value) -> Value {
+    json!({ "content": [{ "type": "text", "text": serde_json::to_string(val).unwrap_or_default() }] })
+}
+
+fn image_content(meta: &Value, png_bytes: &[u8]) -> Value {
+    json!({
+        "content": [
+            { "type": "text", "text": serde_json::to_string(meta).unwrap_or_default() },
+            { "type": "image", "data": BASE64.encode(png_bytes), "mimeType": "image/png" }
+        ]
+    })
+}
+
+pub fn build_doctor_report(state_root: &Path) -> Value {
+    ensure_dpi_aware();
+    let prefs = load_prefs(state_root);
+    let edge = find_native_edge_exe().map(|p| p.display().to_string());
+    #[cfg(windows)]
+    let metrics = serde_json::to_value(get_screen_metrics()).unwrap_or(Value::Null);
+    #[cfg(not(windows))]
+    let metrics = Value::Null;
+    json!({
+        "ok": true,
+        "runtime": "rust",
+        "version": env!("CARGO_PKG_VERSION"),
+        "state_root": state_root.display().to_string(),
+        "pipe_name": pipe_name_for_current_user(),
+        "user_sid_available": current_user_sid_string().is_ok(),
+        "native_edge_exe": edge,
+        "screen": metrics,
+        "modes": {
+            "control_mode": prefs.control_mode,
+            "resource_mode": prefs.resource_mode,
+        },
+        "channel_modes": {
+            "browser_mode": prefs.browser_mode,
+            "wechat_mode": prefs.wechat_mode,
+        },
+    })
+}
+
+fn dispatch_tool(state_root: &Path, name: &str, args: &Value) -> Value {
+    let ks = KillSwitch::new(state_root);
+    let gate = ActionGate::from_state_root(state_root);
+    let audit = AuditLogger::new(state_root);
+    let writer_lock = DesktopWriterLock::new(state_root);
+
+    match name {
+        "pilot_doctor" => text_content(&build_doctor_report(state_root)),
+        "pilot_budget_status" => text_content(&read_budget_status(state_root)),
+        "pilot_audit_tail" => {
+            let lim = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
+            text_content(&Value::Array(audit.tail(lim)))
+        }
+        "pilot_kill_switch" => {
+            let mode = args.get("mode").and_then(|v| v.as_str()).unwrap_or("status");
+            let reason = args.get("reason").and_then(|v| v.as_str()).unwrap_or("mcp_stop");
+            if mode == "trigger" {
+                let _ = ks.trigger(reason);
+                audit.record("kill_switch_trigger", json!({ "reason": reason }));
+                text_content(&ks.status())
+            } else if mode == "reset" {
+                let mut st = ks.status();
+                st["error"] = json!("MCP callers cannot reset an emergency stop; reset via local human control.");
+                text_content(&st)
+            } else {
+                text_content(&ks.status())
+            }
+        }
+        "pilot_modes" => {
+            let mut patch = Map::new();
+            for k in ["control_mode", "resource_mode", "browser_mode", "wechat_mode"] {
+                if let Some(v) = args.get(k) {
+                    patch.insert(k.to_string(), v.clone());
+                }
+            }
+            let prefs = if patch.is_empty() {
+                load_prefs(state_root)
+            } else {
+                save_prefs_patch(state_root, &patch).unwrap_or_else(|_| load_prefs(state_root))
+            };
+            text_content(&json!({
+                "modes": { "control_mode": prefs.control_mode, "resource_mode": prefs.resource_mode },
+                "channel_modes": { "browser_mode": prefs.browser_mode, "wechat_mode": prefs.wechat_mode },
+            }))
+        }
+        "pilot_policy_check" => {
+            let req = ActionRequest {
+                channel: args.get("channel").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                action: args.get("action").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                target: args.get("target").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                origin_or_process: args.get("origin_or_process").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                window_title: args.get("window_title").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                press_enter: args.get("press_enter").and_then(|v| v.as_bool()).unwrap_or(false),
+                untrusted_source: false,
+            };
+            let confirmed = args.get("human_confirmed").and_then(|v| v.as_bool()).unwrap_or(false);
+            let dec = gate.evaluate(&req, confirmed);
+            text_content(&serde_json::to_value(dec).unwrap_or(Value::Null))
+        }
+        "pilot_launch_clean_edge" => {
+            if ks.is_triggered() {
+                return text_content(&json!({ "ok": false, "status": "emergency_stopped" }));
+            }
+            let url = args.get("url").and_then(|v| v.as_str()).unwrap_or("https://www.youtube.com/");
+            let port = args.get("port").and_then(|v| v.as_u64()).unwrap_or(9222) as u16;
+            let res = launch_clean_edge(state_root, url, port);
+            audit.record("launch_clean_edge", res.clone());
+            text_content(&res)
+        }
+        #[cfg(windows)]
+        "pilot_clipboard_stage_draft" => {
+            if ks.is_triggered() {
+                return text_content(&json!({ "ok": false, "status": "emergency_stopped" }));
+            }
+            if let Some(err) = gate.check_control_mode("clipboard_stage_draft") {
+                return text_content(&err);
+            }
+            let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            match crate::win32_desktop::stage_draft_to_clipboard(text) {
+                Ok(v) => text_content(&v),
+                Err(e) => text_content(&json!({ "ok": false, "message": e })),
+            }
+        }
+        #[cfg(windows)]
+        "pilot_desktop_list_windows" => {
+            if ks.is_triggered() {
+                return text_content(&json!({ "ok": false, "status": "emergency_stopped" }));
+            }
+            let max_w = args.get("max_windows").and_then(|v| v.as_u64()).unwrap_or(30) as usize;
+            let wins = crate::win32_desktop::list_windows(&gate, max_w);
+            text_content(&json!({ "ok": true, "count": wins.len(), "windows": wins }))
+        }
+        #[cfg(windows)]
+        "pilot_desktop_focus_window" => {
+            if ks.is_triggered() {
+                return text_content(&json!({ "ok": false, "status": "emergency_stopped" }));
+            }
+            if let Some(err) = gate.check_control_mode("desktop_focus_window") {
+                return text_content(&err);
+            }
+            let hwnd = args.get("hwnd").and_then(|v| v.as_i64()).unwrap_or(0) as isize;
+            let win = match crate::win32_desktop::get_window_info(Some(hwnd)) {
+                Some(w) => w,
+                None => return text_content(&json!({ "ok": false, "status": "window_not_found" })),
+            };
+            let dec = gate.evaluate(&ActionRequest {
+                channel: "desktop".into(),
+                action: "focus_window".into(),
+                origin_or_process: win.process_name.clone(),
+                window_title: win.title.clone(),
+                ..Default::default()
+            }, false);
+            if !dec.allowed {
+                return text_content(&json!({ "ok": false, "status": "denied", "message": dec.reason }));
+            }
+            let _guard = match writer_lock.try_acquire("focus_window") {
+                Ok(g) => g,
+                Err(_) => return text_content(&json!({ "ok": false, "status": "desktop_busy" })),
+            };
+            match crate::win32_desktop::focus_window(hwnd) {
+                Ok(ok) => text_content(&json!({ "ok": ok, "hwnd": hwnd })),
+                Err(e) => text_content(&json!({ "ok": false, "message": e })),
+            }
+        }
+        #[cfg(windows)]
+        "pilot_desktop_capture_screen" | "pilot_desktop_capture_window" => {
+            if ks.is_triggered() {
+                return text_content(&json!({ "ok": false, "status": "emergency_stopped" }));
+            }
+            let max_edge = args.get("max_long_edge").and_then(|v| v.as_u64()).unwrap_or(1440) as u32;
+            let (left, top, width, height, meta_win) = if name == "pilot_desktop_capture_window" {
+                let hwnd = args.get("hwnd").and_then(|v| v.as_i64()).map(|h| h as isize);
+                let win = match crate::win32_desktop::get_window_info(hwnd) {
+                    Some(w) => w,
+                    None => return text_content(&json!({ "ok": false, "status": "window_not_found" })),
+                };
+                if gate.is_privacy_blacklisted(&win.process_name, &win.title).is_some() {
+                    return text_content(&json!({ "ok": false, "status": "denied", "message": "privacy_blacklist" }));
+                }
+                (win.left, win.top, win.right - win.left, win.bottom - win.top, Some(win))
+            } else {
+                let m = get_screen_metrics();
+                (m.virtual_left, m.virtual_top, m.virtual_width, m.virtual_height, None)
+            };
+            let (w, h, rgb) = match crate::win32_desktop::capture_rect_rgb(left, top, width, height) {
+                Ok(c) => c,
+                Err(e) => return text_content(&json!({ "ok": false, "message": e })),
+            };
+            let (dw, dh, drgb) = downscale_rgb_bilinear(w, h, &rgb, max_edge);
+            let png = match encode_png_rgb(dw, dh, &drgb) {
+                Ok(b) => b,
+                Err(e) => return text_content(&json!({ "ok": false, "message": e })),
+            };
+            let meta = json!({
+                "ok": true,
+                "width": dw,
+                "height": dh,
+                "bytes": png.len(),
+                "window": meta_win,
+                "coord_system": "0..1000 normalized",
+            });
+            image_content(&meta, &png)
+        }
+        #[cfg(windows)]
+        "pilot_desktop_click" | "pilot_desktop_view_click" => {
+            if ks.is_triggered() {
+                return text_content(&json!({ "ok": false, "status": "emergency_stopped" }));
+            }
+            if gate.control_mode == "observe" {
+                return text_content(&json!({ "ok": false, "status": "mode_observe_only" }));
+            }
+            let x_norm = args.get("x_norm").and_then(|v| v.as_f64()).unwrap_or(500.0);
+            let y_norm = args.get("y_norm").and_then(|v| v.as_f64()).unwrap_or(500.0);
+            let button = args.get("button").and_then(|v| v.as_str()).unwrap_or("left");
+            let double_click = args.get("double_click").and_then(|v| v.as_bool()).unwrap_or(false);
+            let hwnd_opt = args.get("hwnd").and_then(|v| v.as_i64()).map(|h| h as isize);
+            let (target_hwnd, rect, proc_name, title) = if let Some(h) = hwnd_opt {
+                match crate::win32_desktop::get_window_info(Some(h)) {
+                    Some(w) => (w.hwnd, w.bbox(), w.process_name, w.title),
+                    None => return text_content(&json!({ "ok": false, "status": "window_not_found" })),
+                }
+            } else {
+                let m = get_screen_metrics();
+                let r = (m.virtual_left, m.virtual_top, m.virtual_left + m.virtual_width, m.virtual_top + m.virtual_height);
+                let (px, py) = norm_to_screen_pixel(r, x_norm, y_norm);
+                let pw = crate::win32_desktop::get_window_at_point(px, py);
+                (0, r, pw.as_ref().map(|w| w.process_name.clone()).unwrap_or_default(), pw.as_ref().map(|w| w.title.clone()).unwrap_or_default())
+            };
+            let act_name = if name == "pilot_desktop_view_click" { "desktop_view_click" } else { "desktop_click" };
+            let dec = gate.evaluate(&ActionRequest {
+                channel: "desktop".into(),
+                action: act_name.into(),
+                origin_or_process: proc_name,
+                window_title: title,
+                ..Default::default()
+            }, false);
+            if !dec.allowed {
+                return text_content(&json!({ "ok": false, "status": "denied", "message": dec.reason }));
+            }
+            if gate.control_mode == "tutor" {
+                let (px, py) = norm_to_screen_pixel(rect, x_norm, y_norm);
+                crate::win32_desktop::show_tutor_overlay(px - 60, py - 24, px + 60, py + 24, 2200);
+                return text_content(&json!({ "ok": true, "status": "tutor_guided", "guided_px": [px, py] }));
+            }
+            let _guard = match writer_lock.try_acquire(act_name) {
+                Ok(g) => g,
+                Err(_) => return text_content(&json!({ "ok": false, "status": "desktop_busy" })),
+            };
+            let (l, t, r, b) = rect;
+            let pre = crate::win32_desktop::capture_rect_rgb(l, t, r - l, b - t).ok();
+            let mut res = crate::win32_desktop::move_and_click(target_hwnd, rect, x_norm, y_norm, button, double_click, &ks);
+            if res.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                std::thread::sleep(std::time::Duration::from_millis(260));
+                if let (Some((pw, ph, prgb)), Ok((qw, qh, qrgb))) = (pre, crate::win32_desktop::capture_rect_rgb(l, t, r - l, b - t)) {
+                    let roi_ch = compute_roi_changed(pw, ph, &prgb, qw, qh, &qrgb, x_norm, y_norm, 24);
+                    let ha = compute_ahash_hex(pw, ph, &prgb);
+                    let hb = compute_ahash_hex(qw, qh, &qrgb);
+                    res["roi_changed"] = json!(roi_ch);
+                    res["screen_changed"] = json!(ha != hb);
+                }
+            }
+            text_content(&res)
+        }
+        #[cfg(windows)]
+        "pilot_desktop_drag" => {
+            if ks.is_triggered() { return text_content(&json!({ "ok": false, "status": "emergency_stopped" })); }
+            if let Some(err) = gate.check_control_mode("desktop_drag") { return text_content(&err); }
+            let hwnd = args.get("hwnd").and_then(|v| v.as_i64()).map(|h| h as isize).unwrap_or(0);
+            let m = get_screen_metrics();
+            let rect = if hwnd != 0 {
+                match crate::win32_desktop::get_window_info(Some(hwnd)) {
+                    Some(w) => w.bbox(),
+                    None => return text_content(&json!({ "ok": false, "status": "window_not_found" })),
+                }
+            } else {
+                (m.virtual_left, m.virtual_top, m.virtual_left + m.virtual_width, m.virtual_top + m.virtual_height)
+            };
+            let _guard = match writer_lock.try_acquire("desktop_drag") {
+                Ok(g) => g,
+                Err(_) => return text_content(&json!({ "ok": false, "status": "desktop_busy" })),
+            };
+            let res = crate::win32_desktop::drag_between(
+                hwnd,
+                rect,
+                args.get("x1_norm").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                args.get("y1_norm").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                args.get("x2_norm").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                args.get("y2_norm").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                &ks,
+            );
+            text_content(&res)
+        }
+        #[cfg(windows)]
+        "pilot_desktop_type" => {
+            if ks.is_triggered() { return text_content(&json!({ "ok": false, "status": "emergency_stopped" })); }
+            if let Some(err) = gate.check_control_mode("desktop_type") { return text_content(&err); }
+            let hwnd = args.get("hwnd").and_then(|v| v.as_i64()).map(|h| h as isize);
+            let win = match crate::win32_desktop::get_window_info(hwnd) {
+                Some(w) => w,
+                None => return text_content(&json!({ "ok": false, "status": "window_not_found" })),
+            };
+            let press_enter = args.get("press_enter").and_then(|v| v.as_bool()).unwrap_or(false);
+            let dec = gate.evaluate(&ActionRequest {
+                channel: "desktop".into(),
+                action: "desktop_type".into(),
+                origin_or_process: win.process_name,
+                window_title: win.title,
+                press_enter,
+                ..Default::default()
+            }, false);
+            if !dec.allowed {
+                let st = if dec.requires_human_confirm { "requires_human_confirm" } else { "denied" };
+                return text_content(&json!({ "ok": false, "status": st, "message": dec.reason }));
+            }
+            let _guard = match writer_lock.try_acquire("desktop_type") {
+                Ok(g) => g,
+                Err(_) => return text_content(&json!({ "ok": false, "status": "desktop_busy" })),
+            };
+            let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            text_content(&crate::win32_desktop::type_unicode_text(text, hwnd, press_enter, &ks))
+        }
+        #[cfg(windows)]
+        "pilot_desktop_hotkey" => {
+            if ks.is_triggered() { return text_content(&json!({ "ok": false, "status": "emergency_stopped" })); }
+            if let Some(err) = gate.check_control_mode("desktop_hotkey") { return text_content(&err); }
+            let keys: Vec<String> = args
+                .get("keys")
+                .and_then(|v| v.as_array())
+                .map(|arr| arr.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+                .unwrap_or_default();
+            let hwnd = args.get("hwnd").and_then(|v| v.as_i64()).map(|h| h as isize);
+            let win = crate::win32_desktop::get_window_info(hwnd);
+            if let Some(w) = &win {
+                let dec = gate.evaluate(&ActionRequest {
+                    channel: "desktop".into(),
+                    action: "desktop_key".into(),
+                    target: keys.join("+"),
+                    origin_or_process: w.process_name.clone(),
+                    window_title: w.title.clone(),
+                    ..Default::default()
+                }, false);
+                if !dec.allowed {
+                    let st = if dec.requires_human_confirm { "requires_human_confirm" } else { "denied" };
+                    return text_content(&json!({ "ok": false, "status": st, "message": dec.reason }));
+                }
+            }
+            let _guard = match writer_lock.try_acquire("desktop_hotkey") {
+                Ok(g) => g,
+                Err(_) => return text_content(&json!({ "ok": false, "status": "desktop_busy" })),
+            };
+            text_content(&crate::win32_desktop::press_hotkey(&keys, hwnd, &ks))
+        }
+        #[cfg(windows)]
+        "pilot_desktop_scroll" => {
+            if ks.is_triggered() { return text_content(&json!({ "ok": false, "status": "emergency_stopped" })); }
+            if let Some(err) = gate.check_control_mode("desktop_scroll") { return text_content(&err); }
+            let hwnd = args.get("hwnd").and_then(|v| v.as_i64()).unwrap_or(0) as isize;
+            let win = match crate::win32_desktop::get_window_info(Some(hwnd)) {
+                Some(w) => w,
+                None => return text_content(&json!({ "ok": false, "status": "window_not_found" })),
+            };
+            let _guard = match writer_lock.try_acquire("desktop_scroll") {
+                Ok(g) => g,
+                Err(_) => return text_content(&json!({ "ok": false, "status": "desktop_busy" })),
+            };
+            let dy = args.get("dy").and_then(|v| v.as_i64()).unwrap_or(500) as i32;
+            let xn = args.get("x_norm").and_then(|v| v.as_f64()).unwrap_or(500.0);
+            let yn = args.get("y_norm").and_then(|v| v.as_f64()).unwrap_or(500.0);
+            text_content(&crate::win32_desktop::scroll_at(hwnd, win.bbox(), dy, xn, yn, &ks))
+        }
+        #[cfg(windows)]
+        "pilot_desktop_press_escape" => {
+            if ks.is_triggered() { return text_content(&json!({ "ok": false, "status": "emergency_stopped" })); }
+            if let Some(err) = gate.check_control_mode("desktop_press_escape") { return text_content(&err); }
+            let hwnd = args.get("hwnd").and_then(|v| v.as_i64()).map(|h| h as isize);
+            let _guard = match writer_lock.try_acquire("desktop_press_escape") {
+                Ok(g) => g,
+                Err(_) => return text_content(&json!({ "ok": false, "status": "desktop_busy" })),
+            };
+            text_content(&crate::win32_desktop::press_escape(hwnd, &ks))
+        }
+        _ => json!({ "isError": true, "content": [{ "type": "text", "text": format!("Unknown tool: {name}") }] }),
+    }
+}
+
+pub fn run_mcp_stdio(state_root: PathBuf) -> Result<(), String> {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+
+    for line_res in stdin.lock().lines() {
+        let line = match line_res {
+            Ok(l) => l,
+            Err(_) => break,
+        };
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let req: Value = match serde_json::from_str(trimmed) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        let id = req.get("id").cloned();
+        let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
+        let params = req.get("params").cloned().unwrap_or(Value::Null);
+
+        let result_opt: Option<Value> = match method {
+            "initialize" => Some(json!({
+                "protocolVersion": "2024-11-05",
+                "capabilities": { "tools": {} },
+                "serverInfo": { "name": "bob-pilot", "version": env!("CARGO_PKG_VERSION") },
+            })),
+            "notifications/initialized" | "notifications/cancelled" => None,
+            "ping" => Some(json!({})),
+            "tools/list" => Some(json!({ "tools": tool_defs() })),
+            "tools/call" => {
+                let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                let tool_args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                Some(dispatch_tool(&state_root, tool_name, &tool_args))
+            }
+            _ => Some(json!({ "error": { "code": -32601, "message": format!("Method not found: {method}") } })),
+        };
+
+        if let (Some(req_id), Some(res_val)) = (id, result_opt) {
+            let resp = if res_val.get("error").is_some() && method != "tools/call" {
+                json!({ "jsonrpc": "2.0", "id": req_id, "error": res_val["error"] })
+            } else {
+                json!({ "jsonrpc": "2.0", "id": req_id, "result": res_val })
+            };
+            if let Ok(s) = serde_json::to_string(&resp) {
+                let _ = writeln!(out, "{s}");
+                let _ = out.flush();
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_defs_count_and_config_snippet() {
+        let defs = tool_defs();
+        assert_eq!(defs.as_array().unwrap().len(), 19);
+        let cfg = print_mcp_config(Path::new(r"C:\bob-pilot.exe"));
+        assert!(cfg.contains("bob-pilot"));
+        assert!(cfg.contains("mcp_servers.bob-pilot"));
+    }
+
+    #[test]
+    fn mcp_kill_switch_refuses_reset() {
+        let td = tempfile::tempdir().unwrap();
+        KillSwitch::new(td.path()).trigger("hold").unwrap();
+        let res = dispatch_tool(td.path(), "pilot_kill_switch", &json!({ "mode": "reset" }));
+        let txt = res["content"][0]["text"].as_str().unwrap();
+        assert!(txt.contains("cannot reset"));
+        assert!(KillSwitch::new(td.path()).is_triggered());
+    }
+}

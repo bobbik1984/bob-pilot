@@ -1,6 +1,6 @@
 # BobPilot — 当前阶段与施工合同（CURRENT_STAGE）
 
-> **当前阶段**：**P0–P6.9 全部交付（单胶囊极简 HUD + 零扩展双轨浏览器 + 微信三档交互开关）**
+> **当前阶段**：**P0–P6.9 + P7 Phase 1 全部交付（1.47 MB 纯 Rust 单二进制 `bob-pilot.exe`：原生 Win32 透明原子球 HUD + 桌面执行 + SID Named Pipe 守护进程 + 19 工具 stdio MCP）**
 
 ## 1. 已完成里程碑
 
@@ -46,6 +46,12 @@
   - `ui/static/hud.html`：移除独立 `#workingBar`，进度与取消按钮合入主 `.input-dock`，打字自动切回发送并支持随时回车打断改口（单行不跳动）
   - `perception/browser_session.py` + `mcp_server/server.py` + `runtime/agent_loop.py`：新增 `browser_mode`（`auto` / `user_edge` / `cdp_edge` / `isolated`）与一键拉起无 `--enable-automation` 标记的原版 Edge 工作窗（`POST /api/actions/launch-clean-edge`），避免 Google 登录风控拦截
   - `security/policy.py` + `ui/server.py` + `ui/static/index.html`：新增 `wechat_mode`（`readonly` / `draft_assist` / `interactive_confirm`）三档开关并接入设置抽屉；UIA / Hook / 读库 / 后台轮询永久禁用
+- `[x]` **P7 Phase 1（纯 Rust 单二进制 `bob-pilot.exe` v0.2.0，见 `BP-D-013`）**：
+  - `rust/`（离线 LTO+strip 编译产物体积 **1.47 MB**，`1,538,560` bytes，零 Python/WebView2/Electron 依赖）
+  - 原生 Win32 逐像素透明旋转斐波那契原子球 HUD（`hud.rs`，`UpdateLayeredWindow` + `Alt+Space` + 右键菜单切换模式/微信档位/急停/隐身/打开原版 Edge）
+  - SID 锁定 Windows Named Pipe 单实例守护进程（`ipc.rs` + `runtime.lock`）+ 与 Python 完全互通的 `kill_switch.json` / `desktop_writer.lock` / `hud_prefs.json` / `audit.jsonl`（`state.rs` + `safety.rs`）
+  - 纯 Win32 DPIv2 桌面执行与视觉引擎（`win32_desktop.rs`：截屏/ROI 局部差分/贝塞尔鼠标/Calm Guard/Unicode 打字/穿透光环与 Tutor 框/隐私剪贴板/无自动化标记 Edge 启动器）
+  - 19 工具原生 stdio JSON-RPC 2.0 MCP Server（`mcp.rs`）+ 一键启动脚本 `scripts/launch-hud-rs.ps1`
 
 ## 2. 立即体验
 
