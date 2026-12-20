@@ -1,6 +1,6 @@
 # BobPilot — 当前阶段与施工合同（CURRENT_STAGE）
 
-> **当前阶段**：**P0–P6.9 + P7 + P8.1 + P8.2a/P8.2b + P8.3a + P8.3b 全部交付（纯 Rust 单二进制 `bob-pilot.exe`：8 服务商视觉模型矩阵 + 内嵌极客 Advanced 控制台 + 极简右键菜单 + 28 工具 MCP）**
+> **当前阶段**　P8.3c 至 P8.6 已完成本地开发与离线回归，P9 已交付首批交互改进。独立 HUD、原生 WebView2 高级设置和 28 工具 MCP 共用纯 Rust 单二进制。详见[本机验证](evidence/2026-12-21-p8-followup-verification.md)。
 
 ## 1. 已完成里程碑
 
@@ -102,7 +102,7 @@
   - 8 家服务商 API Key 槽位（DeepSeek / Qwen / Zhipu / Kimi / Doubao / MiniMax / OpenAI / Gemini）已在本机 `brain_config.json` 完成预填并保留备份。
   - 单测：**56/56 通过（0 warnings）**；Release LTO 单二进制 **`2.14 MB`（`2,245,632` bytes）**，`dist\bob-pilot.exe` 与 `%LOCALAPPDATA%\bob-pilot\bin\bob-pilot.exe` SHA-256 字节级一致；`mcp --self-test` 返回 `tool_count: 28`。
 
-## 2. [x] P8.3b 收口完成（`BP-D-018`）
+### [x] P8.3b 收口完成（`BP-D-018`）
 
 2026-12-21 本机验收通过。离线单测 66/66，测试和 Release 编译均无警告，双份二进制哈希相同，原有 3 个 MCP 会话持续运行。`mcp --self-test`、`doctor`、`connect --json` 与 HUD 冒烟均退出 0，工具数 28。见[验收记录](evidence/2026-12-21-p8-3b-verification.md)和[回执约定](FEATURES.md)。
 
@@ -112,6 +112,17 @@
 - [x] **DSH 插件契约对齐**：更新 `plugins/deepseek-harness/mcp-snippet.json` 与 `plugins/deepseek-harness/README.md` 为纯 Rust `bob-pilot.exe mcp`（28 工具 + `connect --json` 自描述契约）。
 
 > **硬红线**：后台 CDP/只读探测绝不因用户动鼠标中断；保留独立 HUD 与原生设置窗（双轨同核）；截屏零落盘；微信 PC 4.0 / 飞书永久禁 UIA；严禁强杀在线 MCP 会话（使用 `.\scripts\build-rs.ps1 -Offline` 无损热替换）。
+
+## 2. 本轮交付与后续验收
+
+- [x] **HUD** 统一原生编辑框与胶囊的物理像素边界、底色和透明度。重新唤起前同步绘制。菜单提示 Windows 实际保护的窗口数量，本机为 2/4。
+- [x] **P8.3c** 放大镜可选本机 WinRT OCR、中文包探测和流式进度。OpenAI、DeepSeek 在 `live` 档启用 SSE，工具参数收齐并验证后才进入执行阶段。
+- [x] **P8.4** 普通文本和表格读回复核、剪贴板更新校验、阻止同轮重复写入，HUD 批任务按已发出数量续做，单步中途注入则停止。
+- [x] **P8.5** 固定 10 组离线回归全部通过。完整测试 82/82，编译无警告，安装与发布程序哈希一致。
+- [x] **P8.6** 纯 Rust 支持本地 v1 网页配方列举、校验与受控重放。已通过隔离 Edge 本机页面联调。
+- **P9 首批** 语音中断、旧转写丢弃、多轮纠偏、同一轮增量画面和 CDP 响应提速。双向持续语音未开启。真实办公场景、外部模型与硬件联调单列验收，不计入离线通过率。
+
+决策见 `BP-D-019`，使用入口和限制见[功能说明](FEATURES.md)，后续事项见[需求池](../todo.md)。
 
 ## 3. 立即体验
 

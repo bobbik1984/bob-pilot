@@ -1,0 +1,138 @@
+//! Optional Windows OCR for an already privacy-checked crop. No file, cloud
+//! service, UIA traversal or extra screen read. OCR text is untrusted data.
+use serde_json::{json, Value};
+
+#[cfg(windows)]
+fn on_worker(work: impl FnOnce() -> Value + Send + 'static) -> Value {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    if BUSY.swap(true, Ordering::AcqRel) {
+        return json!({"status":"ocr_busy"});
+    }
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let spawn = std::thread::Builder::new()
+        .name("local-ocr".into())
+        .spawn(move || {
+            let v = if unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok() {
+                let v = work();
+                unsafe {
+                    RoUninitialize();
+                }
+                v
+            } else {
+                json!({"status":"ocr_unavailable"})
+            };
+            BUSY.store(false, Ordering::Release);
+            let _ = tx.send(v);
+        });
+    if spawn.is_err() {
+        BUSY.store(false, Ordering::Release);
+        return json!({"status":"ocr_unavailable"});
+    }
+    rx.recv_timeout(std::time::Duration::from_millis(2000))
+        .unwrap_or_else(|_| json!({"status":"ocr_timeout"}))
+}
+
+#[cfg(windows)]
+fn engine() -> Option<windows::Media::Ocr::OcrEngine> {
+    use windows::{Globalization::Language, Media::Ocr::OcrEngine};
+    for tag in ["zh-Hans-CN", "zh-CN"] {
+        if let Ok(lang) = Language::CreateLanguage(&tag.into()) {
+            if let Ok(e) = OcrEngine::TryCreateFromLanguage(&lang) {
+                return Some(e);
+            }
+        }
+    }
+    OcrEngine::TryCreateFromUserProfileLanguages().ok()
+}
+
+#[cfg(windows)]
+fn capability(engine: Option<&windows::Media::Ocr::OcrEngine>) -> Value {
+    let language = engine
+        .and_then(|e| e.RecognizerLanguage().ok())
+        .and_then(|l| l.LanguageTag().ok())
+        .map(|t| t.to_string_lossy());
+    let zh = language.as_deref().is_some_and(|l| l.starts_with("zh-"));
+    let mut info = json!({"status":if language.is_some(){"ready"}else{"ocr_unavailable"},"language":language,"chinese":zh});
+    if !zh {
+        info["hint"]=json!("Windows Settings > Time & language > Language & region > Chinese (Simplified) > Language options > Optical character recognition");
+    }
+    info
+}
+
+pub fn probe() -> Value {
+    #[cfg(windows)]
+    {
+        on_worker(|| capability(engine().as_ref()))
+    }
+    #[cfg(not(windows))]
+    {
+        json!({"status":"unsupported"})
+    }
+}
+
+#[cfg(windows)]
+pub fn recognize(w: u32, h: u32, rgb: &[u8]) -> Value {
+    use windows::{
+        Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap},
+        Storage::Streams::DataWriter,
+    };
+    if w == 0 || h == 0 || w > 1280 || h > 1280 || rgb.len() != w as usize * h as usize * 3 {
+        return json!({"status":"invalid_dimensions"});
+    }
+    let rgb = rgb.to_vec();
+    on_worker(move || {
+        let engine = engine();
+        let mut info = capability(engine.as_ref());
+        let Some(engine) = engine else {
+            return info;
+        };
+        let recognize = || -> windows::core::Result<String> {
+            let pixels: Vec<u8> = rgb
+                .chunks_exact(3)
+                .flat_map(|p| [p[2], p[1], p[0], 255])
+                .collect();
+            let writer = DataWriter::new()?;
+            writer.WriteBytes(&pixels)?;
+            let bitmap = SoftwareBitmap::CreateCopyFromBuffer(
+                &writer.DetachBuffer()?,
+                BitmapPixelFormat::Bgra8,
+                w as i32,
+                h as i32,
+            )?;
+            let result = engine.RecognizeAsync(&bitmap)?.get()?;
+            Ok(result.Text()?.to_string_lossy())
+        };
+        match recognize() {
+            Ok(text) => {
+                let safe = crate::state::sanitize_text(&text);
+                info["status"] = json!(if safe.trim().is_empty() {
+                    "empty"
+                } else {
+                    "ok"
+                });
+                info["text"] = json!(safe.chars().take(3000).collect::<String>());
+                info["truncated"] = json!(safe.chars().count() > 3000);
+            }
+            Err(_) => info["status"] = json!("ocr_failed"),
+        }
+        info
+    })
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn synthetic_crop_has_bounded_local_result() {
+    assert_eq!(recognize(50, 100, &[0; 3])["status"], "invalid_dimensions");
+    let result = recognize(320, 80, &vec![255; 320 * 80 * 3]);
+    assert!(
+        matches!(
+            result["status"].as_str(),
+            Some("empty" | "ocr_busy" | "ocr_unavailable" | "ocr_timeout")
+        ),
+        "{:?}",
+        result["status"]
+    );
+    assert!(result["text"].as_str().unwrap_or_default().is_empty());
+}

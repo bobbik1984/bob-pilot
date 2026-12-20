@@ -74,6 +74,7 @@ fn classify(tool: &str, v: &Value) -> &'static str {
                     .all(|step| step["result"]["execution_status"] == "confirmed")
         });
     if v["roi_changed"] == true
+        || v["readback_verified"] == true
         || confirmed_batch
         || v["navigation_confirmed"] == true
         || tool == "desktop_focus_window"

@@ -417,6 +417,7 @@ impl ActionGate {
         req.channel == "wechat"
             || proc_low == "wechat.exe"
             || proc_low == "weixin.exe"
+            || proc_low == "wechatappex.exe"
             || title_low.contains("微信")
     }
 
@@ -489,7 +490,7 @@ impl ActionGate {
             }
             if matches!(
                 req.action.as_str(),
-                "click_element" | "type_draft" | "send_message" | "desktop_click" | "desktop_drag" | "desktop_type" | "desktop_key"
+                "click_element" | "type_draft" | "send_message" | "desktop_click" | "desktop_view_click" | "desktop_drag" | "desktop_type" | "desktop_key"
             ) {
                 match self.wechat_mode.as_str() {
                     "readonly" => {
@@ -502,7 +503,7 @@ impl ActionGate {
                         };
                     }
                     "draft_assist" => {
-                        let ok_draft = matches!(req.action.as_str(), "desktop_click" | "desktop_type") && !req.press_enter;
+                        let ok_draft = matches!(req.action.as_str(), "desktop_click" | "desktop_view_click" | "desktop_type") && !req.press_enter;
                         if !ok_draft {
                             return GateDecision {
                                 allowed: false,
@@ -623,6 +624,8 @@ mod tests {
             ..Default::default()
         };
         assert!(!gate.evaluate(&req_click, false).allowed);
+        let view_click = ActionRequest {action:"desktop_view_click".into(), ..req_click.clone()};
+        assert!(!gate.evaluate(&view_click, false).allowed);
 
         gate.wechat_mode = "draft_assist".into();
         assert!(gate.evaluate(&req_click, false).allowed);

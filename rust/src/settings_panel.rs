@@ -33,6 +33,7 @@ pub struct PanelOpenSnapshot {
     pub wechat_mode: String,
     pub pin_input: bool,
     pub stealth: bool,
+    pub protected_count: usize,
     #[allow(dead_code)]
     pub is_stopped: bool,
     pub paused_task_present: bool,
@@ -520,6 +521,7 @@ mod win32_menu {
         wechat_mode: String,
         pin_input: bool,
         stealth: bool,
+        protected_count: usize,
         is_stopped: bool,
         #[allow(dead_code)]
         paused_task_present: bool,
@@ -747,9 +749,16 @@ mod win32_menu {
                         }
 
                         let lp = (8.0 * s).round() as i32;
+                        let protection = if m.stealth && m.protected_count < 4 {
+                            format!("截屏隐身（{}/4 窗口）", m.protected_count)
+                        } else if !m.stealth && m.protected_count > 0 {
+                            format!("仍有 {} 个窗口隐身", m.protected_count)
+                        } else {
+                            "截屏隐身".to_owned()
+                        };
                         for (r, lbl) in [
                             (m.layout.toggle_pin, "固定显示输入框"),
-                            (m.layout.toggle_stealth, "截屏隐身"),
+                            (m.layout.toggle_stealth, protection.as_str()),
                             (m.layout.toggle_theme, "深色外观"),
                         ] {
                             let tr = PanelRect::new(r.x + lp, r.y, r.w - (48.0 * s).round() as i32, r.h);
@@ -865,6 +874,7 @@ mod win32_menu {
                     wechat_mode: snap.wechat_mode,
                     pin_input: snap.pin_input,
                     stealth: snap.stealth,
+                    protected_count: snap.protected_count,
                     is_stopped: snap.is_stopped,
                     paused_task_present: snap.paused_task_present,
                     model_label,

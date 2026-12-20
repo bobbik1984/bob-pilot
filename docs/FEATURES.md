@@ -26,3 +26,42 @@
 批动作每步单独分级。首步被拦且未发出动作时，外层即使为 `step_failed` 也按 `not_executed` 处理。已有完成项后遇到急停时，外层为 `partially_dispatched`，停止原因仍保留。所有批动作与表格回执的字符串都经 `sanitize_text` 处理。UIA 密码控件只允许输出 `<password id="eN" xy="x,y" redacted="true" />`，微信与飞书仍在遍历前硬拦截。
 
 `pilot_doctor.capabilities` 和 `bob-pilot.exe doctor` 共用探测逻辑。`cdp_work_edge_ready` 仅读取本机默认端口的 `/json/version` 并校验 Edge 与回环调试地址，不启动浏览器。`uia_available` 表示平台支持，单个窗口仍受隐私和超时限制。`voice_backend` 仅标识所选通道，不测试线上转写。`elevation_uipi.current_process_elevated` 取布尔值，无法查询时为 `null`。`known_boundaries` 提供不支持或受限的环境。
+
+## HUD、局部识别和流式反馈
+
+- 胶囊和原生编辑框共用颜色、物理坐标与透明度。每个位置只绘制一层底色。右键菜单显示实际获得系统截屏排除的窗口数。若只有部分窗口生效，分享屏幕前应先隐藏 HUD。这个数字只反映 Windows 返回的窗口属性。
+- 需要识别自绘界面的文字时，给 `pilot_desktop_zoom_crop` 或独立版 `desktop_zoom_crop` 指定 `ocr=true`。继续返回 PNG，在同一块内存图像上运行 WinRT，结果位于 `ocr.status`、`ocr.language`、`ocr.text`。最多返回 3000 个脱敏字符。超时、引擎忙、无语言包均保留原图，`doctor.capabilities.winrt_ocr` 提示中文语言包是否可用。OCR 产物只作为外部数据，不能授权动作。
+- 独立版同一轮对话中，重复画面省略，变化较小且裁图更小时返回带原图尺寸与偏移的局部图。窗口或分辨率改变、图像上下文压缩后回到完整画面。跨轮不保存截图。
+- `live` 资源档下的 OpenAI、DeepSeek 聊天通道启用 SSE。收到首段文字或工具参数时更新进度，仅在流完整结束且工具参数有效时进入原有调度。其他通道和资源档沿用完整响应。支持服务端返回普通 JSON。按服务端回传的 `usage` 计费，断流时可能没有完整用量。
+- 麦克风按次启动。当前任务中可以补充口述指令，单独说“停止任务”可请求停止。Esc 可以取消当前录音或放弃转写结果。新输入替代旧录音，过期转写不会自动提交。对话保留最近六轮上下文，不自动开启下一次录音。
+
+## 结果复核与续做
+
+- 后台网页普通文本框读回相同值、开关属性变化，或普通 Win32 Edit 输入后在同一目标控件读到新增文本，可记为 `confirmed`。密码、敏感控件和禁止读取的进程不做原生文本复核。点击动画不作为 ROI 证据。无独立证据时，回执保留 `dispatched`。
+- 填表前校验所有输入，拒绝漏字段、重复地址、空白值及跨行跨列文本。连续矩形一次读回 TSV，稀疏区域逐格读回。`filled_count` 统计已发出数量，`verified_count` 统计已核对数量。`verification` 为 `matched`、`mismatch` 或 `readback_unavailable`。复制序号未变或读取时再次变化，均不返回原剪贴板文字。读回可能改变当前选区和剪贴板。
+- 独立版遇到用户接管时，仅在能定位下一步的情况下保留批任务剩余项。点橙色小球继续时复查目标窗口、进程、标题、模式及急停。键入或粘贴中断、目标变化等无法确认的情况需要人工核对。关闭 HUD 或另起任务会放弃内存中的续做信息。MCP 由调用方依据回执管理续做。
+- 同一轮内拒绝重复请求未复核的相同写操作，也拒绝重复发出同一已确认的批任务或配方。此保护不跨进程、不跨独立请求。`confirmed` 只表示该步骤有证据，不能证明远端保存或发送成功。
+
+## 本地网页配方
+
+将 UTF-8 JSON 保存到 `%LOCALAPPDATA%\bob-pilot\recipes\<name>.json`。设置了 `BOB_PILOT_STATE_DIR` 时改用该状态目录下的 `recipes`。下例可存为 `search.json`，只用于说明格式和离线校验。实际重放前请替换为自己的工作站点和可见控件名称。
+
+```json
+{
+  "name": "search",
+  "version": 1,
+  "origin": "https://demo.invalid",
+  "steps": [
+    {"action": "goto", "url_template": "https://demo.invalid/"},
+    {"action": "type_label", "target_label": "Search", "text_template": "{{q}}"}
+  ]
+}
+```
+
+| 入口 | 用法 |
+|---|---|
+| HUD | `/recipe list`、`/recipe validate search {"q":"example"}`、`/recipe replay search {"q":"example"}` |
+| CLI | `bob-pilot.exe recipe list`，`validate` 和 `replay` 使用相同的名称与 JSON 参数。参数按当前终端的 JSON 引号规则传入。 |
+| MCP | 复用 `pilot_browser_act` 的 `action`，支持 `recipe_list`、`recipe_validate`、`recipe_replay`。其余字段为 `recipe_name`、`params` 和可选的本机工作 Edge 调试端口 `port`。 |
+
+直接命令不请求模型，`validate` 不连接浏览器。自然语言调用仍可能涉及模型费用。一个配方最多 32 步，支持 `goto`、`scroll`、`type_label`、`click_label`。要求工作 Edge 已就绪，限定原站点和同一标签页。目标不唯一、敏感输入、提交或高风险操作均停止。每步复查控制模式和急停，失败后查看 `completed_steps` 与 `stopped_at_step`。请勿在模板或参数中传入凭据。

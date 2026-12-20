@@ -122,7 +122,7 @@ pub fn is_valid_element_id(element_id: &str) -> bool {
     !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn percent_encode_query(raw: &str) -> String {
+pub(crate) fn percent_encode_query(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len() * 2);
     for b in raw.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
@@ -143,29 +143,84 @@ fn connect_loopback(port: u16, timeout: Duration) -> Result<TcpStream, String> {
     Ok(stream)
 }
 
-fn decode_chunked_body(raw: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    let mut pos = 0usize;
-    while pos < raw.len() {
-        let Some(rel_end) = raw[pos..].windows(2).position(|w| w == b"\r\n") else {
-            break;
-        };
-        let size_line = String::from_utf8_lossy(&raw[pos..pos + rel_end]);
-        let hex_part = size_line.split(';').next().unwrap_or("").trim();
-        let Ok(chunk_len) = usize::from_str_radix(hex_part, 16) else {
-            break;
-        };
-        pos += rel_end + 2;
-        if chunk_len == 0 || pos + chunk_len > raw.len() {
+// Edge can keep its HTTP socket open even after sending the full JSON.
+// Use the declared frame boundaries, never EOF or timeout as a JSON delimiter.
+fn read_cdp_response(stream: impl Read) -> Result<(u16, String), String> {
+    use std::io::{BufRead, BufReader};
+    const LIMIT: usize = 8 * 1024 * 1024;
+    let mut reader = BufReader::new(stream.take((LIMIT + 65536) as u64));
+    let mut line = String::new();
+    let mut read_line = |r: &mut BufReader<std::io::Take<_>>| -> Result<String, String> {
+        line.clear();
+        if r.read_line(&mut line).map_err(|_| "Invalid CDP header")? == 0 || line.len() > 8192 {
+            return Err("Truncated CDP header".into());
+        }
+        Ok(line.trim_end().to_owned())
+    };
+    let status = read_line(&mut reader)?
+        .split_whitespace()
+        .nth(1)
+        .and_then(|v| v.parse::<u16>().ok())
+        .ok_or("Bad HTTP status")?;
+    let mut length = None;
+    let mut chunked = false;
+    for n in 0..=128 {
+        let header = read_line(&mut reader)?;
+        if header.is_empty() {
             break;
         }
-        out.extend_from_slice(&raw[pos..pos + chunk_len]);
-        pos += chunk_len;
-        if raw.get(pos..pos + 2) == Some(b"\r\n") {
-            pos += 2;
+        if n == 128 {
+            return Err("Too many CDP headers".into());
+        }
+        if let Some((key, val)) = header.split_once(':') {
+            if key.eq_ignore_ascii_case("content-length") {
+                length = Some(
+                    val.trim()
+                        .parse::<usize>()
+                        .map_err(|_| "Bad content length")?,
+                );
+            } else if key.eq_ignore_ascii_case("transfer-encoding") {
+                chunked = val.to_ascii_lowercase().contains("chunked");
+            }
         }
     }
-    out
+    let mut body = Vec::new();
+    if chunked || length.is_some() {
+        loop {
+            let count = if chunked {
+                let chunk = read_line(&mut reader)?;
+                usize::from_str_radix(chunk.split(';').next().unwrap_or("").trim(), 16)
+                    .map_err(|_| "Bad chunk size")?
+            } else {
+                length.unwrap_or(0)
+            };
+            if count == 0 {
+                break;
+            }
+            if count > LIMIT - body.len() {
+                return Err("CDP response too large".into());
+            }
+            let pos = body.len();
+            body.resize(pos + count, 0);
+            reader
+                .read_exact(&mut body[pos..])
+                .map_err(|_| "Incomplete CDP response")?;
+            if !chunked {
+                break;
+            }
+            if !read_line(&mut reader)?.is_empty() {
+                return Err("Invalid chunk delimiter".into());
+            }
+        }
+    } else {
+        reader
+            .read_to_end(&mut body)
+            .map_err(|_| "Incomplete CDP response")?;
+        if body.len() > LIMIT {
+            return Err("CDP response too large".into());
+        }
+    }
+    Ok((status, String::from_utf8_lossy(&body).into_owned()))
 }
 
 fn http_loopback(port: u16, method: &str, path: &str) -> Result<(u16, String), String> {
@@ -174,8 +229,12 @@ fn http_loopback(port: u16, method: &str, path: &str) -> Result<(u16, String), S
 
 /// Unlike ensure_cdp_ready this never starts a browser or opens a tab.
 pub fn work_edge_ready() -> bool {
-    match http_loopback_timed(DEFAULT_CDP_PORT, "GET", "/json/version", Duration::from_millis(300)) {
-        Ok((200, body)) => is_edge_endpoint(&body, DEFAULT_CDP_PORT),
+    edge_ready_at(DEFAULT_CDP_PORT)
+}
+
+fn edge_ready_at(port: u16) -> bool {
+    match http_loopback_timed(port, "GET", "/json/version", Duration::from_millis(300)) {
+        Ok((200, body)) => is_edge_endpoint(&body, port),
         _ => false,
     }
 }
@@ -196,28 +255,7 @@ fn http_loopback_timed(port: u16, method: &str, path: &str, timeout: Duration) -
     stream
         .write_all(req.as_bytes())
         .map_err(|e| format!("CDP HTTP write failed: {e}"))?;
-    let mut raw = Vec::new();
-    let _ = stream.read_to_end(&mut raw);
-    let Some(hdr_end) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
-        return Err("Invalid HTTP response from CDP".to_string());
-    };
-    let hdr_str = String::from_utf8_lossy(&raw[..hdr_end]);
-    let status = hdr_str
-        .lines()
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|s| s.parse::<u16>().ok())
-        .unwrap_or(0);
-    let body_raw = &raw[hdr_end + 4..];
-    let is_chunked = hdr_str
-        .lines()
-        .any(|l| l.to_lowercase().starts_with("transfer-encoding:") && l.to_lowercase().contains("chunked"));
-    let body_bytes = if is_chunked {
-        decode_chunked_body(body_raw)
-    } else {
-        body_raw.to_vec()
-    };
-    Ok((status, String::from_utf8_lossy(&body_bytes).to_string()))
+    read_cdp_response(stream)
 }
 
 /// Encodes a masked RFC 6455 client-to-server frame.
@@ -572,6 +610,7 @@ pub fn cdp_snapshot(_state_root: &Path, port: u16, gate: &ActionGate) -> Value {
     };
     let js = r#"(() => {
         const els = Array.from(document.querySelectorAll('a,button,input,textarea,select,[role="button"],[role="link"]'));
+        document.querySelectorAll('[data-bob-id]').forEach(el => el.removeAttribute('data-bob-id'));
         const items = [];
         let idx = 1;
         for (const el of els) {
@@ -580,7 +619,8 @@ pub fn cdp_snapshot(_state_root: &Path, port: u16, gate: &ActionGate) -> Value {
             if (r.width <= 0 || r.height <= 0) continue;
             const bid = 'b' + idx;
             el.setAttribute('data-bob-id', bid);
-            const rawText = (el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('placeholder') || '').replace(/\s+/g, ' ').trim();
+            const secret = el.type === 'password' || /password|passwd|otp|cvv|card|pin|one-time-code/i.test([el.id,el.name,el.autocomplete].join(' '));
+            const rawText = secret ? '' : (el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('placeholder') || '').replace(/\s+/g, ' ').trim();
             items.push({
                 id: bid,
                 tag: el.tagName.toLowerCase(),
@@ -625,15 +665,20 @@ pub fn cdp_click_element(_state_root: &Path, element_id: &str, port: u16, gate: 
         r#"(() => {{
             const el = document.querySelector('[data-bob-id=' + {id_json} + ']');
             if (!el) return {{ ok: false, status: 'element_not_found', message: 'Element not found' }};
-            const label = (el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
+            if (/password|passwd|otp|cvv|card|pin|one-time-code|file|hidden/i.test([el.type,el.id,el.name,el.autocomplete].join(' '))) return {{ok:false,status:'denied_sensitive_input'}};
+            const label = (el.innerText || el.getAttribute('aria-label') || el.getAttribute('title') || (['button','submit'].includes(el.type) && el.value) || '').replace(/\s+/g, ' ').trim();
             const low = label.toLowerCase();
             const risky = ['支付','付款','提交订单','确认支付','删除','发送','send','delete','pay','checkout'];
-            if (risky.some(k => label.includes(k) || low.includes(k))) {{
+            const riskText = [low,el.getAttribute('aria-label'),el.title,el.type === 'submit' ? el.value : ''].join(' ').toLowerCase();
+            if (risky.some(k => riskText.includes(k))) {{
                 return {{ ok: false, status: 'requires_human_confirm', message: 'High-risk action blocked: ' + label.slice(0, 60) }};
             }}
             el.scrollIntoView({{ block: 'center', inline: 'nearest' }});
+            const state = () => [el.checked, el.getAttribute('aria-checked'), el.getAttribute('aria-pressed'), el.getAttribute('aria-expanded')].join('|');
+            const before = state();
             el.click();
-            return {{ ok: true, status: 'ok', clicked_id: {id_json}, text: label.slice(0, 80), background: true }};
+            const changed = el.isConnected && before !== state();
+            return {{ ok: true, readback_verified: changed, status: 'ok', clicked_id: {id_json}, text: label.slice(0, 80), background: true }};
         }})()"#
     );
     match client.eval_value(&js) {
@@ -667,14 +712,17 @@ pub fn cdp_type_element(
     let text_json = serde_json::to_string(&clean_text).unwrap_or_else(|_| "\"\"".into());
     let enter_js = if press_enter { "true" } else { "false" };
     let js = format!(
-        r#"(() => {{
+        r#"(async () => {{
             const el = document.querySelector('[data-bob-id=' + {id_json} + ']');
             if (!el) return {{ ok: false, status: 'element_not_found', message: 'Element not found' }};
             const t = (el.getAttribute('type') || '').toLowerCase();
             const meta = ((el.getAttribute('name') || '') + ' ' + (el.getAttribute('id') || '') + ' ' + (el.getAttribute('autocomplete') || '')).toLowerCase();
-            if (t === 'password' || /(password|passwd|otp|cvv|card|pin)/.test(meta)) {{
+            if (['password','file','hidden'].includes(t) || /(password|passwd|otp|cvv|card|pin|one-time-code)/.test(meta)) {{
                 return {{ ok: false, status: 'denied_sensitive_input', message: 'Sensitive credential/payment input is blocked' }};
             }}
+            if (!['INPUT','TEXTAREA'].includes(el.tagName) || el.disabled || el.readOnly ||
+                !['text','textarea','search','email','url','tel'].includes(el.type))
+                return {{ok:false,status:'denied'}};
             const val = {text_json};
             const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
             const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
@@ -685,7 +733,9 @@ pub fn cdp_type_element(
                 el.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }}));
                 el.dispatchEvent(new KeyboardEvent('keyup', {{ key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }}));
             }}
-            return {{ ok: true, status: 'ok', element_id: {id_json}, char_count: val.length, press_enter: {enter_js}, background: true }};
+            await new Promise(resolve => setTimeout(resolve, 60));
+            const matched = !{enter_js} && el.isConnected && el.value === val;
+            return {{ ok: true, status: 'ok', element_id: {id_json}, char_count: val.length, press_enter: {enter_js}, readback_verified: matched, background: true }};
         }})()"#
     );
     match client.eval_value(&js) {
@@ -694,9 +744,157 @@ pub fn cdp_type_element(
     }
 }
 
+
+/// One socket for one replay. Never silently switch to another tab between steps.
+#[derive(Default)]
+pub(crate) struct RecipeTab(Option<CdpWsClient>);
+impl RecipeTab {
+    pub(crate) fn execute(
+        &mut self,
+        step: &Value,
+        gate: &ActionGate,
+        port: u16,
+    ) -> Result<bool, &'static str> {
+        let goto = step["action"] == "goto";
+        let origin = step["origin"].as_str().ok_or("missing_origin")?;
+        if self.0.is_none() {
+            if !edge_ready_at(port) {
+                return Err("cdp_unavailable");
+            }
+            let ws = if goto {
+                let (status, body) = http_loopback(port, "PUT", "/json/new?about%3Ablank")
+                    .map_err(|_| "cdp_no_tab")?;
+                if status != 200 {
+                    return Err("cdp_no_tab");
+                }
+                let info: Value = serde_json::from_str(&body).map_err(|_| "cdp_no_tab")?;
+                info["webSocketDebuggerUrl"]
+                    .as_str()
+                    .ok_or("cdp_no_tab")?
+                    .to_owned()
+            } else {
+                pick_latest_page_target(port, gate)
+                    .map_err(|e| {
+                        if e.starts_with("privacy_blacklist") {
+                            "privacy_blacklist"
+                        } else {
+                            "cdp_no_tab"
+                        }
+                    })?
+                    .0
+            };
+            if !parse_loopback_ws_url(&ws)
+                .is_ok_and(|(_, p, path)| p == port && path.starts_with("/devtools/page/"))
+            {
+                return Err("denied");
+            }
+            self.0 = Some(CdpWsClient::connect(&ws).map_err(|_| "cdp_ws_error")?);
+        }
+        let client = self.0.as_mut().ok_or("cdp_no_tab")?;
+        if goto {
+            let r = client
+                .send_command("Page.navigate", json!({"url":step["url"]}))
+                .map_err(|_| "navigation_failed")?;
+            if r.get("errorText").is_some() {
+                return Err("navigation_failed");
+            }
+        }
+        let deadline = Instant::now() + Duration::from_secs(4);
+        let meta = loop {
+            if let Ok(v)=client.eval_value("({url:location.href,title:document.title,origin:location.origin,ready:document.readyState})"){
+                // A second navigation can still expose the old, fully loaded document.
+                let expected = v["url"]==step["url"] || (v["url"]==format!("{origin}/") && step["url"]==origin);
+                if !goto || (expected && v["ready"]=="complete"){break v;}
+                if Instant::now()>=deadline && v["url"]!="about:blank" {break v;}
+            }
+            if Instant::now() >= deadline {
+                return Err("page_not_ready");
+            }
+            std::thread::sleep(Duration::from_millis(80));
+        };
+        if meta["origin"] != origin {
+            return Err("origin_mismatch");
+        }
+        if gate
+            .is_privacy_blacklisted("msedge.exe", meta["url"].as_str().unwrap_or(""))
+            .is_some()
+            || gate
+                .is_privacy_blacklisted("msedge.exe", meta["title"].as_str().unwrap_or(""))
+                .is_some()
+        {
+            return Err("privacy_blacklist");
+        }
+        if goto {
+            if meta["ready"] != "complete" {
+                return Err("page_not_ready");
+            }
+            if meta["url"] == step["url"]
+                || meta["url"] == format!("{origin}/") && step["url"] == origin
+            {
+                return Ok(true);
+            }
+            return Err("navigation_unverified");
+        }
+        // Labels and template substitutions are serialized as data, never JS source.
+        let js = r#"(async (s,expectedUrl) => {
+            if (location.origin !== s.origin || location.href !== expectedUrl) return 'origin_mismatch';
+            if (s.action === 'scroll') {
+                const old=scrollY; window.scrollBy({top:s.dy,behavior:'instant'});
+                return scrollY!==old ? 'confirmed' : 'dispatched';
+            }
+            const norm=t=>(t||'').replace(/\s+/g,' ').trim().toLowerCase();
+            const candidates=[...document.querySelectorAll('button,a,input,textarea,[role="button"],[role="link"]')].filter(e=>{
+                const tag=e.tagName.toLowerCase(), role=e.getAttribute('role')||({a:'link',input:'textbox',textarea:'textbox'}[tag]||tag);
+                const name=e.getAttribute('aria-label')||e.innerText||e.placeholder||e.title||'';
+                return e.getClientRects().length && !e.disabled && getComputedStyle(e).visibility!=='hidden' &&
+                    (!s.role || [role,tag,e.type].includes(s.role.toLowerCase())) && norm(name)===norm(s.label);
+            });
+            if (candidates.length!==1) return candidates.length?'ambiguous_label':'element_not_found';
+            const e=candidates[0];
+            if (/password|passwd|otp|card|cvv|pin|one-time-code|file|hidden/i.test([e.type,e.id,e.name,e.autocomplete].join(' '))) return 'denied_sensitive_input';
+            if (s.action==='type_label'){
+                if(!['INPUT','TEXTAREA'].includes(e.tagName)|| e.readOnly || !['text','textarea','search','email','tel','url'].includes(e.type))return 'denied';
+                const proto=e.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;
+                Object.getOwnPropertyDescriptor(proto,'value').set.call(e,s.text);
+                for(const type of ['input','change']) e.dispatchEvent(new Event(type,{bubbles:true}));
+                await new Promise(resolve=>setTimeout(resolve,60));
+                return e.isConnected && e.value===s.text ? 'confirmed':'readback_mismatch';
+            }
+            if (s.action!=='click_label'||(e.form && e.type==='submit') || e.hasAttribute('download') ||
+                (e.href && new URL(e.href,location.href).origin!==s.origin) || (e.target && e.target!=='_self') ||
+                /支付|付款|提交|删除|发送|转账|购买|send|delete|pay|submit|checkout/i.test([e.innerText,e.title,e.value,e.getAttribute('aria-label')].join(' ')))return 'requires_human_confirm';
+            const old=e.getAttribute('aria-expanded'); e.click();
+            return e.getAttribute('aria-expanded')!==old?'confirmed':'dispatched';
+        })"#;
+        let result = client
+            .eval_value(&format!("{js}({step},{})", meta["url"]))
+            .map_err(|_| "cdp_eval_error")?;
+        match result.as_str() {
+            Some("confirmed") => Ok(true),
+            Some("dispatched") => Ok(false),
+            Some("ambiguous_label") => Err("ambiguous_label"),
+            Some("element_not_found") => Err("element_not_found"),
+            Some("origin_mismatch") => Err("origin_mismatch"),
+            Some("requires_human_confirm") => Err("requires_human_confirm"),
+            Some("denied_sensitive_input") => Err("denied_sensitive_input"),
+            Some("readback_mismatch") => Err("readback_mismatch"),
+            _ => Err("denied"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn framed_cdp_response_ends_before_keepalive_and_rejects_short_data() {
+        let fixed=b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]trailing";
+        assert_eq!(read_cdp_response(&fixed[..]).unwrap(),(200,"[]".into()));
+        let chunk=b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\n[\r\n1\r\n]\r\n0\r\n\r\n";
+        assert_eq!(read_cdp_response(&chunk[..]).unwrap().1,"[]");
+        assert!(read_cdp_response(&b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n["[..]).is_err());
+    }
 
     #[test]
     fn doctor_recognizes_only_a_local_edge_browser_endpoint() {

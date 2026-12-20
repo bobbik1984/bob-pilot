@@ -13,4 +13,8 @@
 | **P8.2：L1 表格批量快路 + L2 UIA 伪 HTML + L3 放大镜** | **核心壁垒** | 解决线上 `<canvas>` 表格慢、常规软件截图费 Token 两大痛点 | **P8.2a**：`sheet_read_tsv` / `sheet_fill_cells` / `desktop_batch` + MCP `duration_ms` 遥测；**P8.2b**：纯 Rust L2 UIA 伪 HTML（`windows 0.61.3` `CacheRequest`/500ms 超时/60s 拉黑/质量分降级，微信飞书硬排除）+ `desktop_zoom_crop`（MCP `23 → 28` 工具） | 单测全绿且零警告；`mcp --self-test` 返回 `tool_count: 28`；微信/飞书零 UIA 硬拦截 |
 | **P8.3a：8 服务商视觉矩阵 + 原生无边框设置窗 + 双层抗锯齿胶囊** | **体验定型** | 接入多家国产/海外视觉模型，告别 Edge 弹窗与 1-bit 锯齿，统一纯黑白灰与白领文案 | `webview2-com` 原生 `960×840` 无边框窗口、21 模型 SSOT 矩阵、双层 `UpdateLayeredWindow` 胶囊、`256px` 极简右键菜单 | 已完成（56/56 测试，0 warnings，`2.14 MB`，见 `BP-D-017`） |
 | **P8.3b：诚实回执分级 + UIA 密码隐藏 + 能力矩阵 + DSH 契约对齐** | **[x] 已完成** | 吸收 `dsh-cua-linux` 审视中的 4 项高价值收口（严守互不干扰与双轨同核，见 `BP-D-018`） | `execution_status` 五档回执、`CachedIsPassword` 硬隐藏 + `sanitize_text`、`pilot_doctor` 能力矩阵、`plugins/deepseek-harness/` 切纯 Rust 28 工具 | [本机验收](evidence/2026-12-21-p8-3b-verification.md)通过，66/66 单测，编译零警告，28 工具，自检及 HUD 冒烟通过，热同步哈希一致 |
-| **P8.3c：WinRT OCR + SSE 流式** | **打磨提速** | 补盲自绘界面并进一步压低首步等待延迟 | Windows 原生 WinRT OCR（中文语言包检测）、SSE 首步提速（严守每轮单写与焦点锁） | OCR 语言包缺失有明确引导；零 OpenCV 依赖 |
+| **HUD 与 P8.3c** | [x] 本地通过 | 输入底色一致、自绘文字可读、流式通知首段进度 | 单层合成、实测截屏保护、WinRT 中文 OCR、WinHTTP SSE | 5 档缩放、空白控件采样、中文合成图与回环流测试通过，详见[验收](evidence/2026-12-21-p8-followup-verification.md) |
+| **P8.4** | [x] 已实现 | 复核并安全续做 | 表格 TSV 读回、普通控件输入核对、单轮去重与内存断点 | 矩形和稀疏读回、两次中断、目标变化与不完整输入保护 |
+| **P8.5** | [x] 离线通过 | 固定场景回归 | `scripts/regression-rs.ps1` | 10 组 28 项通过，独立于真实业务验收 |
+| **P8.6** | [x] 本机通过 | 常用网页动作可直接重放 | 复用 HUD、命令行与 `pilot_browser_act` 入口 | 隔离 Edge 四步重放、敏感输入与模式拒绝 |
+| **P9** | 首批完成 | 对话可打断、降低重复画面和响应等待 | 按次录音、实时纠偏、内存差分和 CDP 响应边界 | 迟到转写、图像回退与本机延迟已测，双向实时语音和外部服务待联调 |

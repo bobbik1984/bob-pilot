@@ -1,7 +1,7 @@
 project_id: &project_id bob_pilot
 name: &project_name bob-pilot
 stage: dev
-current_phase: P8.3b
+current_phase: P9
 overall_percent: 98
 updated_at: "2026-12-21"
 
@@ -67,6 +67,39 @@ milestones: &milestones
       - id: P8.3b-DSH
         title: "纯 Rust 单二进制 stdio 接入与 28 工具契约"
         status: done
+
+  - id: P8.3c
+    title: "HUD 输入区底色、WinRT OCR 与 WinHTTP SSE"
+    status: done
+    decision: BP-D-019
+    evidence: docs/evidence/2026-12-21-p8-followup-verification.md
+  - id: P8.4
+    title: "执行读回复核、单轮去重与内存续做"
+    status: done
+    decision: BP-D-019
+    evidence: docs/evidence/2026-12-21-p8-followup-verification.md
+  - id: P8.5
+    title: "固定十组离线回归"
+    status: done
+    decision: BP-D-019
+    evidence: docs/evidence/2026-12-21-p8-followup-verification.md
+  - id: P8.6
+    title: "Rust v1 本地配方和受控网页重放"
+    status: done
+    decision: BP-D-019
+    evidence: docs/evidence/2026-12-21-p8-followup-verification.md
+  - id: P9
+    title: "实时交互与增量感知"
+    status: in_progress
+    decision: BP-D-019
+    evidence: docs/evidence/2026-12-21-p8-followup-verification.md
+    tasks:
+      - id: P9-Local
+        title: "按次语音打断、实时纠偏、内存差分和 CDP 提速"
+        status: done
+      - id: P9-Acceptance
+        title: "跨屏、真实工作簿、外部流式模型及语音联调"
+        status: pending
 
 # 复用现有字段，供 project_aligner 和通用看板读取。
 project: {id: *project_id, name: *project_name}

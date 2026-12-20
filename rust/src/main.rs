@@ -2,11 +2,16 @@
 
 mod brain;
 mod cdp;
+mod checkpoint;
 mod console;
+mod frames;
 mod hud;
 mod ipc;
 mod mcp;
 mod receipt;
+mod ocr;
+mod recipe;
+mod sse;
 mod safety;
 mod settings_panel;
 mod state;
@@ -229,6 +234,11 @@ fn main() {
             println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
             Ok(())
         }
+        "recipe" => {
+            let result = recipe::command(&state_root, &args[1..].join(" "), None);
+            println!("{result}");
+            if result["ok"] == true { Ok(()) } else { Err("Recipe did not complete".into()) }
+        }
         "ask" => {
             let prompt = args[1..].join(" ");
             let mut hist = Vec::new();
@@ -251,6 +261,7 @@ fn main() {
         "-h" | "--help" | "help" => {
             println!("bob-pilot (pure Rust v{})\n", env!("CARGO_PKG_VERSION"));
             println!("Commands:");
+            println!("  recipe list | validate NAME [JSON] | replay NAME [JSON]");
             println!("  hud [--smoke-exit-ms N]        Launch native Win32 Spinning Fibonacci Orb HUD (default)");
             println!("  daemon                         Run SID-locked Named Pipe single-instance daemon");
             println!("  init                           Idempotent new-PC setup (install + rules + SKILL.md + self-test)");

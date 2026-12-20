@@ -699,12 +699,29 @@ pub fn show_tutor_overlay(left: i32, top: i32, right: i32, bottom: i32, duration
 
 #[cfg(windows)]
 pub fn spawn_click_halo(px: i32, py: i32) {
-    spawn_layered_ring(px - 24, py - 24, px + 24, py + 24, 320, true);
+    spawn_layered_ring(px - 24, py - 24, px + 24, py + 24, 150, true);
+}
+
+#[cfg(windows)]
+static ACTIVE_HALOS: AtomicU32 = AtomicU32::new(0);
+
+#[cfg(windows)]
+pub fn clean_click_frame() -> bool {
+    ACTIVE_HALOS.load(Ordering::Acquire) == 0
 }
 
 #[cfg(windows)]
 fn spawn_layered_ring(left: i32, top: i32, right: i32, bottom: i32, duration_ms: u64, is_halo: bool) {
+    struct Halo(bool);
+    impl Drop for Halo {
+        fn drop(&mut self) {
+            if self.0 { ACTIVE_HALOS.fetch_sub(1, Ordering::Release); }
+        }
+    }
+    if is_halo { ACTIVE_HALOS.fetch_add(1, Ordering::Release); }
+    let halo = Halo(is_halo);
     std::thread::spawn(move || unsafe {
+        let _guard = halo;
         use windows_sys::Win32::Foundation::{COLORREF, POINT, SIZE};
         use windows_sys::Win32::Graphics::Gdi::{
             CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
@@ -1581,6 +1598,103 @@ fn vk_from_name(name: &str) -> Option<u16> {
     }
 }
 
+
+/// Only standard, unmasked native EDITs in the authorised foreground window
+/// participate. Do not enumerate controls or return any of the field contents.
+#[cfg(windows)]
+fn edit_contains(hwnd: isize, expected: &str, gate: &ActionGate) -> Option<(isize, bool)> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    let win = get_window_info(Some(hwnd))?;
+    if !win.is_foreground
+        || win.process_name.is_empty()
+        || crate::uia_html::is_uia_forbidden_process(&win.process_name)
+        || gate
+            .is_privacy_blacklisted(&win.process_name, &win.title)
+            .is_some()
+    {
+        return None;
+    }
+    unsafe {
+        let mut gui: GUITHREADINFO = std::mem::zeroed();
+        gui.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
+        if GetGUIThreadInfo(0, &mut gui) == 0 || gui.hwndFocus.is_null() {
+            return None;
+        }
+        let focus = gui.hwndFocus;
+        let mut pid = 0;
+        GetWindowThreadProcessId(focus, &mut pid);
+        if pid != win.pid || GetAncestor(focus, GA_ROOT) as isize != hwnd {
+            return None;
+        }
+        let mut class = [0u16; 32];
+        let n = GetClassNameW(focus, class.as_mut_ptr(), class.len() as i32);
+        if !String::from_utf16_lossy(&class[..n.max(0) as usize]).eq_ignore_ascii_case("edit")
+            || GetWindowLongW(focus, GWL_STYLE) & ES_PASSWORD != 0
+        {
+            return None;
+        }
+        let query = |id, w, l| {
+            let mut result = 0;
+            (SendMessageTimeoutW(
+                focus,
+                id,
+                w,
+                l,
+                SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                60,
+                &mut result,
+            ) != 0)
+                .then_some(result)
+        };
+        const EM_GETPASSWORDCHAR: u32 = 0x00d2;
+        if query(EM_GETPASSWORDCHAR, 0, 0)? != 0 {
+            return None;
+        }
+        let length = query(WM_GETTEXTLENGTH, 0, 0)?;
+        if length > 8192 {
+            return None;
+        }
+        let mut buf = vec![0u16; length + 1];
+        let read = query(WM_GETTEXT, buf.len(), buf.as_mut_ptr() as isize)?;
+        if read != length || GetForegroundWindow() as isize != hwnd {
+            return None;
+        }
+        let needle = expected.encode_utf16().collect::<Vec<_>>();
+        Some((
+            focus as isize,
+            buf[..read].windows(needle.len()).any(|w| w == needle),
+        ))
+    }
+}
+
+#[cfg(windows)]
+pub fn type_checked(
+    text: &str,
+    hwnd: isize,
+    enter: bool,
+    gate: &ActionGate,
+    ks: &KillSwitch,
+    cancel: Option<&AtomicBool>,
+) -> Value {
+    let can_read = !enter && !text.is_empty() && text.chars().count() <= 500 && !ks.is_triggered();
+    let before = if can_read {
+        edit_contains(hwnd, text, gate)
+    } else {
+        None
+    };
+    let mut r = type_unicode_text(text, Some(hwnd), enter, ks, cancel);
+    if let Some((id, false)) = before {
+        if r["ok"] == true
+            && !ks.is_triggered()
+            && !cancel.is_some_and(|f| f.load(Ordering::Relaxed))
+        {
+            std::thread::sleep(std::time::Duration::from_millis(45));
+            r["readback_verified"] = json!(edit_contains(hwnd, text, gate) == Some((id, true)));
+        }
+    }
+    crate::receipt::action(r)
+}
+
 #[cfg(windows)]
 pub fn type_unicode_text(
     text: &str,
@@ -1614,11 +1728,24 @@ pub fn type_unicode_text(
             }
         }
     }
-    let clean: String = text.chars().take(500).collect();
+    let interrupted = |sent: usize| {
+        let status = if ks.is_triggered() {
+            "emergency_stopped"
+        } else if cancel.is_some_and(|f| f.load(Ordering::Relaxed)) {
+            "cancelled"
+        } else if target_hwnd.is_some_and(|h| h != 0 && unsafe { GetForegroundWindow() } as isize != h) {
+            "focus_lost"
+        } else {
+            return None;
+        };
+        Some(crate::receipt::action(json!({"ok":false, "status":status, "completed_utf16_units":sent})))
+    };
+    if text.chars().count() > 500 {
+        return crate::receipt::action(json!({"ok":false,"status":"invalid_args","max_chars":500}));
+    }
+    let clean = text;
     for (sent, code_unit) in clean.encode_utf16().enumerate() {
-        if ks.is_triggered() {
-            return crate::receipt::action(json!({ "ok": false, "status": "emergency_stopped", "completed_utf16_units": sent }));
-        }
+        if let Some(error) = interrupted(sent) { return error; }
         unsafe {
             let inputs = [
                 INPUT {
@@ -1659,6 +1786,7 @@ pub fn type_unicode_text(
         std::thread::sleep(std::time::Duration::from_millis(6));
     }
     if press_enter {
+        if let Some(error) = interrupted(clean.encode_utf16().count()) { return error; }
         if let Err(err) = tap_vk(0x0D, 20, clean.encode_utf16().count() * 2) {
             return err;
         }
@@ -1707,8 +1835,18 @@ pub fn press_hotkey(
         }
     }
     let mut pressed = 0;
+    let mut interrupted = None;
     for &vk in &vks {
-        if !send_vk(vk, false) {
+        interrupted = if ks.is_triggered() {
+            Some("emergency_stopped")
+        } else if cancel.is_some_and(|f| f.load(Ordering::Relaxed)) {
+            Some("cancelled")
+        } else if target_hwnd.is_some_and(|h| h != 0 && unsafe { GetForegroundWindow() } as isize != h) {
+            Some("focus_lost")
+        } else {
+            None
+        };
+        if interrupted.is_some() || !send_vk(vk, false) {
             break;
         }
         pressed += 1;
@@ -1720,6 +1858,9 @@ pub fn press_hotkey(
     for &vk in vks[..pressed].iter().rev() {
         sent += usize::from(send_vk(vk, true));
         std::thread::sleep(std::time::Duration::from_millis(12));
+    }
+    if let Some(status) = interrupted {
+        return crate::receipt::action(json!({"ok":false,"status":status,"completed_inputs":sent}));
     }
     if sent != 2 * vks.len() {
         return input_failed(sent);
@@ -1994,11 +2135,8 @@ fn paste_text_atomic(
 ) -> Value {
     use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
-    if ks.is_triggered() {
-        return json!({ "ok": false, "status": "emergency_stopped" });
-    }
-    if cancel.map(|c| c.load(Ordering::Relaxed)) == Some(true) {
-        return json!({ "ok": false, "status": "cancelled" });
+    if let Err(status) = wait_for_user_idle(ks, cancel, 6000) {
+        return json!({"ok":false,"status":status});
     }
     if hwnd != 0 {
         if is_window_elevated(hwnd) {
@@ -2014,25 +2152,21 @@ fn paste_text_atomic(
             }
         }
     }
-    if !text.is_empty() {
-        let clean = if text.trim().is_empty() {
-            text.to_string()
-        } else {
-            text.to_string()
-        };
-        if !clean.trim().is_empty() {
-            if let Err(e) = stage_draft_to_clipboard(&clean) {
-                return json!({ "ok": false, "status": "clipboard_error", "message": e });
-            }
-            let hk = press_hotkey(&["ctrl".into(), "v".into()], Some(hwnd), ks, cancel);
-            if hk.get("ok").and_then(|v| v.as_bool()) != Some(true) {
-                return hk;
-            }
-            mark_agent_input_now();
-            std::thread::sleep(std::time::Duration::from_millis(45));
+    if !text.trim().is_empty() {
+        if let Err(e) = stage_draft_to_clipboard(text) {
+            return json!({ "ok": false, "status": "clipboard_error", "message": e });
         }
+        let hk = press_hotkey(&["ctrl".into(), "v".into()], Some(hwnd), ks, cancel);
+        if hk["ok"] != true { return hk; }
+        mark_agent_input_now();
+        std::thread::sleep(std::time::Duration::from_millis(45));
     }
     if press_enter {
+        // Switching windows after Ctrl+V must never deliver Enter to a new target.
+        if let Err(mut err) = guarded_focus(hwnd, ks, cancel, true) {
+            if !text.trim().is_empty() { err["completed_inputs"] = json!(4); }
+            return err;
+        }
         if let Err(err) = tap_vk(0x0D, 18, if text.trim().is_empty() { 0 } else { 4 }) {
             return err;
         }
@@ -2045,6 +2179,137 @@ fn paste_text_atomic(
     })
 }
 
+
+/// Reject the entire request if any cell is malformed. Filtering would shift
+/// continuation indices and could turn a bad request into a partial write.
+pub fn parse_cells(args: &Value) -> Vec<(String, String)> {
+    args["cells"]
+        .as_array()
+        .filter(|arr| arr.len() <= 50)
+        .and_then(|arr| {
+            arr.iter()
+                .map(|item| Some((item["cell"].as_str()?.into(), item["text"].as_str()?.into())))
+                .collect::<Option<Vec<_>>>()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn malformed_cell_does_not_shift_resume_indices() {
+    let args = json!({"cells":[{"cell":"A1","text":"ok"},{"cell":"A2"}]});
+    assert!(parse_cells(&args).is_empty());
+    assert_eq!(
+        parse_cells(&json!({"cells":[{"cell":"A1","text":"ok"}]})).len(),
+        1
+    );
+}
+
+/// The copy shortcut may have been swallowed by the app. Never return
+/// pre-existing clipboard contents as spreadsheet data.
+fn fresh_copy(before: u32, after: u32, stable: u32, clip: Value) -> Value {
+    if before == 0 || after == 0 || before == after || stable != after {
+        return json!({"ok":false, "status":"clipboard_unchanged", "clipboard_changed":false});
+    }
+    let mut result = clip;
+    result["clipboard_changed"] = json!(true);
+    result
+}
+
+fn cell_xy(name: &str) -> Option<(usize, usize)> {
+    let name = name.trim();
+    if !is_valid_cell_ref(name) || name.contains(':') {
+        return None;
+    }
+    let i = name.find(|c: char| c.is_ascii_digit())?;
+    let col = name[..i].bytes().fold(0usize, |n, c| {
+        n * 26 + (c.to_ascii_uppercase() - b'A' + 1) as usize
+    });
+    let row = name[i..].parse::<usize>().ok()?;
+    if row == 0 || name[i..].starts_with('0') {
+        return None;
+    }
+    Some((col, row))
+}
+
+// Only copy cells the caller asked us to write. A dense range takes one
+// round trip. Never include neighbouring cells to verify a sparse selection.
+fn readback_plan(cells: &[(String, String)]) -> Vec<(String, String)> {
+    use std::collections::BTreeMap;
+    let mut ordered = BTreeMap::new();
+    for (name, text) in cells {
+        let Some((x, y)) = cell_xy(name) else {
+            return vec![];
+        };
+        if ordered.insert((y, x), text.as_str()).is_some() {
+            return vec![];
+        }
+    }
+    if ordered.is_empty() {
+        return vec![];
+    }
+    let x1 = ordered.keys().map(|k| k.1).min().unwrap();
+    let x2 = ordered.keys().map(|k| k.1).max().unwrap();
+    let y1 = ordered.keys().next().unwrap().0;
+    let y2 = ordered.keys().next_back().unwrap().0;
+    if ordered.len() > 1 && (x2 - x1 + 1) * (y2 - y1 + 1) == ordered.len() {
+        let range = format!(
+            "{}{y1}:{}{y2}",
+            excel_col_label(x1 - 1),
+            excel_col_label(x2 - 1)
+        );
+        let rows = (y1..=y2)
+            .map(|y| {
+                (x1..=x2)
+                    .map(|x| ordered[&(y, x)])
+                    .collect::<Vec<_>>()
+                    .join("\t")
+            })
+            .collect::<Vec<_>>();
+        vec![(range, rows.join("\n"))]
+    } else {
+        cells.to_vec()
+    }
+}
+
+fn matches_readback(clip: &Value, expected: &str) -> bool {
+    let Some(text) = clip["text"].as_str() else {
+        return false;
+    };
+    let normalized = text.replace("\r\n", "\n");
+    clip["ok"] == true
+        && clip["truncated"] == false
+        && clip["clipboard_changed"] == true
+        && !expected.is_empty()
+        && !expected.contains("[REDACTED]")
+        && crate::state::sanitize_text(expected) == expected
+        && normalized.strip_suffix('\n').unwrap_or(&normalized) == expected
+}
+
+#[cfg(windows)]
+pub(crate) fn guarded_focus(
+    hwnd: isize,
+    ks: &KillSwitch,
+    cancel: Option<&AtomicBool>,
+    verify: bool,
+) -> Result<(), Value> {
+    if let Err(status) = wait_for_user_idle(ks, cancel, if verify { 0 } else { 6000 }) {
+        return Err(json!({"ok":false,"status":status}));
+    }
+    if verify {
+        if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() } as isize
+            != hwnd
+        {
+            return Err(json!({"ok":false,"status":"focus_lost"}));
+        }
+        return Ok(());
+    }
+    match focus_window(hwnd) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(json!({"ok":false,"status":"focus_not_confirmed"})),
+        Err(e) => Err(json!({"ok":false,"status":"focus_failed","message":e})),
+    }
+}
+
 /// L1 fast-path for online `<canvas>` spreadsheets: focus -> optional `Ctrl+G` range (or `Ctrl+A`)
 /// -> `Ctrl+C` -> privacy-checked clipboard read + row/column summary + `duration_ms`.
 #[cfg(windows)]
@@ -2055,7 +2320,7 @@ pub fn sheet_read_tsv(
     ks: &KillSwitch,
     cancel: Option<&AtomicBool>,
 ) -> Value {
-    let result = sheet_read_tsv_inner(hwnd, range, gate, ks, cancel);
+    let result = sheet_read_tsv_inner(hwnd, range, gate, ks, cancel, false, None);
     crate::receipt::finish("sheet_read_tsv", result)
 }
 
@@ -2066,12 +2331,17 @@ fn sheet_read_tsv_inner(
     gate: &ActionGate,
     ks: &KillSwitch,
     cancel: Option<&AtomicBool>,
+    verify: bool,
+    name_box: Option<(f64, f64)>,
 ) -> Value {
     let t0 = std::time::Instant::now();
     let info = match get_window_info(Some(hwnd)) {
         Some(i) => i,
         None => return json!({ "ok": false, "status": "window_not_found", "message": "找不到目标窗口" }),
     };
+    if hwnd == 0 || crate::uia_html::is_uia_forbidden_process(&info.process_name) {
+        return json!({"ok":false,"status":"denied"});
+    }
     if let Some(reason) = gate.is_privacy_blacklisted(&info.process_name, &info.title) {
         return json!({ "ok": false, "status": "privacy_blacklist", "message": reason });
     }
@@ -2085,12 +2355,15 @@ fn sheet_read_tsv_inner(
             });
         }
     }
-    if let Err(e) = focus_window(hwnd) {
-        return json!({ "ok": false, "status": "focus_failed", "message": e });
-    }
+    if let Err(error) = guarded_focus(hwnd, ks, cancel, verify) { return error; }
     std::thread::sleep(std::time::Duration::from_millis(80));
     if let Some(r) = range.map(str::trim).filter(|s| !s.is_empty()) {
-        let hk_g = press_hotkey(&["ctrl".into(), "g".into()], Some(hwnd), ks, cancel);
+        let key = if let Some((x,y)) = name_box {
+            let click = move_and_click(hwnd, info.bbox(), x, y, "left", false, ks, cancel);
+            if click["ok"] != true { return click; }
+            "a"
+        } else { "g" };
+        let hk_g = press_hotkey(&["ctrl".into(), key.into()], Some(hwnd), ks, cancel);
         if hk_g.get("ok").and_then(|v| v.as_bool()) != Some(true) {
             return hk_g;
         }
@@ -2113,14 +2386,27 @@ fn sheet_read_tsv_inner(
     if hk_c.get("ok").and_then(|v| v.as_bool()) != Some(true) {
         return hk_c;
     }
-    std::thread::sleep(std::time::Duration::from_millis(180));
+    // Wait for a fresh clipboard generation. Do not read an old value even
+    // transiently if Ctrl+C didn't put data on the clipboard.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(900);
+    let after_copy = loop {
+        if ks.is_triggered() { return json!({"ok":false,"status":"emergency_stopped"}); }
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) { return json!({"ok":false,"status":"cancelled"}); }
+        if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() } as isize != hwnd {
+            return json!({"ok":false,"status":"focus_lost"});
+        }
+        let seq = unsafe { GetClipboardSequenceNumber() };
+        if before_copy != 0 && seq != 0 && seq != before_copy { break seq; }
+        if std::time::Instant::now() >= deadline {
+            return fresh_copy(before_copy, seq, seq, Value::Null);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    };
     match read_clipboard_text(gate, 40_000) {
-        Ok(mut clip) => {
-            let tsv_text = clip.get("text").and_then(|v| v.as_str()).unwrap_or("");
-            let summary = summarize_tsv_table(tsv_text, 40);
-            // A nonempty but unchanged clipboard may be left over from a previous task.
-            let after_copy = unsafe { GetClipboardSequenceNumber() };
-            clip["clipboard_changed"] = json!(after_copy != 0 && after_copy != before_copy);
+        Ok(raw) => {
+            let mut clip = fresh_copy(before_copy, after_copy, unsafe { GetClipboardSequenceNumber() }, raw);
+            if clip["ok"] != true { return clip; }
+            let summary = summarize_tsv_table(clip["text"].as_str().unwrap_or(""), 40);
             if let Some(obj) = clip.as_object_mut() {
                 obj.insert("table_summary".into(), summary);
                 obj.insert("range".into(), json!(range.unwrap_or("all")));
@@ -2148,7 +2434,27 @@ pub fn sheet_fill_cells(
     ks: &KillSwitch,
     cancel: Option<&AtomicBool>,
 ) -> Value {
-    let result = sheet_fill_cells_inner(hwnd, cells, name_box_xy_norm, gate, ks, cancel);
+    let start = std::time::Instant::now();
+    let mut result = sheet_fill_cells_inner(hwnd, cells, name_box_xy_norm, gate, ks, cancel);
+    if result["ok"] == true {
+        let plan = readback_plan(cells);
+        let mut verified = 0;
+        let mut reason = "unverified";
+        for (range, expected) in &plan {
+            let clip = sheet_read_tsv_inner(hwnd, Some(range), gate, ks, cancel, true, name_box_xy_norm);
+            if !matches_readback(&clip, expected) {
+                reason = if clip["ok"] == true { "mismatch" } else { "readback_unavailable" };
+                result["verification_status"] = clip["status"].clone();
+                break;
+            }
+            verified += if plan.len() == 1 { cells.len() } else { 1 };
+        }
+        let matched = verified == cells.len();
+        result["verified_count"] = json!(verified);
+        result["readback_verified"] = json!(matched);
+        result["verification"] = json!(if matched { "matched" } else { reason });
+        result["duration_ms"] = json!(start.elapsed().as_millis() as u64);
+    }
     crate::receipt::finish("sheet_fill_cells", result)
 }
 
@@ -2171,8 +2477,12 @@ fn sheet_fill_cells_inner(
             "message": "cells 数量必须在 1..=50 之间",
         });
     }
-    for (cell_ref, _) in cells {
-        if !is_valid_cell_ref(cell_ref) {
+    let mut seen = std::collections::HashSet::new();
+    for (cell_ref, text) in cells {
+        if !seen.insert(cell_ref.trim().to_ascii_uppercase()) || text.contains(['\t','\r','\n']) || text.trim().is_empty() {
+            return json!({"ok":false,"status":"invalid_args","message":"每个地址仅可写一次，值须为非空单行文本"});
+        }
+        if cell_xy(cell_ref).is_none() {
             return json!({
                 "ok": false,
                 "status": "invalid_args",
@@ -2184,12 +2494,13 @@ fn sheet_fill_cells_inner(
         Some(i) => i,
         None => return json!({ "ok": false, "status": "window_not_found", "message": "找不到目标窗口" }),
     };
+    if hwnd == 0 || crate::uia_html::is_uia_forbidden_process(&info.process_name) {
+        return json!({"ok":false,"status":"denied"});
+    }
     if let Some(reason) = gate.is_privacy_blacklisted(&info.process_name, &info.title) {
         return json!({ "ok": false, "status": "privacy_blacklist", "message": reason });
     }
-    if let Err(e) = focus_window(hwnd) {
-        return json!({ "ok": false, "status": "focus_failed", "message": e });
-    }
+    if let Err(error) = guarded_focus(hwnd, ks, cancel, false) { return error; }
     std::thread::sleep(std::time::Duration::from_millis(80));
     let mut filled_cells = Vec::with_capacity(cells.len());
     for (cell_ref, text) in cells {
@@ -2225,9 +2536,15 @@ fn sheet_fill_cells_inner(
                 });
             }
         }
+        let Some(current) = get_window_info(Some(hwnd)).filter(|w| w.pid == info.pid) else {
+            return json!({"ok":false,"status":"target_changed","filled_count":filled_cells.len(),"total":cells.len()});
+        };
+        if gate.is_privacy_blacklisted(&current.process_name, &current.title).is_some() {
+            return json!({"ok":false,"status":"privacy_blacklist","filled_count":filled_cells.len(),"total":cells.len()});
+        }
         // Jump to target cell via Name Box click or Ctrl+G
         if let Some((nx, ny)) = name_box_xy_norm {
-            let clk = move_and_click(hwnd, info.bbox(), nx, ny, "left", false, ks, cancel);
+            let clk = move_and_click(hwnd, current.bbox(), nx, ny, "left", false, ks, cancel);
             if clk.get("ok").and_then(|v| v.as_bool()) != Some(true) {
                 return json!({
                     "ok": false,
@@ -2246,6 +2563,7 @@ fn sheet_fill_cells_inner(
             return json!({
                 "ok": false,
                 "status": select.get("status").and_then(|v| v.as_str()).unwrap_or("hotkey_failed"),
+                "completed_inputs": select["completed_inputs"].as_u64().unwrap_or(0),
                 "total": cells.len(),
                 "filled_count": filled_cells.len(),
                 "filled_cells": filled_cells,
@@ -2260,6 +2578,8 @@ fn sheet_fill_cells_inner(
             return json!({
                 "ok": false,
                 "status": nav.get("status").and_then(|v| v.as_str()).unwrap_or("nav_failed"),
+                "completed_inputs": nav["completed_inputs"].as_u64().unwrap_or(0),
+                "completed_utf16_units": nav["completed_utf16_units"].as_u64().unwrap_or(0),
                 "total": cells.len(),
                 "filled_count": filled_cells.len(),
                 "filled_cells": filled_cells,
@@ -2314,7 +2634,7 @@ fn desktop_batch_inner(
     cancel: Option<&AtomicBool>,
 ) -> Value {
     let t0 = std::time::Instant::now();
-    if steps.is_empty() || steps.len() > 12 {
+    if hwnd == 0 || steps.is_empty() || steps.len() > 12 {
         return json!({
             "ok": false,
             "status": "invalid_args",
@@ -2330,6 +2650,13 @@ fn desktop_batch_inner(
     }
     let mut results = Vec::with_capacity(steps.len());
     for (idx, step) in steps.iter().enumerate() {
+        // A batch can outlive a window, or switch into a protected document.
+        let Some(info) = get_window_info(Some(hwnd)).filter(|w| w.pid == info.pid) else {
+            return json!({"ok":false,"status":"target_changed","completed_steps":idx,"results":results});
+        };
+        if gate.is_privacy_blacklisted(&info.process_name, &info.title).is_some() {
+            return json!({"ok":false,"status":"privacy_blacklist","completed_steps":idx,"results":results});
+        }
         if ks.is_triggered() {
             return json!({
                 "ok": false,
@@ -2349,10 +2676,24 @@ fn desktop_batch_inner(
             });
         }
         let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("").trim().to_ascii_lowercase();
-        let r = match op.as_str() {
-            "focus" => match focus_window(hwnd) {
-                Ok(fg) => json!({ "ok": fg, "status": if fg { "ok" } else { "focus_not_confirmed" } }),
-                Err(e) => json!({ "ok": false, "status": "focus_failed", "message": e }),
+        let request = crate::safety::ActionRequest {
+            channel:"desktop".into(),
+            action: match op.as_str() {
+                "focus"=>"focus_window","click"=>"desktop_click","hotkey"=>"desktop_key",
+                "paste"|"type"=>"desktop_type",_=>""
+            }.into(),
+            origin_or_process:info.process_name.clone(),
+            window_title:info.title.clone(),
+            press_enter:step["press_enter"]==true,
+            target:step["keys"].as_array().map(|ks|ks.iter().filter_map(|v|v.as_str()).collect::<Vec<_>>().join("+")).unwrap_or_default(),
+            ..Default::default()
+        };
+        let r = if !request.action.is_empty() && !gate.evaluate(&request,false).allowed {
+            json!({"ok":false,"status":"denied"})
+        } else { match op.as_str() {
+            "focus" => match guarded_focus(hwnd, ks, cancel, false) {
+                Ok(()) => json!({"ok":true,"status":"ok"}),
+                Err(err) => err,
             },
             "click" => {
                 let x = step.get("x_norm").and_then(|v| v.as_f64()).unwrap_or(-1.0);
@@ -2362,7 +2703,18 @@ fn desktop_batch_inner(
                 if !(0.0..=1000.0).contains(&x) || !(0.0..=1000.0).contains(&y) {
                     json!({ "ok": false, "status": "invalid_args", "message": "click 需要 x_norm/y_norm (0..1000)" })
                 } else {
-                    move_and_click(hwnd, info.bbox(), x, y, btn, dbl, ks, cancel)
+                    let (px, py) = norm_to_screen_pixel(info.bbox(), x, y);
+                    let before = clean_click_frame().then(|| capture_rect_rgb(px-24, py-24, 48, 48).ok()).flatten();
+                    let mut click = move_and_click(hwnd, info.bbox(), x, y, btn, dbl, ks, cancel);
+                    if click["ok"] == true {
+                        std::thread::sleep(std::time::Duration::from_millis(240));
+                        if clean_click_frame() {
+                            if let (Some((w,h,a)),Ok((w2,h2,b))) = (before, capture_rect_rgb(px-24,py-24,48,48)) {
+                                click["roi_changed"] = json!(compute_roi_changed(w,h,&a,w2,h2,&b,500.0,500.0,24));
+                            }
+                        }
+                    }
+                    click
                 }
             }
             "hotkey" => {
@@ -2381,7 +2733,7 @@ fn desktop_batch_inner(
             "type" => {
                 let text = step.get("text").and_then(|v| v.as_str()).unwrap_or("");
                 let enter = step.get("press_enter").and_then(|v| v.as_bool()).unwrap_or(false);
-                type_unicode_text(text, Some(hwnd), enter, ks, cancel)
+                type_checked(text, hwnd, enter, gate, ks, cancel)
             }
             "sleep" => {
                 let ms = step.get("ms").and_then(|v| v.as_u64()).unwrap_or(100).clamp(10, 3000);
@@ -2389,7 +2741,7 @@ fn desktop_batch_inner(
                 json!({ "ok": true, "status": "ok", "ms": ms })
             }
             other => json!({ "ok": false, "status": "invalid_args", "message": format!("未知 batch op: {other}") }),
-        };
+        }};
         let r = if op == "focus" {
             crate::receipt::finish("desktop_focus_window", r)
         } else {
@@ -2426,6 +2778,7 @@ pub fn capture_zoom_crop_png(
     x2_norm: f64,
     y2_norm: f64,
     gate: &ActionGate,
+    ocr: bool,
 ) -> Result<(Value, Vec<u8>), String> {
     let info = get_window_info(hwnd).ok_or_else(|| "window_not_found".to_string())?;
     if let Some(reason) = gate.is_privacy_blacklisted(&info.process_name, &info.title) {
@@ -2452,7 +2805,7 @@ pub fn capture_zoom_crop_png(
     let (w, h, rgb) = capture_rect_rgb(cx1, cy1, cw, ch)?;
     let (ow, oh, out_rgb) = downscale_rgb_bilinear(w, h, &rgb, 1280);
     let png = encode_png_rgb(ow, oh, &out_rgb)?;
-    let meta = json!({
+    let mut meta = json!({
         "ok": true,
         "hwnd": info.hwnd,
         "process_name": info.process_name,
@@ -2462,6 +2815,9 @@ pub fn capture_zoom_crop_png(
         "height": oh,
         "bytes": png.len(),
     });
+    if ocr {
+        meta["ocr"] = crate::ocr::recognize(ow, oh, &out_rgb);
+    }
     Ok((meta, png))
 }
 
@@ -2484,6 +2840,27 @@ mod tests {
         let batch = desktop_batch(0, &[], &gate, &ks, None);
         assert_eq!(batch["completed_steps"], 0);
         assert_eq!(batch["execution_status"], "failed");
+    }
+
+    #[test]
+    fn stale_or_racing_copy_never_returns_old_text() {
+        for (before,after,end) in [(1,1,1),(0,2,2),(1,2,3)] {
+            let result = fresh_copy(before,after,end,json!({"ok":true,"text":"old data"}));
+            assert!(result.get("text").is_none());
+            assert_eq!(result["clipboard_changed"],false);
+        }
+    }
+
+    #[test]
+    fn dense_and_sparse_readback_avoid_neighbour_disclosure() {
+        let cells = [("B3".into(),"2".into()), ("A3".into(),"1".into())];
+        assert_eq!(readback_plan(&cells), vec![("A3:B3".into(),"1\t2".into())]);
+        let sparse = [("A2".into(),"1".into()), ("B4".into(),"2".into())];
+        assert_eq!(readback_plan(&sparse), sparse);
+        let clip = json!({"ok":true,"clipboard_changed":true,"truncated":false,"text":"1\t2\r\n"});
+        assert!(matches_readback(&clip,"1\t2"));
+        assert!(!matches_readback(&clip,"1\t3"));
+        assert!(cell_xy("A0").is_none());
     }
 
     #[test]

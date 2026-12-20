@@ -2,11 +2,11 @@
 
 > 面向普通无独显 Windows 10/11 PC 的轻量桌面 GUI 执行器官（Bob `0.1 - 1 - X` 生态伴生独立仓库）。
 >
-> Pure-Rust single-binary (`bob-pilot.exe`, **~2.14 MB**, zero Python/Node/OpenCV/Playwright runtime dependencies) with Structure-first (`CDP` / `UIA` / `TSV`), pixel-on-demand (`zoom_crop`), deterministic human gates, native WebView2 settings window, and **28-tool** stdio Desktop MCP Server.
+> Pure-Rust single-binary (`bob-pilot.exe`, zero Python/Node/OpenCV/Playwright runtime dependencies) with Structure-first (`CDP` / `UIA` / `TSV`), pixel-on-demand (`zoom_crop`), deterministic human gates, native WebView2 settings window, and **28-tool** stdio Desktop MCP Server.
 
 ## 定位
 
-- **独立版（桌面悬浮球 HUD + 原生设置窗口）**：开箱即用的纯黑白灰斐波那契原子球桌宠（双层亚像素抗锯齿胶囊 + 原生语音输入）与无边框 `960×840` 原生 WebView2「高级设置」窗口（内置 8 家主流服务商与 21 个视觉/结构化模型矩阵）。
+- **独立版（桌面悬浮球 HUD + 原生设置窗口）**：开箱即用的纯黑白灰斐波那契原子球桌宠（亚像素抗锯齿胶囊 + 原生语音输入）与无边框 `960×840` 原生 WebView2「高级设置」窗口（内置 8 家主流服务商与 21 个视觉/结构化模型矩阵）。
 - **Agent 引用版（标准 stdio MCP Server）**：同一单二进制提供 `bob-pilot.exe mcp`（**28 工具**，无公网端口、无需配对码），可直接供 Antigravity、Codex CLI、Claude Code、Cursor、DeepSeek Harness 等自主接入调用。
 - **生态延伸**：遵循 Bob `GENOME` 软骨协议，独立演进并保留未来挂载至 Bob `1` / `X` 与 Even Realities G2 智能眼镜 HUD 的能力。
 
@@ -30,10 +30,13 @@
 # 4. 让任意 AI Agent 自主读取接入契约并完成 MCP 配置
 & "$env:LOCALAPPDATA\bob-pilot\bin\bob-pilot.exe" connect --json
 
-# 5. 运行 MCP 自检与 Rust 全量单元测试（56/56）
+# 5. 运行 MCP 自检与 Rust 全量单元测试
 & "$env:LOCALAPPDATA\bob-pilot\bin\bob-pilot.exe" mcp --self-test
-cd rust; cargo test --offline
+cargo test --manifest-path .\rust\Cargo.toml --offline
+.\scripts\regression-rs.ps1
 ```
+
+在 HUD 输入 `/recipe list` 或运行 `bob-pilot.exe recipe list` 可以查看本地网页配方。使用方法、批任务续做、WinRT OCR 与实时模式见[功能说明](docs/FEATURES.md)。本机测试范围及限制见[验收记录](docs/evidence/2026-12-21-p8-followup-verification.md)。
 
 ### MCP 接入片段（Antigravity / Codex CLI）
 
