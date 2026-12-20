@@ -6,7 +6,11 @@ NO network port is opened externally; Antigravity / Codex CLI connect over stdio
 
 from __future__ import annotations
 
+import asyncio
+import atexit
 import base64
+import concurrent.futures
+import functools
 import json
 import os
 import time
@@ -1550,6 +1554,27 @@ def build_mcp_server(service: BobPilotMcpService | None = None):
     svc = service or BobPilotMcpService()
     mcp = FastMCP("bob-pilot")
 
+    # Playwright Sync API cannot run inside FastMCP's asyncio event loop and is greenlet-pinned
+    # to the single thread that created it. Route every Playwright-touching tool through one
+    # dedicated worker thread so there is no running event loop and thread affinity is preserved.
+    pw_executor = concurrent.futures.ThreadPoolExecutor(
+        max_workers=1,
+        thread_name_prefix="bob-pilot-pw",
+    )
+
+    async def _run_pw(fn, *args, **kwargs):
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(pw_executor, functools.partial(fn, *args, **kwargs))
+
+    def _shutdown_pw() -> None:
+        try:
+            pw_executor.submit(svc.session.close).result(timeout=2.0)
+        except Exception:
+            pass
+        pw_executor.shutdown(wait=False)
+
+    atexit.register(_shutdown_pw)
+
     @mcp.tool()
     def pilot_doctor() -> str:
         """Probe local Windows DPIv2, virtual desktop, browsers, CLI tools, and optional modules."""
@@ -1583,7 +1608,7 @@ def build_mcp_server(service: BobPilotMcpService | None = None):
         return json.dumps(svc.kill_switch_op(mode=mode, reason=reason, allow_reset=False), ensure_ascii=False)
 
     @mcp.tool()
-    def pilot_browser_open(
+    async def pilot_browser_open(
         profile_name: str = "work",
         url: str = "",
         headless: bool = False,
@@ -1591,24 +1616,24 @@ def build_mcp_server(service: BobPilotMcpService | None = None):
         cdp_url: str = "",
     ) -> str:
         """Open isolated Work Profile or attach to loopback user browser CDP without disturbing active tabs."""
-        return json.dumps(
-            svc.browser_open(
-                profile_name=profile_name,
-                url=url,
-                headless=headless,
-                background=background,
-                cdp_url=cdp_url,
-            ),
-            ensure_ascii=False,
+        res = await _run_pw(
+            svc.browser_open,
+            profile_name=profile_name,
+            url=url,
+            headless=headless,
+            background=background,
+            cdp_url=cdp_url,
         )
+        return json.dumps(res, ensure_ascii=False)
 
     @mcp.tool()
-    def pilot_browser_snapshot(max_elements: int = 60) -> str:
+    async def pilot_browser_snapshot(max_elements: int = 60) -> str:
         """Return a token-budgeted interactive AXTree/SoM snapshot with passwords redacted."""
-        return json.dumps(svc.browser_snapshot(max_elements=max_elements), ensure_ascii=False)
+        res = await _run_pw(svc.browser_snapshot, max_elements=max_elements)
+        return json.dumps(res, ensure_ascii=False)
 
     @mcp.tool()
-    def pilot_browser_act(
+    async def pilot_browser_act(
         action: str,
         som_id: int | None = None,
         text: str = "",
@@ -1616,22 +1641,22 @@ def build_mcp_server(service: BobPilotMcpService | None = None):
         dy: int = 500,
     ) -> str:
         """Execute a gated web action (red-tier actions pause for local human confirmation)."""
-        return json.dumps(
-            svc.browser_act(
-                action=action,
-                som_id=som_id,
-                text=text,
-                url=url,
-                dy=dy,
-                human_confirmed=False,
-            ),
-            ensure_ascii=False,
+        res = await _run_pw(
+            svc.browser_act,
+            action=action,
+            som_id=som_id,
+            text=text,
+            url=url,
+            dy=dy,
+            human_confirmed=False,
         )
+        return json.dumps(res, ensure_ascii=False)
 
     @mcp.tool()
-    def pilot_hitl_resume(resume_token: str = "") -> str:
+    async def pilot_hitl_resume(resume_token: str = "") -> str:
         """Resume a paused browser session using a single-use local human resume_token."""
-        return json.dumps(svc.hitl_resume(resume_token=resume_token), ensure_ascii=False)
+        res = await _run_pw(svc.hitl_resume, resume_token=resume_token)
+        return json.dumps(res, ensure_ascii=False)
 
     @mcp.tool()
     def pilot_wechat_capture_readonly(
@@ -1818,9 +1843,10 @@ def build_mcp_server(service: BobPilotMcpService | None = None):
         return json.dumps(svc.recipe_list(), ensure_ascii=False)
 
     @mcp.tool()
-    def pilot_recipe_replay(recipe_name: str, params_json: str = "{}") -> str:
+    async def pilot_recipe_replay(recipe_name: str, params_json: str = "{}") -> str:
         """Replay a saved web recipe at $0 LLM cost through ActionGate safety checks."""
-        return json.dumps(svc.recipe_replay(recipe_name=recipe_name, params_json=params_json), ensure_ascii=False)
+        res = await _run_pw(svc.recipe_replay, recipe_name=recipe_name, params_json=params_json)
+        return json.dumps(res, ensure_ascii=False)
 
     @mcp.tool()
     def pilot_budget_status() -> str:

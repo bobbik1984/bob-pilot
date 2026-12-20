@@ -188,6 +188,47 @@ class McpServerTests(unittest.TestCase):
             fake_page.close.assert_called_once()
             fake_ctx.close.assert_not_called()
 
+    def test_fastmcp_browser_tools_run_off_event_loop_on_single_pw_thread(self) -> None:
+        import asyncio
+        import threading
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as td:
+            svc = BobPilotMcpService(state_root=Path(td))
+            server = build_mcp_server(svc)
+            calls: list[tuple[str, int, bool]] = []
+            main_tid = threading.get_ident()
+
+            def _record(name: str):
+                def _stub(*_args, **_kwargs):
+                    try:
+                        asyncio.get_running_loop()
+                        has_loop = True
+                    except RuntimeError:
+                        has_loop = False
+                    calls.append((name, threading.get_ident(), has_loop))
+                    return {"ok": True, "status": "ok", "tool": name}
+
+                return _stub
+
+            async def _exercise() -> None:
+                await server.call_tool("pilot_browser_open", {"url": "https://www.kdocs.cn/"})
+                await server.call_tool("pilot_browser_snapshot", {"max_elements": 20})
+                await server.call_tool("pilot_browser_act", {"action": "scroll", "dy": 300})
+
+            with (
+                patch.object(svc, "browser_open", side_effect=_record("open")),
+                patch.object(svc, "browser_snapshot", side_effect=_record("snapshot")),
+                patch.object(svc, "browser_act", side_effect=_record("act")),
+            ):
+                asyncio.run(_exercise())
+
+            self.assertEqual([c[0] for c in calls], ["open", "snapshot", "act"])
+            self.assertTrue(all(not has_loop for _, _, has_loop in calls))
+            tids = {tid for _, tid, _ in calls}
+            self.assertEqual(len(tids), 1)
+            self.assertNotIn(main_tid, tids)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -39,6 +39,9 @@ fn tool_defs() -> Value {
         { "name": "pilot_audit_tail", "description": "Read latest sanitized JSONL audit entries.", "inputSchema": { "type": "object", "properties": { "limit": { "type": "integer" } } } },
         { "name": "pilot_clipboard_stage_draft", "description": "Stage a draft into Windows privacy clipboard.", "inputSchema": { "type": "object", "properties": { "text": { "type": "string" } }, "required": ["text"] } },
         { "name": "pilot_launch_clean_edge", "description": "Launch native Edge without --enable-automation flags (CDP 9222).", "inputSchema": { "type": "object", "properties": { "url": { "type": "string" }, "port": { "type": "integer" } } } },
+        { "name": "pilot_browser_open", "description": "Open an http/https URL in a background tab of persistent work Edge via loopback CDP (0 mouse/focus steal).", "inputSchema": { "type": "object", "properties": { "url": { "type": "string" }, "port": { "type": "integer" } }, "required": ["url"] } },
+        { "name": "pilot_browser_snapshot", "description": "Read URL, title, text snippet, and tagged interactive elements (b1..b60) from the active background work Edge tab.", "inputSchema": { "type": "object", "properties": { "port": { "type": "integer" } } } },
+        { "name": "pilot_browser_act", "description": "Execute a gated background web action ('click', 'type', or 'goto') inside persistent work Edge via loopback CDP.", "inputSchema": { "type": "object", "properties": { "action": { "type": "string" }, "element_id": { "type": "string" }, "som_id": { "type": "integer" }, "text": { "type": "string" }, "url": { "type": "string" }, "press_enter": { "type": "boolean" }, "port": { "type": "integer" } }, "required": ["action"] } },
         { "name": "pilot_desktop_list_windows", "description": "List visible non-blacklisted desktop windows.", "inputSchema": { "type": "object", "properties": { "max_windows": { "type": "integer" } } } },
         { "name": "pilot_desktop_focus_window", "description": "Restore and focus a window by hwnd.", "inputSchema": { "type": "object", "properties": { "hwnd": { "type": "integer" } }, "required": ["hwnd"] } },
         { "name": "pilot_desktop_capture_screen", "description": "Capture virtual desktop screen as PNG.", "inputSchema": { "type": "object", "properties": { "max_long_edge": { "type": "integer" } } } },
@@ -161,6 +164,65 @@ fn dispatch_tool(state_root: &Path, name: &str, args: &Value) -> Value {
             let port = args.get("port").and_then(|v| v.as_u64()).unwrap_or(9222) as u16;
             let res = launch_clean_edge(state_root, url, port);
             audit.record("launch_clean_edge", res.clone());
+            text_content(&res)
+        }
+        "pilot_browser_open" => {
+            if ks.is_triggered() {
+                return text_content(&json!({ "ok": false, "status": "emergency_stopped" }));
+            }
+            if let Some(err) = gate.check_control_mode("web_bg_open") {
+                return text_content(&err);
+            }
+            let url = args.get("url").and_then(|v| v.as_str()).unwrap_or("");
+            let port = args.get("port").and_then(|v| v.as_u64()).unwrap_or(crate::cdp::DEFAULT_CDP_PORT as u64) as u16;
+            let res = crate::cdp::cdp_open_tab(state_root, url, port, &gate);
+            audit.record("browser_open", res.clone());
+            text_content(&res)
+        }
+        "pilot_browser_snapshot" => {
+            if ks.is_triggered() {
+                return text_content(&json!({ "ok": false, "status": "emergency_stopped" }));
+            }
+            let port = args.get("port").and_then(|v| v.as_u64()).unwrap_or(crate::cdp::DEFAULT_CDP_PORT as u64) as u16;
+            text_content(&crate::cdp::cdp_snapshot(state_root, port, &gate))
+        }
+        "pilot_browser_act" => {
+            if ks.is_triggered() {
+                return text_content(&json!({ "ok": false, "status": "emergency_stopped" }));
+            }
+            let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("").trim().to_lowercase();
+            let port = args.get("port").and_then(|v| v.as_u64()).unwrap_or(crate::cdp::DEFAULT_CDP_PORT as u64) as u16;
+            let eid = args
+                .get("element_id")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .or_else(|| args.get("som_id").and_then(|v| v.as_i64()).map(|n| format!("b{n}")))
+                .unwrap_or_default();
+            let res = match action.as_str() {
+                "goto" => {
+                    if let Some(err) = gate.check_control_mode("web_bg_open") {
+                        return text_content(&err);
+                    }
+                    let url = args.get("url").and_then(|v| v.as_str()).unwrap_or("");
+                    crate::cdp::cdp_open_tab(state_root, url, port, &gate)
+                }
+                "click" => {
+                    if let Some(err) = gate.check_control_mode("web_bg_click") {
+                        return text_content(&err);
+                    }
+                    crate::cdp::cdp_click_element(state_root, &eid, port, &gate)
+                }
+                "type" => {
+                    if let Some(err) = gate.check_control_mode("web_bg_type") {
+                        return text_content(&err);
+                    }
+                    let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                    let press_enter = args.get("press_enter").and_then(|v| v.as_bool()).unwrap_or(false);
+                    crate::cdp::cdp_type_element(state_root, &eid, text, press_enter, port, &gate)
+                }
+                _ => json!({ "ok": false, "status": "unsupported_action", "message": format!("Unsupported action: {action} (use click/type/goto)") }),
+            };
+            audit.record("browser_act", json!({ "action": action, "ok": res.get("ok"), "status": res.get("status") }));
             text_content(&res)
         }
         #[cfg(windows)]
@@ -501,7 +563,7 @@ mod tests {
     #[test]
     fn tool_defs_count_and_config_snippet() {
         let defs = tool_defs();
-        assert_eq!(defs.as_array().unwrap().len(), 19);
+        assert_eq!(defs.as_array().unwrap().len(), 22);
         let cfg = print_mcp_config(Path::new(r"C:\bob-pilot.exe"));
         assert!(cfg.contains("bob-pilot"));
         assert!(cfg.contains("mcp_servers.bob-pilot"));
