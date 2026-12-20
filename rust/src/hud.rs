@@ -694,6 +694,10 @@ pub fn render_orb_frame(
 pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Result<(), String> {
     use crate::brain::{run_agent_turn, AgentReply, WinHttpTransport};
     use crate::safety::KillSwitch;
+    use crate::settings_panel::{
+        close_panel, is_panel_open, open_or_toggle_panel, PanelCommand, PanelOpenSnapshot,
+        WM_PANEL_CMD,
+    };
     use crate::state::{
         ensure_default_agents_md, load_prefs, load_recent_chat, read_budget_status,
         save_prefs_patch, save_recent_chat,
@@ -725,18 +729,16 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         MOD_NOREPEAT,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        AppendMenuW, CallWindowProcW, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
-        DestroyMenu, DispatchMessageW, GetClientRect, GetCursorPos, GetMessageW, GetWindowRect,
-        GetWindowTextLengthW, GetWindowTextW, IsWindowVisible, KillTimer, LoadCursorW,
-        PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW, SetCursor, SetForegroundWindow,
-        SetLayeredWindowAttributes, SetTimer, SetWindowDisplayAffinity, SetWindowLongPtrW,
-        SetWindowPos, SetWindowTextW, ShowWindow, TrackPopupMenu, TranslateMessage,
-        UpdateLayeredWindow, EN_CHANGE, ES_AUTOHSCROLL, GWLP_WNDPROC, HWND_TOPMOST, IDC_ARROW,
-        IDC_HAND, LWA_ALPHA, MF_CHECKED, MF_SEPARATOR, MF_STRING, MSG, SWP_NOACTIVATE,
-        SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, TPM_LEFTALIGN, TPM_RETURNCMD,
-        TPM_RIGHTBUTTON, ULW_ALPHA, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_CHAR, WM_COMMAND,
-        WM_CTLCOLOREDIT, WM_DESTROY, WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP,
-        WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NULL,
+        CallWindowProcW, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect,
+        GetCursorPos, GetMessageW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+        IsWindowVisible, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassW,
+        SendMessageW, SetCursor, SetForegroundWindow, SetLayeredWindowAttributes, SetTimer,
+        SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
+        TranslateMessage, UpdateLayeredWindow, EN_CHANGE, ES_AUTOHSCROLL, GWLP_WNDPROC,
+        HWND_TOPMOST, IDC_ARROW, IDC_HAND, LWA_ALPHA, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, ULW_ALPHA, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP,
+        WM_CHAR, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN,
+        WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
         WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SETFONT, WM_TIMER, WNDCLASSW,
         WS_CHILD, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
     };
@@ -748,25 +750,6 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
     const WM_HUD_EVENT: u32 = WM_APP + 10;
 
     const ID_EDIT_INPUT: isize = 1001;
-
-    const CMD_CTRL_OBSERVE: usize = 101;
-    const CMD_CTRL_TUTOR: usize = 102;
-    const CMD_CTRL_COPILOT: usize = 103;
-    const CMD_CTRL_AUTO: usize = 104;
-    const CMD_WX_READONLY: usize = 201;
-    const CMD_WX_DRAFT: usize = 202;
-    const CMD_WX_CONFIRM: usize = 203;
-    const CMD_TOGGLE_INPUT: usize = 300;
-    const CMD_TOGGLE_KILL: usize = 301;
-    const CMD_OPEN_EDGE: usize = 302;
-    const CMD_TOGGLE_STEALTH: usize = 303;
-    const CMD_CLEAR_HISTORY: usize = 304;
-    const CMD_TOGGLE_THEME: usize = 305;
-    const CMD_PIN_INPUT: usize = 306;
-    const CMD_OPEN_AGENTS_MD: usize = 307;
-    const CMD_RESUME_PAUSED: usize = 308;
-    const CMD_COPY_AGENT_CONNECT: usize = 309;
-    const CMD_EXIT: usize = 399;
 
     enum HudUiEvent {
         Progress { seq: u64, text: String },
@@ -838,6 +821,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         is_stopped: bool,
         history: Arc<Mutex<Vec<(String, String)>>>,
         event_queue: Arc<Mutex<VecDeque<HudUiEvent>>>,
+        panel_cmd_queue: Arc<Mutex<VecDeque<PanelCommand>>>,
         pixel_buf: Vec<u8>,
         bg_brush: HBRUSH,
         card_brush: HBRUSH,
@@ -1818,6 +1802,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     if let Some(st) = cell.borrow_mut().as_mut() {
                         if wparam == TIMER_SYNC {
                             st.is_stopped = st.ks.is_triggered();
+                            st.menu_open = is_panel_open();
                             let p = load_prefs(&st.state_root);
                             st.control_mode = p.control_mode;
                             st.wechat_mode = p.wechat_mode;
@@ -2227,234 +2212,235 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             WM_RBUTTONUP => {
                 let mut pt = POINT { x: 0, y: 0 };
                 GetCursorPos(&mut pt);
-                let hmenu = CreatePopupMenu();
-                let (cm, wm, dark, stopped, stealth, pin_in, paused_opt, root) = HUD_STATE.with(|cell| {
-                    let mut b = cell.borrow_mut();
-                    let st = b.as_mut().unwrap();
-                    st.menu_open = true;
-                    (
-                        st.control_mode.clone(),
-                        st.wechat_mode.clone(),
-                        st.dark_mode,
-                        st.is_stopped,
-                        st.stealth,
-                        st.pin_input,
-                        st.paused_task_prompt.clone(),
-                        st.state_root.clone(),
-                    )
+                let payload = HUD_STATE.with(|cell| {
+                    let b = cell.try_borrow().ok()?;
+                    let st = b.as_ref()?;
+                    let prefs = load_prefs(&st.state_root);
+                    Some((
+                        PanelOpenSnapshot {
+                            state_root: st.state_root.clone(),
+                            orb_hwnd_raw: st.orb_hwnd as isize,
+                            anchor_x: pt.x,
+                            anchor_y: pt.y,
+                            screen_w: st.screen_w,
+                            screen_h: st.screen_h,
+                            scale: st.scale,
+                            dark_mode: st.dark_mode,
+                            control_mode: st.control_mode.clone(),
+                            wechat_mode: st.wechat_mode.clone(),
+                            resource_mode: prefs.resource_mode,
+                            pin_input: st.pin_input,
+                            stealth: st.stealth,
+                            is_stopped: st.is_stopped,
+                            paused_task_present: st.paused_task_prompt.is_some(),
+                        },
+                        st.panel_cmd_queue.clone(),
+                    ))
                 });
-                let flag_if = |cond: bool| MF_STRING | if cond { MF_CHECKED } else { 0 };
-                if paused_opt.is_some() {
-                    AppendMenuW(hmenu, MF_STRING, CMD_RESUME_PAUSED, wide("▶ 继续暂停的任务").as_ptr());
-                    AppendMenuW(hmenu, MF_SEPARATOR, 0, std::ptr::null());
+                if let Some((snap, q)) = payload {
+                    open_or_toggle_panel(snap, q);
+                    HUD_STATE.with(|cell| {
+                        if let Ok(mut b) = cell.try_borrow_mut() {
+                            if let Some(st) = b.as_mut() {
+                                st.menu_open = is_panel_open();
+                            }
+                        }
+                    });
                 }
-                AppendMenuW(hmenu, flag_if(pin_in), CMD_PIN_INPUT, wide("固定显示输入框").as_ptr());
-                AppendMenuW(hmenu, MF_STRING, CMD_OPEN_AGENTS_MD, wide("打开工作规范 (AGENTS.md)").as_ptr());
-                AppendMenuW(hmenu, MF_STRING, CMD_COPY_AGENT_CONNECT, wide("复制给 AI 接入说明").as_ptr());
-                AppendMenuW(hmenu, MF_STRING, CMD_CLEAR_HISTORY, wide("清空对话上下文").as_ptr());
-                AppendMenuW(hmenu, MF_SEPARATOR, 0, std::ptr::null());
-                AppendMenuW(hmenu, flag_if(cm == "observe"), CMD_CTRL_OBSERVE, wide("权限: 只看 (Observe)").as_ptr());
-                AppendMenuW(hmenu, flag_if(cm == "tutor"), CMD_CTRL_TUTOR, wide("权限: 指引 (Tutor)").as_ptr());
-                AppendMenuW(hmenu, flag_if(cm == "copilot"), CMD_CTRL_COPILOT, wide("权限: 协作 (Copilot)").as_ptr());
-                AppendMenuW(hmenu, flag_if(cm == "auto"), CMD_CTRL_AUTO, wide("权限: 代办 (Auto)").as_ptr());
-                AppendMenuW(hmenu, MF_SEPARATOR, 0, std::ptr::null());
-                AppendMenuW(hmenu, flag_if(wm == "readonly"), CMD_WX_READONLY, wide("微信: 只读安全").as_ptr());
-                AppendMenuW(hmenu, flag_if(wm == "draft_assist"), CMD_WX_DRAFT, wide("微信: 辅助填草稿").as_ptr());
-                AppendMenuW(hmenu, flag_if(wm == "interactive_confirm"), CMD_WX_CONFIRM, wide("微信: 确认后交互").as_ptr());
-                AppendMenuW(hmenu, MF_SEPARATOR, 0, std::ptr::null());
-                let theme_lbl = if dark { "外观: 切换为浅色" } else { "外观: 切换为深色" };
-                AppendMenuW(hmenu, MF_STRING, CMD_TOGGLE_THEME, wide(theme_lbl).as_ptr());
-                let kill_lbl = if stopped { "解除急停" } else { "紧急停止" };
-                AppendMenuW(hmenu, MF_STRING, CMD_TOGGLE_KILL, wide(kill_lbl).as_ptr());
-                AppendMenuW(hmenu, MF_STRING, CMD_OPEN_EDGE, wide("打开持久工作 Edge").as_ptr());
-                AppendMenuW(hmenu, flag_if(stealth), CMD_TOGGLE_STEALTH, wide("截屏隐身 (Stealth)").as_ptr());
-                AppendMenuW(hmenu, MF_SEPARATOR, 0, std::ptr::null());
-                AppendMenuW(hmenu, MF_STRING, CMD_EXIT, wide("退出 BobPilot").as_ptr());
-
-                SetForegroundWindow(hwnd);
-                let cmd = TrackPopupMenu(
-                    hmenu,
-                    TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_RETURNCMD,
-                    pt.x,
-                    pt.y,
-                    0,
-                    hwnd,
-                    std::ptr::null(),
-                ) as usize;
-                DestroyMenu(hmenu);
-                PostMessageW(hwnd, WM_NULL, 0, 0);
-                HUD_STATE.with(|cell| {
-                    if let Some(st) = cell.borrow_mut().as_mut() {
-                        st.menu_open = false;
-                    }
+                0
+            }
+            m if m == WM_PANEL_CMD => {
+                let (cmds, root) = HUD_STATE.with(|cell| {
+                    cell.try_borrow()
+                        .ok()
+                        .and_then(|b| {
+                            let st = b.as_ref()?;
+                            let list = st
+                                .panel_cmd_queue
+                                .lock()
+                                .ok()
+                                .map(|mut q| q.drain(..).collect::<Vec<_>>())
+                                .unwrap_or_default();
+                            Some((list, st.state_root.clone()))
+                        })
+                        .unwrap_or_default()
                 });
-
                 let set_pref = |k: &str, v: &str| {
                     let mut patch = Map::new();
                     patch.insert(k.to_string(), json!(v));
                     let _ = save_prefs_patch(&root, &patch);
                 };
-                match cmd {
-                    CMD_TOGGLE_INPUT => {
-                        let upd = HUD_STATE.with(|cell| {
-                            let mut b = cell.borrow_mut();
-                            let st = b.as_mut()?;
-                            st.input_visible = !st.input_visible;
-                            let hide_rp = if !st.input_visible {
+                for cmd in cmds {
+                    match cmd {
+                        PanelCommand::ResumePaused => {
+                            let resume_opt = HUD_STATE.with(|cell| {
+                                let mut b = cell.borrow_mut();
+                                let st = b.as_mut()?;
+                                let orig = st.paused_task_prompt.take()?;
+                                let brief: String = orig.chars().take(200).collect();
+                                Some(format!(
+                                    "用户已点击继续，请接着完成刚才被中断的任务（原目标：{brief}），不要从头重复已完成步骤。"
+                                ))
+                            });
+                            if let Some(rp) = resume_opt {
+                                submit_prompt(rp);
+                            }
+                        }
+                        PanelCommand::SetControlMode(m) => {
+                            set_pref("control_mode", &m);
+                            HUD_STATE.with(|cell| {
+                                if let Ok(mut b) = cell.try_borrow_mut() {
+                                    if let Some(st) = b.as_mut() {
+                                        st.control_mode = m;
+                                    }
+                                }
+                            });
+                        }
+                        PanelCommand::SetWechatMode(m) => {
+                            set_pref("wechat_mode", &m);
+                            HUD_STATE.with(|cell| {
+                                if let Ok(mut b) = cell.try_borrow_mut() {
+                                    if let Some(st) = b.as_mut() {
+                                        st.wechat_mode = m;
+                                    }
+                                }
+                            });
+                        }
+                        PanelCommand::SetResourceMode(m) => set_pref("resource_mode", &m),
+                        PanelCommand::TogglePinInput => {
+                            let show_ih = HUD_STATE.with(|cell| {
+                                let mut b = cell.borrow_mut();
+                                let st = b.as_mut()?;
+                                let next_pin = !st.pin_input;
+                                st.pin_input = next_pin;
+                                let mut patch = Map::new();
+                                patch.insert("pin_input".to_string(), json!(next_pin));
+                                let _ = save_prefs_patch(&root, &patch);
+                                if next_pin {
+                                    st.input_visible = true;
+                                    st.input_idle_since = None;
+                                    st.input_fade_alpha = 202.0;
+                                    Some(st.input_hwnd)
+                                } else {
+                                    None
+                                }
+                            });
+                            if let Some(ih) = show_ih {
+                                SetLayeredWindowAttributes(ih, 0, 202, LWA_ALPHA);
+                                ShowWindow(ih, SW_SHOWNOACTIVATE);
+                            }
+                        }
+                        PanelCommand::ToggleStealth => {
+                            let aff_targets = HUD_STATE.with(|cell| {
+                                let mut b = cell.borrow_mut();
+                                let st = b.as_mut()?;
+                                st.stealth = !st.stealth;
+                                let aff = if st.stealth { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
+                                Some((st.orb_hwnd, st.input_hwnd, st.reply_hwnd, aff))
+                            });
+                            if let Some((oh, ih, rh, aff)) = aff_targets {
+                                SetWindowDisplayAffinity(oh, aff);
+                                SetWindowDisplayAffinity(ih, aff);
+                                SetWindowDisplayAffinity(rh, aff);
+                            }
+                        }
+                        PanelCommand::ToggleTheme => {
+                            let next_dark = HUD_STATE.with(|cell| {
+                                let mut b = cell.borrow_mut();
+                                let st = b.as_mut()?;
+                                let nd = !st.dark_mode;
+                                st.dark_mode = nd;
+                                refresh_theme_brushes(st);
+                                paint_orb(st);
+                                Some(nd)
+                            });
+                            if let Some(nd) = next_dark {
+                                set_pref("theme", if nd { "dark" } else { "light" });
+                            }
+                        }
+                        PanelCommand::CopyAgentConnect => {
+                            let exe = std::env::current_exe().unwrap_or_else(|_| "bob-pilot.exe".into());
+                            let prompt = crate::mcp::build_agent_handoff_prompt(&root, &exe);
+                            let _ = stage_draft_to_clipboard(&prompt);
+                            let body = "已复制 AI 接入指令到剪贴板：直接粘贴给 Antigravity / Codex / Claude / DSH，对方会自动读取规范并完成 MCP 接入。".to_string();
+                            let info = HUD_STATE.with(|cell| {
+                                let mut b = cell.borrow_mut();
+                                let st = b.as_mut()?;
+                                st.last_reply_text = body.clone();
+                                st.reply_scroll_y = 0;
+                                st.reply_chrome_alpha = 0.0;
+                                st.reply_fade_alpha = 236.0;
+                                st.reply_auto_hide_secs = 5;
+                                st.reply_shown_at = Some(Instant::now());
+                                st.reply_visible = true;
+                                Some((st.reply_hwnd, st.font_ui, st.reply_w, st.scale))
+                            });
+                            if let Some((rp_hwnd, font_ui, reply_w, scale)) = info {
+                                let (content_h, card_h) = measure_reply_metrics(rp_hwnd, font_ui, &body, reply_w, scale);
+                                let snap = HUD_STATE.with(|cell| {
+                                    let mut b = cell.borrow_mut();
+                                    let st = b.as_mut()?;
+                                    st.reply_content_h = content_h;
+                                    st.reply_h = card_h;
+                                    Some(compute_layout(st))
+                                });
+                                if let Some(s) = snap {
+                                    apply_reply_region(rp_hwnd, reply_w, card_h, scale);
+                                    apply_layout(s);
+                                }
+                                SetLayeredWindowAttributes(rp_hwnd, 0, 236, LWA_ALPHA);
+                                ShowWindow(rp_hwnd, SW_SHOWNOACTIVATE);
+                                InvalidateRect(rp_hwnd, std::ptr::null(), 1);
+                                UpdateWindow(rp_hwnd);
+                            }
+                        }
+                        PanelCommand::OpenAgentsMd => {
+                            let path = ensure_default_agents_md(&root);
+                            let _ = std::process::Command::new("notepad.exe").arg(path).spawn();
+                        }
+                        PanelCommand::OpenWorkEdge => {
+                            let _ = launch_clean_edge(&root, "https://www.youtube.com/", 9222);
+                        }
+                        PanelCommand::ClearHistory => {
+                            let hide_rp = HUD_STATE.with(|cell| {
+                                let mut b = cell.borrow_mut();
+                                let st = b.as_mut()?;
+                                if let Ok(mut h) = st.history.lock() {
+                                    h.clear();
+                                }
+                                st.paused_task_prompt = None;
                                 st.reply_visible = false;
                                 Some(st.reply_hwnd)
-                            } else {
-                                None
-                            };
-                            Some((st.input_hwnd, st.input_visible, hide_rp))
-                        });
-                        if let Some((ih, vis, hide_rp)) = upd {
-                            ShowWindow(ih, if vis { SW_SHOW } else { SW_HIDE });
+                            });
+                            save_recent_chat(&root, &[]);
                             if let Some(rp) = hide_rp {
                                 ShowWindow(rp, SW_HIDE);
                             }
                         }
-                    }
-                    CMD_PIN_INPUT => {
-                        let next_pin = !pin_in;
-                        let mut patch = Map::new();
-                        patch.insert("pin_input".to_string(), json!(next_pin));
-                        let _ = save_prefs_patch(&root, &patch);
-                        let show_ih = HUD_STATE.with(|cell| {
-                            let mut b = cell.borrow_mut();
-                            let st = b.as_mut()?;
-                            st.pin_input = next_pin;
-                            if next_pin {
-                                st.input_visible = true;
-                                st.input_idle_since = None;
-                                st.input_fade_alpha = 202.0;
-                                Some(st.input_hwnd)
+                        PanelCommand::ToggleKillSwitch => {
+                            let ks = KillSwitch::new(&root);
+                            if ks.is_triggered() {
+                                let _ = ks.reset();
                             } else {
-                                None
+                                let _ = ks.trigger("hud_panel_stop");
                             }
-                        });
-                        if let Some(ih) = show_ih {
-                            SetLayeredWindowAttributes(ih, 0, 202, LWA_ALPHA);
-                            ShowWindow(ih, SW_SHOWNOACTIVATE);
                         }
-                    }
-                    CMD_OPEN_AGENTS_MD => {
-                        let path = ensure_default_agents_md(&root);
-                        let _ = std::process::Command::new("notepad.exe").arg(path).spawn();
-                    }
-                    CMD_COPY_AGENT_CONNECT => {
-                        let exe = std::env::current_exe().unwrap_or_else(|_| "bob-pilot.exe".into());
-                        let prompt = crate::mcp::build_agent_handoff_prompt(&root, &exe);
-                        let _ = stage_draft_to_clipboard(&prompt);
-                        let body = "已复制 AI 接入指令到剪贴板：直接粘贴给 Antigravity / Codex / Claude / DSH，对方会自动读取规范并完成 MCP 接入。".to_string();
-                        let info = HUD_STATE.with(|cell| {
-                            let mut b = cell.borrow_mut();
-                            let st = b.as_mut()?;
-                            st.last_reply_text = body.clone();
-                            st.reply_scroll_y = 0;
-                            st.reply_chrome_alpha = 0.0;
-                            st.reply_fade_alpha = 236.0;
-                            st.reply_auto_hide_secs = 5;
-                            st.reply_shown_at = Some(Instant::now());
-                            st.reply_visible = true;
-                            Some((st.reply_hwnd, st.font_ui, st.reply_w, st.scale))
-                        });
-                        if let Some((rp_hwnd, font_ui, reply_w, scale)) = info {
-                            let (content_h, card_h) = measure_reply_metrics(rp_hwnd, font_ui, &body, reply_w, scale);
-                            let snap = HUD_STATE.with(|cell| {
-                                let mut b = cell.borrow_mut();
-                                let st = b.as_mut()?;
-                                st.reply_content_h = content_h;
-                                st.reply_h = card_h;
-                                Some(compute_layout(st))
+                        PanelCommand::BrainConfigSaved { model } => {
+                            HUD_STATE.with(|cell| {
+                                if let Ok(mut b) = cell.try_borrow_mut() {
+                                    if let Some(st) = b.as_mut() {
+                                        st.last_model = model;
+                                    }
+                                }
                             });
-                            if let Some(s) = snap {
-                                apply_reply_region(rp_hwnd, reply_w, card_h, scale);
-                                apply_layout(s);
-                            }
-                            SetLayeredWindowAttributes(rp_hwnd, 0, 236, LWA_ALPHA);
-                            ShowWindow(rp_hwnd, SW_SHOWNOACTIVATE);
-                            InvalidateRect(rp_hwnd, std::ptr::null(), 1);
-                            UpdateWindow(rp_hwnd);
                         }
+                        PanelCommand::Quit => PostQuitMessage(0),
                     }
-                    CMD_RESUME_PAUSED => {
-                        let resume_opt = HUD_STATE.with(|cell| {
-                            let mut b = cell.borrow_mut();
-                            let st = b.as_mut()?;
-                            let orig = st.paused_task_prompt.take()?;
-                            let brief: String = orig.chars().take(200).collect();
-                            Some(format!(
-                                "用户已点击继续，请接着完成刚才被中断的任务（原目标：{brief}），不要从头重复已完成步骤。"
-                            ))
-                        });
-                        if let Some(resume_prompt) = resume_opt {
-                            submit_prompt(resume_prompt);
-                        }
-                    }
-                    CMD_CLEAR_HISTORY => {
-                        let hide_rp = HUD_STATE.with(|cell| {
-                            let mut b = cell.borrow_mut();
-                            let st = b.as_mut()?;
-                            if let Ok(mut h) = st.history.lock() {
-                                h.clear();
-                            }
-                            st.paused_task_prompt = None;
-                            st.reply_visible = false;
-                            Some(st.reply_hwnd)
-                        });
-                        save_recent_chat(&root, &[]);
-                        if let Some(rp) = hide_rp {
-                            ShowWindow(rp, SW_HIDE);
-                        }
-                    }
-                    CMD_CTRL_OBSERVE => set_pref("control_mode", "observe"),
-                    CMD_CTRL_TUTOR => set_pref("control_mode", "tutor"),
-                    CMD_CTRL_COPILOT => set_pref("control_mode", "copilot"),
-                    CMD_CTRL_AUTO => set_pref("control_mode", "auto"),
-                    CMD_WX_READONLY => set_pref("wechat_mode", "readonly"),
-                    CMD_WX_DRAFT => set_pref("wechat_mode", "draft_assist"),
-                    CMD_WX_CONFIRM => set_pref("wechat_mode", "interactive_confirm"),
-                    CMD_TOGGLE_THEME => {
-                        let next_theme = if dark { "light" } else { "dark" };
-                        set_pref("theme", next_theme);
-                        HUD_STATE.with(|cell| {
-                            if let Some(st) = cell.borrow_mut().as_mut() {
-                                st.dark_mode = !dark;
-                                refresh_theme_brushes(st);
-                                paint_orb(st);
-                            }
-                        });
-                    }
-                    CMD_TOGGLE_KILL => {
-                        let ks = KillSwitch::new(&root);
-                        if stopped {
-                            let _ = ks.reset();
-                        } else {
-                            let _ = ks.trigger("hud_menu_stop");
-                        }
-                    }
-                    CMD_OPEN_EDGE => {
-                        let _ = launch_clean_edge(&root, "https://www.youtube.com/", 9222);
-                    }
-                    CMD_TOGGLE_STEALTH => {
-                        let next = !stealth;
-                        HUD_STATE.with(|cell| {
-                            if let Some(st) = cell.borrow_mut().as_mut() {
-                                st.stealth = next;
-                                let aff = if next { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
-                                SetWindowDisplayAffinity(st.orb_hwnd, aff);
-                                SetWindowDisplayAffinity(st.input_hwnd, aff);
-                                SetWindowDisplayAffinity(st.reply_hwnd, aff);
-                            }
-                        });
-                    }
-                    CMD_EXIT => PostQuitMessage(0),
-                    _ => {}
                 }
                 0
             }
             WM_DESTROY => {
+                close_panel();
                 UnregisterHotKey(hwnd, HOTKEY_TOGGLE);
                 HUD_STATE.with(|cell| {
                     if let Some(st) = cell.borrow_mut().as_mut() {
@@ -2709,6 +2695,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             wechat_mode: prefs.wechat_mode,
             history: Arc::new(Mutex::new(init_history)),
             event_queue: Arc::new(Mutex::new(VecDeque::new())),
+            panel_cmd_queue: Arc::new(Mutex::new(VecDeque::new())),
             pixel_buf: vec![0u8; (stage_w * stage_h * 4) as usize],
             bg_brush: std::ptr::null_mut(),
             card_brush: std::ptr::null_mut(),

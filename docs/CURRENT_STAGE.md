@@ -1,6 +1,6 @@
 # BobPilot — 当前阶段与施工合同（CURRENT_STAGE）
 
-> **当前阶段**：**P0–P6.9 + P7 + P8.1 + P8.1.5 + P8.1.6 全部交付（纯 Rust 单二进制 `bob-pilot.exe`：AI 光标/橙球继续/后台 CDP + 实时纠偏 + 线上表格剪贴板 TSV 极速通道 + MCP `initialize.instructions` 与 `init` 一键部署）**
+> **当前阶段**：**P0–P6.9 + P7 + P8.1 + P8.1.5–P8.1.7 全部交付（纯 Rust 单二进制 `bob-pilot.exe`：AI 光标/橙球继续/后台 CDP + 实时纠偏 + 表格 TSV 极速通道 + MCP `instructions` + Bob 风格双标签右键设置面板）**
 
 ## 1. 已完成里程碑
 
@@ -74,6 +74,11 @@
   - `rust/src/mcp.rs` + `rust/src/cdp.rs` + `rust/src/main.rs`：新增 MCP `initialize.instructions` 协议级使用铁律、`pilot_clipboard_read_text`（工具总数 `23`）、错误 `hint` 自纠偏提示、`SKILL.md` 自动生成、以及 `bob-pilot init` 新机幂等初始化命令（自安装到 `%LOCALAPPDATA%\bob-pilot\bin\bob-pilot.exe` + 默认安全规则 + 区分零 Key MCP 模式与独立桌宠模式）
   - `rust/src/hud.rs`：右键菜单新增「复制给 AI 接入说明」；`scripts/build-rs.ps1` 构建自动同步稳定安装路径
   - 单测：**39/39 通过（0 warnings）**
+- `[x]` **P8.1.7（Bob 风格纯 Rust 双标签右键菜单与模型/API 设置面板）**：
+  - `rust/src/settings_panel.rs`：移除原生 Win32 `TrackPopupMenu`，改为与 `bob-bot/gateway/public/index.html` 明暗配色 Token 一致的纯软件 SDF 圆角弹出面板（零 WebView2、零新 crate），含「**快捷控制**」（继续暂停任务横幅、当前大脑卡片、权限/微信/资源分段选择器、3 个平滑 Toggle Switch、2×2 快捷操作格、急停与退出）和「**模型与 API**」（DeepSeek / OpenAI / Gemini / 自定义预设、模型 ID / Base URL / 密码掩码 API Key、一键引用 `env:` 环境变量、备用模型开关、立即生效保存按钮）
+  - `rust/src/brain.rs`：新增 `save_brain_config_update` / `load_brain_config_view` / `load_provider_slot_hint`——按服务商独立槽位保存 Key，切换不丢旧 Key，UI 层绝不回传明文密钥
+  - `rust/src/hud.rs`：通过无锁队列 + `WM_PANEL_CMD` 解耦面板与 `HUD_STATE`，彻底杜绝 `RefCell` 重入
+  - 单测：**42/42 通过（0 warnings）**
 
 ## 2. 立即体验
 

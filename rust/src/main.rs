@@ -6,6 +6,7 @@ mod hud;
 mod ipc;
 mod mcp;
 mod safety;
+mod settings_panel;
 mod state;
 mod win32_desktop;
 

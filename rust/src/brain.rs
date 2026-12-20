@@ -2,8 +2,8 @@
 
 use crate::safety::{ActionGate, ActionRequest, DesktopWriterLock, KillSwitch};
 use crate::state::{
-    atomic_write_json, load_agents_md, load_prefs, lookup_projects_readonly, now_unix_secs,
-    read_budget_status, resolve_allowlisted_env_key, sanitize_text, AuditLogger,
+    atomic_write_json, detect_env_api_keys, load_agents_md, load_prefs, lookup_projects_readonly,
+    now_unix_secs, read_budget_status, resolve_allowlisted_env_key, sanitize_text, AuditLogger,
 };
 use crate::win32_desktop::{
     compute_ahash_hex, compute_roi_changed, downscale_rgb_bilinear, encode_png_rgb,
@@ -222,6 +222,197 @@ impl BrainConfig {
             format!("{b}/chat/completions")
         }
     }
+}
+
+pub fn provider_preset(provider: &str) -> (&'static str, &'static str) {
+    match provider.trim().to_lowercase().as_str() {
+        "deepseek" => ("deepseek-flash", "https://api.deepseek.com/v1"),
+        "openai" => ("gpt-6.1-terra", "https://api.openai.com/v1"),
+        "gemini" => (
+            "gemini-helium",
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+        ),
+        _ => ("", ""),
+    }
+}
+
+fn mask_key_hint(raw: &str) -> String {
+    let t = raw.trim();
+    if t.is_empty() {
+        return String::new();
+    }
+    if t.starts_with("env:") {
+        return t.to_string();
+    }
+    let chars: Vec<char> = t.chars().collect();
+    if chars.len() <= 8 {
+        "已保存".to_string()
+    } else {
+        let prefix: String = chars.iter().take(5).collect();
+        format!("{prefix}…")
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct BrainConfigView {
+    pub provider: String,
+    pub model: String,
+    pub base_url: String,
+    pub has_key: bool,
+    pub key_hint: String,
+    pub allow_fallback: bool,
+    pub env_keys: Vec<String>,
+}
+
+pub fn load_provider_slot_hint(state_root: &Path, provider: &str, base_url: &str) -> (bool, String) {
+    let path = state_root.join("brain_config.json");
+    let raw = fs::read_to_string(&path).unwrap_or_default();
+    let val: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+    let prov = provider.trim().to_lowercase();
+    let clean_base = base_url.trim().trim_end_matches('/');
+    let slot = format!("{prov}@{}", origin_of(clean_base));
+    if let Some(obj) = val.as_object() {
+        if let Some(slot_raw) = obj
+            .get("provider_keys")
+            .and_then(|v| v.as_object())
+            .and_then(|pk| pk.get(&slot))
+            .and_then(|v| v.as_str())
+        {
+            if !slot_raw.trim().is_empty() {
+                let resolved = BrainConfig::resolve_key_field(slot_raw);
+                if !resolved.is_empty() {
+                    return (true, mask_key_hint(slot_raw));
+                }
+            }
+        }
+        let cur_prov = obj
+            .get("provider")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_lowercase();
+        let cur_base = obj
+            .get("base_url")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim_end_matches('/');
+        if cur_prov == prov && origin_of(cur_base) == origin_of(clean_base) {
+            if let Some(top_raw) = obj.get("api_key").and_then(|v| v.as_str()) {
+                if !top_raw.trim().is_empty() {
+                    let resolved = BrainConfig::resolve_key_field(top_raw);
+                    if !resolved.is_empty() {
+                        return (true, mask_key_hint(top_raw));
+                    }
+                }
+            }
+        }
+    }
+    (false, String::new())
+}
+
+pub fn load_brain_config_view(state_root: &Path) -> BrainConfigView {
+    let cfg = BrainConfig::load(state_root);
+    let (slot_has, slot_hint) = load_provider_slot_hint(state_root, &cfg.provider, &cfg.base_url);
+    let (has_key, key_hint) = if slot_has {
+        (true, slot_hint)
+    } else if !cfg.api_key.is_empty() {
+        (true, mask_key_hint(&cfg.api_key))
+    } else {
+        (false, String::new())
+    };
+    BrainConfigView {
+        provider: cfg.provider,
+        model: cfg.model,
+        base_url: cfg.base_url,
+        has_key,
+        key_hint,
+        allow_fallback: cfg.allow_fallback,
+        env_keys: detect_env_api_keys(),
+    }
+}
+
+pub fn save_brain_config_update(
+    state_root: &Path,
+    provider: &str,
+    model: &str,
+    base_url: &str,
+    new_api_key: &str,
+    allow_fallback: bool,
+) -> Result<BrainConfigView, String> {
+    let prov = provider.trim().to_lowercase();
+    if prov.is_empty() {
+        return Err("请选择服务商".to_string());
+    }
+    let clean_model = model.trim();
+    if clean_model.is_empty() {
+        return Err("模型 ID 不能为空".to_string());
+    }
+    let clean_base = base_url.trim().trim_end_matches('/');
+    if !(clean_base.starts_with("https://") || clean_base.starts_with("http://")) {
+        return Err("Base URL 须以 https:// 或 http:// 开头".to_string());
+    }
+    let _ = parse_http_url(clean_base)?;
+
+    let path = state_root.join("brain_config.json");
+    let raw = fs::read_to_string(&path).unwrap_or_default();
+    let mut obj = serde_json::from_str::<Value>(&raw)
+        .ok()
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+
+    // Preserve previous provider's top-level api_key in its own slot before switching.
+    let old_prov = obj
+        .get("provider")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_lowercase();
+    let old_base = obj
+        .get("base_url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim_end_matches('/')
+        .to_string();
+    let old_top_key = obj
+        .get("api_key")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+
+    let mut slots = obj
+        .get("provider_keys")
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+
+    if !old_prov.is_empty() && !old_base.is_empty() && !old_top_key.is_empty() {
+        let old_slot = format!("{old_prov}@{}", origin_of(&old_base));
+        slots.entry(old_slot).or_insert_with(|| json!(old_top_key));
+    }
+
+    let new_slot = format!("{prov}@{}", origin_of(clean_base));
+    let key_input = new_api_key.trim();
+    let effective_raw_key = if !key_input.is_empty() {
+        slots.insert(new_slot.clone(), json!(key_input));
+        key_input.to_string()
+    } else {
+        slots
+            .get(&new_slot)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
+
+    obj.insert("provider".to_string(), json!(prov));
+    obj.insert("model".to_string(), json!(clean_model));
+    obj.insert("base_url".to_string(), json!(clean_base));
+    obj.insert("api_key".to_string(), json!(effective_raw_key));
+    obj.insert("supports_vision".to_string(), json!(true));
+    obj.insert("allow_fallback".to_string(), json!(allow_fallback));
+    obj.insert("provider_keys".to_string(), Value::Object(slots));
+
+    atomic_write_json(&path, &Value::Object(obj))?;
+    Ok(load_brain_config_view(state_root))
 }
 
 pub fn compute_usage_cost_with_cache(
@@ -1681,5 +1872,52 @@ mod tests {
         assert!(hist[0].0.contains("kdocs"));
         assert!(hist[0].1.contains("任务已暂停等待用户继续"));
         assert!(hist[0].1.contains("desktop_click"));
+    }
+
+    #[test]
+    fn brain_config_save_preserves_multi_provider_slots_and_masks_hints() {
+        let td = tempfile::tempdir().unwrap();
+        let v1 = save_brain_config_update(
+            td.path(),
+            "deepseek",
+            "deepseek-flash",
+            "https://api.deepseek.com/v1",
+            "sk-ds-secret123456789",
+            false,
+        )
+        .unwrap();
+        assert!(v1.has_key);
+        assert_eq!(v1.provider, "deepseek");
+        assert!(!v1.key_hint.contains("secret123456789"));
+
+        // Switch to OpenAI with its own key.
+        let v2 = save_brain_config_update(
+            td.path(),
+            "openai",
+            "gpt-6.1-terra",
+            "https://api.openai.com/v1",
+            "sk-oa-another987654321",
+            true,
+        )
+        .unwrap();
+        assert_eq!(v2.provider, "openai");
+        assert!(v2.has_key && v2.allow_fallback);
+
+        // Switch back to DeepSeek leaving key blank: old DeepSeek slot is restored intact!
+        let v3 = save_brain_config_update(
+            td.path(),
+            "deepseek",
+            "deepseek-flash",
+            "https://api.deepseek.com/v1",
+            "",
+            false,
+        )
+        .unwrap();
+        assert_eq!(v3.provider, "deepseek");
+        assert!(v3.has_key);
+        assert!(v3.key_hint.starts_with("sk-ds"));
+        assert!(!v3.key_hint.contains("secret123456789"));
+        let oa_slot = load_provider_slot_hint(td.path(), "openai", "https://api.openai.com/v1");
+        assert!(oa_slot.0 && oa_slot.1.starts_with("sk-oa"));
     }
 }
