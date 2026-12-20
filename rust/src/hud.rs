@@ -43,6 +43,14 @@ pub fn send_btn_circle(input_w: i32, input_h: i32, scale: f32) -> (f32, f32, f32
     (input_w as f32 - cap_r, cap_r, r)
 }
 
+/// Pure geometry helper: returns `(cx, cy, r)` for the microphone button sitting immediately
+/// to the left of `send_btn_circle` with symmetric spacing.
+pub fn mic_btn_circle(input_w: i32, input_h: i32, scale: f32) -> (f32, f32, f32) {
+    let (scx, scy, sr) = send_btn_circle(input_w, input_h, scale);
+    let gap = (6.0 * scale.max(0.8)).round();
+    (scx - sr * 2.0 - gap, scy, sr)
+}
+
 /// Pure helper: compute remaining quota ratio in `[0.0, 1.0]`.
 pub fn quota_remaining_ratio(spend_usd: f64, cap_usd: f64) -> f32 {
     if !cap_usd.is_finite() || cap_usd <= 0.0 {
@@ -424,7 +432,7 @@ fn draw_side_button(
 }
 
 /// Pure software SDF anti-aliased BGRA renderer for the capsule input pill,
-/// its smooth border, and the mathematically centered concentric circular `↑` / `■` button.
+/// its smooth border, the microphone button, and the concentric circular `↑` / `■` button.
 #[allow(clippy::too_many_arguments)]
 pub fn render_input_pill(
     buf: &mut [u8],
@@ -436,6 +444,9 @@ pub fn render_input_pill(
     is_stop: bool,
     has_text: bool,
     btn_hovered: bool,
+    mic_hovered: bool,
+    is_recording: bool,
+    is_transcribing: bool,
 ) {
     let wi = w as usize;
     let hi = h as usize;
@@ -482,6 +493,19 @@ pub fn render_input_pill(
     let border_w = if active { 1.6 * s.min(1.5) } else { 1.1 };
     let border_mid = cap_r - 1.25 - border_w * 0.5;
     let (bcx, bcy, br) = send_btn_circle(w as i32, h as i32, scale);
+    let (mcx, mcy, mr) = mic_btn_circle(w as i32, h as i32, scale);
+
+    let (mic_bg_r, mic_bg_g, mic_bg_b, mic_bg_a, mic_gl_r, mic_gl_g, mic_gl_b) = if is_recording {
+        (239.0f32, 68.0f32, 68.0f32, 1.0f32, 255.0f32, 255.0f32, 255.0f32)
+    } else if is_transcribing {
+        (75.0, 125.0, 255.0, 1.0, 255.0, 255.0, 255.0)
+    } else if mic_hovered {
+        if dark_mode { (56.0, 66.0, 88.0, 1.0, 241.0, 245.0, 249.0) } else { (222.0, 229.0, 240.0, 1.0, 23.0, 28.0, 40.0) }
+    } else if dark_mode {
+        (44.0, 54.0, 72.0, 0.0, 184.0, 196.0, 214.0)
+    } else {
+        (226.0, 232.0, 240.0, 0.0, 71.0, 85.0, 105.0)
+    };
 
     // Stop rounded-square glyph geometry (centered at bcx, bcy)
     let sq_half = br * 0.32;
@@ -510,6 +534,55 @@ pub fn render_input_pill(
                 r = bd_r * bd_cov + r * inv;
                 g = bd_g * bd_cov + g * inv;
                 b = bd_b * bd_cov + b * inv;
+            }
+
+            // Microphone circular button & vector SDF mic glyph
+            let mdist = ((fx - mcx).powi(2) + (fy - mcy).powi(2)).sqrt();
+            if mdist <= mr + 1.5 {
+                if mic_bg_a > 0.0 {
+                    let mcov = (mr + 0.5 - mdist).clamp(0.0, 1.0) * mic_bg_a;
+                    if mcov > 0.0 {
+                        let inv = 1.0 - mcov;
+                        r = mic_bg_r * mcov + r * inv;
+                        g = mic_bg_g * mcov + g * inv;
+                        b = mic_bg_b * mcov + b * inv;
+                    }
+                }
+                // Capsule head (vertical rounded pill)
+                let cap_hw = mr * 0.17;
+                let cap_hh = mr * 0.21;
+                let head_cy = mcy - mr * 0.14;
+                let hdx = (fx - mcx).abs();
+                let hdy = (fy - head_cy).abs() - cap_hh;
+                let head_sd = hdx.hypot(hdy.max(0.0)) + hdx.max(hdy).min(0.0) - cap_hw;
+                let stroke = (0.95 * s).clamp(0.85, 1.55);
+                let head_cov = if is_recording || is_transcribing {
+                    (0.55 - head_sd).clamp(0.0, 1.0)
+                } else {
+                    (stroke * 0.55 + 0.45 - (head_sd).abs()).clamp(0.0, 1.0)
+                };
+                // U-cradle arc below head
+                let arc_r = mr * 0.34;
+                let arc_cy = head_cy + mr * 0.08;
+                let ad = ((fx - mcx).powi(2) + (fy - arc_cy).powi(2)).sqrt();
+                let arc_cov = if fy >= arc_cy - 0.5 {
+                    (stroke * 0.55 + 0.45 - (ad - arc_r).abs()).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                // Vertical stand + horizontal base
+                let stem_top = arc_cy + arc_r;
+                let base_y = mcy + mr * 0.44;
+                let d_stem = dist_to_segment(fx, fy, mcx, stem_top, mcx, base_y);
+                let d_base = dist_to_segment(fx, fy, mcx - mr * 0.22, base_y, mcx + mr * 0.22, base_y);
+                let stand_cov = (stroke * 0.55 + 0.45 - d_stem.min(d_base)).clamp(0.0, 1.0);
+                let g_cov = head_cov.max(arc_cov).max(stand_cov);
+                if g_cov > 0.0 {
+                    let inv = 1.0 - g_cov;
+                    r = mic_gl_r * g_cov + r * inv;
+                    g = mic_gl_g * g_cov + g * inv;
+                    b = mic_gl_b * g_cov + b * inv;
+                }
             }
 
             // Concentric circular button with analytical SDF AA
@@ -754,6 +827,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
     enum HudUiEvent {
         Progress { seq: u64, text: String },
         Finished { seq: u64, reply: AgentReply, updated_hist: Vec<(String, String)> },
+        VoiceTranscript { text: String },
+        VoiceError { message: String },
     }
 
     struct HudState {
@@ -786,6 +861,11 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         close_hovered: bool,
         input_active: bool,
         send_hovered: bool,
+        mic_hovered: bool,
+        is_recording: bool,
+        is_transcribing: bool,
+        voice_stop_flag: Option<Arc<AtomicBool>>,
+        voice_cancel_flag: Option<Arc<AtomicBool>>,
         reply_chrome_alpha: f32,
         quota_hovered: bool,
         copy_hovered: bool,
@@ -1197,7 +1277,11 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         HUD_STATE.with(|cell| {
             let Ok(b) = cell.try_borrow() else { return; };
             let Some(st) = b.as_ref() else { return; };
-            let cue = if st.is_working {
+            let cue = if st.is_recording {
+                "正在聆听… 说完停顿或再点麦克风发送"
+            } else if st.is_transcribing {
+                "正在识别语音…"
+            } else if st.is_working {
                 if st.working_text.is_empty() {
                     "运行中 · 直接输入可随时纠偏…"
                 } else {
@@ -1208,7 +1292,9 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             } else {
                 "问点什么…"
             };
-            let color = if st.is_working {
+            let color = if st.is_recording {
+                rgb(239, 68, 68)
+            } else if st.is_transcribing || st.is_working {
                 if st.dark_mode { rgb(126, 184, 255) } else { rgb(37, 99, 235) }
             } else if st.paused_task_prompt.is_some() {
                 if st.dark_mode { rgb(251, 191, 36) } else { rgb(180, 83, 9) }
@@ -1260,7 +1346,12 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                         let mut hide = None;
                         if let Ok(mut b) = cell.try_borrow_mut() {
                             if let Some(st) = b.as_mut() {
-                                if st.is_working {
+                                if st.is_recording {
+                                    if let Some(vc) = &st.voice_cancel_flag {
+                                        vc.store(true, Ordering::Relaxed);
+                                    }
+                                    st.is_recording = false;
+                                } else if st.is_working {
                                     if let Some(c) = &st.cancel_flag {
                                         c.store(true, Ordering::Relaxed);
                                     }
@@ -1344,12 +1435,15 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                         st.is_working && edit_empty,
                         !edit_empty,
                         st.send_hovered,
+                        st.mic_hovered,
+                        st.is_recording,
+                        st.is_transcribing,
                     ))
                 });
                 if w > 0 && h > 0 {
-                    if let Some((scale, dark_mode, active, is_stop, has_text, btn_hovered)) = params {
+                    if let Some((scale, dark_mode, active, is_stop, has_text, btn_hovered, mic_hovered, is_rec, is_tr)) = params {
                         let mut buf = vec![0u8; (w * h * 4) as usize];
-                        render_input_pill(&mut buf, w, h, scale, dark_mode, active, is_stop, has_text, btn_hovered);
+                        render_input_pill(&mut buf, w, h, scale, dark_mode, active, is_stop, has_text, btn_hovered, mic_hovered, is_rec, is_tr);
                         let mem_dc = CreateCompatibleDC(hdc);
                         let bmi = BITMAPINFO {
                             bmiHeader: BITMAPINFOHEADER {
@@ -1402,7 +1496,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             }
             WM_SETCURSOR => {
                 let hovered = HUD_STATE.with(|c| {
-                    c.try_borrow().ok().and_then(|b| b.as_ref().map(|s| s.send_hovered)).unwrap_or(false)
+                    c.try_borrow().ok().and_then(|b| b.as_ref().map(|s| s.send_hovered || s.mic_hovered)).unwrap_or(false)
                 });
                 let cur = LoadCursorW(std::ptr::null_mut(), if hovered { IDC_HAND } else { IDC_ARROW });
                 SetCursor(cur);
@@ -1411,10 +1505,39 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             WM_LBUTTONDOWN => {
                 let x = (lparam & 0xFFFF) as i16 as i32;
                 let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
-                let action = HUD_STATE.with(|cell| {
-                    let b = cell.try_borrow().ok()?;
-                    let st = b.as_ref()?;
+                enum InputClick {
+                    FocusEdit(HWND),
+                    Submit(String),
+                    CancelWork(Arc<AtomicBool>),
+                    StopVoice(Arc<AtomicBool>),
+                    StartVoice { root: std::path::PathBuf, orb_raw: isize, q: Arc<Mutex<VecDeque<HudUiEvent>>>, edit_h: HWND, input_h: HWND },
+                    None,
+                }
+                let act = HUD_STATE.with(|cell| {
+                    let mut b = cell.try_borrow_mut().ok()?;
+                    let st = b.as_mut()?;
                     let bc = send_btn_circle(st.input_w, st.input_h, st.scale);
+                    let mc = mic_btn_circle(st.input_w, st.input_h, st.scale);
+                    if pt_in_circle(x as f32, y as f32, mc) {
+                        if st.is_recording {
+                            if let Some(sf) = &st.voice_stop_flag {
+                                st.is_recording = false;
+                                st.is_transcribing = true;
+                                return Some(InputClick::StopVoice(sf.clone()));
+                            }
+                            return Some(InputClick::None);
+                        }
+                        if st.is_transcribing {
+                            return Some(InputClick::None);
+                        }
+                        return Some(InputClick::StartVoice {
+                            root: st.state_root.clone(),
+                            orb_raw: st.orb_hwnd as isize,
+                            q: st.event_queue.clone(),
+                            edit_h: st.edit_hwnd,
+                            input_h: st.input_hwnd,
+                        });
+                    }
                     if pt_in_circle(x as f32, y as f32, bc) {
                         let len = GetWindowTextLengthW(st.edit_hwnd);
                         let txt = if len > 0 {
@@ -1424,22 +1547,81 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                         } else {
                             String::new()
                         };
-                        return Some((true, txt, st.is_working, st.cancel_flag.clone(), st.edit_hwnd));
-                    }
-                    Some((false, String::new(), false, None, st.edit_hwnd))
-                });
-                if let Some((is_btn, text, working, cancel, edit_h)) = action {
-                    if is_btn {
-                        if !text.trim().is_empty() {
-                            submit_prompt(text);
-                        } else if working {
-                            if let Some(c) = cancel {
-                                c.store(true, Ordering::Relaxed);
+                        if !txt.trim().is_empty() {
+                            return Some(InputClick::Submit(txt));
+                        } else if st.is_working {
+                            if let Some(c) = &st.cancel_flag {
+                                return Some(InputClick::CancelWork(c.clone()));
                             }
                         }
-                    } else {
-                        SetForegroundWindow(hwnd);
-                        SetFocus(edit_h);
+                        return Some(InputClick::None);
+                    }
+                    Some(InputClick::FocusEdit(st.edit_hwnd))
+                });
+                if let Some(a) = act {
+                    match a {
+                        InputClick::None => {}
+                        InputClick::FocusEdit(edit_h) => {
+                            SetForegroundWindow(hwnd);
+                            SetFocus(edit_h);
+                        }
+                        InputClick::Submit(txt) => submit_prompt(txt),
+                        InputClick::CancelWork(c) => c.store(true, Ordering::Relaxed),
+                        InputClick::StopVoice(sf) => {
+                            sf.store(true, Ordering::Relaxed);
+                            let inv = HUD_STATE.with(|c| c.try_borrow().ok().and_then(|b| b.as_ref().map(|s| (s.edit_hwnd, s.input_hwnd))));
+                            if let Some((eh, ih)) = inv {
+                                InvalidateRect(eh, std::ptr::null(), 1);
+                                InvalidateRect(ih, std::ptr::null(), 0);
+                            }
+                        }
+                        InputClick::StartVoice { root, orb_raw, q, edit_h, input_h } => {
+                            match crate::brain::resolve_voice_backend(&root) {
+                                crate::brain::VoiceBackend::SystemDictation => {
+                                    // Zero-cost fallback: launch Windows built-in Win+H dictation directly into edit_hwnd.
+                                    SetForegroundWindow(hwnd);
+                                    SetFocus(edit_h);
+                                    let ks_tmp = KillSwitch::new(&root);
+                                    let _ = crate::win32_desktop::press_hotkey(
+                                        &["win".to_string(), "h".to_string()],
+                                        Some(hwnd as isize),
+                                        &ks_tmp,
+                                        None,
+                                    );
+                                }
+                                _ => {
+                                    let sf = Arc::new(AtomicBool::new(false));
+                                    let cf = Arc::new(AtomicBool::new(false));
+                                    HUD_STATE.with(|c| {
+                                        if let Ok(mut b) = c.try_borrow_mut() {
+                                            if let Some(st) = b.as_mut() {
+                                                st.is_recording = true;
+                                                st.is_transcribing = false;
+                                                st.voice_stop_flag = Some(sf.clone());
+                                                st.voice_cancel_flag = Some(cf.clone());
+                                            }
+                                        }
+                                    });
+                                    InvalidateRect(edit_h, std::ptr::null(), 1);
+                                    InvalidateRect(input_h, std::ptr::null(), 0);
+                                    std::thread::spawn(move || {
+                                        let ev = match crate::voice::record_voice_wav(&sf, &cf, 25) {
+                                            Ok(wav) => match crate::voice::transcribe_wav(&root, &wav) {
+                                                Ok(text) => HudUiEvent::VoiceTranscript { text },
+                                                Err(e) => HudUiEvent::VoiceError { message: e },
+                                            },
+                                            Err(e) => HudUiEvent::VoiceError { message: e },
+                                        };
+                                        if let Ok(mut guard) = q.lock() {
+                                            guard.push_back(ev);
+                                        }
+                                        unsafe {
+                                            PostMessageW(orb_raw as HWND, WM_HUD_EVENT, 0, 0);
+                                        }
+                                    });
+                                }
+                            }
+                        }
                     }
                 }
                 0
@@ -1702,10 +1884,43 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 let mut inv_input: Option<(HWND, HWND)> = None;
                 let mut finished: Option<ReplyFinished> = None;
                 let mut save_hist: Option<(std::path::PathBuf, Vec<(String, String)>)> = None;
+                let mut voice_submit: Option<String> = None;
                 HUD_STATE.with(|cell| {
                     if let Some(st) = cell.borrow_mut().as_mut() {
                         for ev in events {
                             match ev {
+                                HudUiEvent::VoiceTranscript { text } => {
+                                    st.is_recording = false;
+                                    st.is_transcribing = false;
+                                    st.voice_stop_flag = None;
+                                    st.voice_cancel_flag = None;
+                                    inv_input = Some((st.edit_hwnd, st.input_hwnd));
+                                    voice_submit = Some(text);
+                                }
+                                HudUiEvent::VoiceError { message } => {
+                                    st.is_recording = false;
+                                    st.is_transcribing = false;
+                                    st.voice_stop_flag = None;
+                                    st.voice_cancel_flag = None;
+                                    inv_input = Some((st.edit_hwnd, st.input_hwnd));
+                                    if message != "cancelled" {
+                                        st.last_reply_text = message.clone();
+                                        st.reply_scroll_y = 0;
+                                        st.reply_chrome_alpha = 0.0;
+                                        st.reply_fade_alpha = 236.0;
+                                        st.reply_auto_hide_secs = 5;
+                                        st.reply_shown_at = Some(Instant::now());
+                                        st.reply_visible = true;
+                                        finished = Some(ReplyFinished {
+                                            reply_hwnd: st.reply_hwnd,
+                                            font_ui: st.font_ui,
+                                            body: message,
+                                            reply_w: st.reply_w,
+                                            scale: st.scale,
+                                            state_root: st.state_root.clone(),
+                                        });
+                                    }
+                                }
                                 HudUiEvent::Progress { seq, text } => {
                                     if seq == st.request_seq {
                                         // Latest single live action only (never concatenate step chain).
@@ -1781,6 +1996,9 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     ShowWindow(f.reply_hwnd, SW_SHOWNOACTIVATE);
                     InvalidateRect(f.reply_hwnd, std::ptr::null(), 1);
                     UpdateWindow(f.reply_hwnd);
+                }
+                if let Some(vtxt) = voice_submit {
+                    submit_prompt(vtxt);
                 }
                 0
             }
@@ -1888,16 +2106,22 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                     || focused
                                     || has_text
                                     || st.is_working
+                                    || st.is_recording
+                                    || st.is_transcribing
                                     || st.reply_visible
                                     || st.menu_open;
-                                let next_active = over_input || focused || st.is_working;
+                                let next_active = over_input || focused || st.is_working || st.is_recording || st.is_transcribing;
                                 let bc = send_btn_circle(st.input_w, st.input_h, st.scale);
+                                let mc = mic_btn_circle(st.input_w, st.input_h, st.scale);
                                 let next_send_hover = over_input
                                     && pt_in_circle((cur.x - in_rc.left) as f32, (cur.y - in_rc.top) as f32, bc);
+                                let next_mic_hover = over_input
+                                    && pt_in_circle((cur.x - in_rc.left) as f32, (cur.y - in_rc.top) as f32, mc);
                                 let active_changed = next_active != st.input_active;
-                                let hover_changed = next_send_hover != st.send_hovered;
+                                let hover_changed = next_send_hover != st.send_hovered || next_mic_hover != st.mic_hovered;
                                 st.input_active = next_active;
                                 st.send_hovered = next_send_hover;
+                                st.mic_hovered = next_mic_hover;
 
                                 if keep_input {
                                     st.input_idle_since = None;
@@ -2600,10 +2824,10 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             wide("Microsoft YaHei UI").as_ptr(),
         );
 
-        let (bcx, _, br) = send_btn_circle(input_w, input_h, scale);
+        let (mcx, _, mr) = mic_btn_circle(input_w, input_h, scale);
         let edit_left = (18.0 * scale).round() as i32;
         let edit_h = (22.0 * scale).round() as i32;
-        let edit_w = ((bcx - br) as i32 - edit_left - (10.0 * scale).round() as i32).max(40);
+        let edit_w = ((mcx - mr) as i32 - edit_left - (8.0 * scale).round() as i32).max(40);
 
         let edit_hwnd = CreateWindowExW(
             0,
@@ -2662,6 +2886,11 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             close_hovered: false,
             input_active: false,
             send_hovered: false,
+            mic_hovered: false,
+            is_recording: false,
+            is_transcribing: false,
+            voice_stop_flag: None,
+            voice_cancel_flag: None,
             reply_chrome_alpha: 0.0,
             quota_hovered: false,
             copy_hovered: false,
@@ -2825,14 +3054,29 @@ mod tests {
         assert!((gap_top - gap_right).abs() < 0.01);
 
         let mut buf = vec![0u8; (iw * ih * 4) as usize];
-        render_input_pill(&mut buf, iw as u32, ih as u32, s, true, true, true, false, false);
+        render_input_pill(&mut buf, iw as u32, ih as u32, s, true, true, true, false, false, false, false, false);
         let idx = ((bcy as usize) * iw as usize + bcx as usize) * 4;
         // Center of stop square glyph is bright white.
         assert!(buf[idx] > 200 && buf[idx + 1] > 200 && buf[idx + 2] > 200);
 
-        render_input_pill(&mut buf, iw as u32, ih as u32, s, true, true, false, true, false);
+        render_input_pill(&mut buf, iw as u32, ih as u32, s, true, true, false, true, false, false, false, false);
         // Center of send arrow stem is bright white.
         assert!(buf[idx] > 200 && buf[idx + 1] > 200 && buf[idx + 2] > 200);
+    }
+
+    #[test]
+    fn mic_btn_circle_sits_left_of_send_without_overlap() {
+        let (iw, ih, s) = (525i32, 64i32, 1.5f32);
+        let (scx, _, sr) = send_btn_circle(iw, ih, s);
+        let (mcx, mcy, mr) = mic_btn_circle(iw, ih, s);
+        assert!(mcx + mr < scx - sr);
+        assert!((mr - sr).abs() < 0.01);
+
+        let mut buf = vec![0u8; (iw * ih * 4) as usize];
+        render_input_pill(&mut buf, iw as u32, ih as u32, s, true, true, false, false, false, false, true, false);
+        let idx = ((mcy as usize) * iw as usize + mcx as usize) * 4;
+        // Recording state fills mic circle with red/white center (high R).
+        assert!(buf[idx + 2] > 220);
     }
 
     #[test]

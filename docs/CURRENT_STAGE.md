@@ -1,6 +1,6 @@
 # BobPilot — 当前阶段与施工合同（CURRENT_STAGE）
 
-> **当前阶段**：**P0–P6.9 + P7 + P8.1 + P8.1.5–P8.1.7 全部交付（纯 Rust 单二进制 `bob-pilot.exe`：AI 光标/橙球继续/后台 CDP + 实时纠偏 + 表格 TSV 极速通道 + MCP `instructions` + Bob 风格双标签右键设置面板）**
+> **当前阶段**：**P0–P6.9 + P7 + P8.1 + P8.1.5–P8.1.8 全部交付（纯 Rust 单二进制 `bob-pilot.exe`：AI 光标/橙球继续/后台 CDP + 实时纠偏 + 表格 TSV 极速通道 + Bob 风格双标签面板 + 原生语音输入）**
 
 ## 1. 已完成里程碑
 
@@ -79,6 +79,11 @@
   - `rust/src/brain.rs`：新增 `save_brain_config_update` / `load_brain_config_view` / `load_provider_slot_hint`——按服务商独立槽位保存 Key，切换不丢旧 Key，UI 层绝不回传明文密钥
   - `rust/src/hud.rs`：通过无锁队列 + `WM_PANEL_CMD` 解耦面板与 `HUD_STATE`，彻底杜绝 `RefCell` 重入
   - 单测：**42/42 通过（0 warnings）**
+- `[x]` **P8.1.8（纯 Rust 原生语音输入入口 + 无损热替换构建）**：
+  - `rust/src/voice.rs`：零新增 crate，直调 `winmm.dll` 采集 16kHz 单声道 PCM16 音频，内置 RMS 静音自动断句（说话后停顿 1.4s 自动结束）；自动复用用户已配的 OpenAI Whisper / Gemini 音频槽位转写；若仅配 DeepSeek 或未配 Key，则自动零成本唤起 Windows 原生 `Win+H` 语音听写
+  - `rust/src/hud.rs`：胶囊输入框发送键左侧新增对称 SDF 矢量麦克风按钮（待机/悬停/红灯聆听/蓝灯识别），转写完成后直接发送（任务运行中自动作为实时纠偏注入）
+  - `scripts/build-rs.ps1`：改为 Windows 同目录无损热替换，严禁强杀在线 MCP 会话
+  - 单测：**47/47 通过（0 warnings）**
 
 ## 2. 立即体验
 

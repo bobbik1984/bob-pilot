@@ -486,11 +486,73 @@ pub fn build_chat_payload(cfg: &BrainConfig, messages: &[Value], tools: &[Value]
     Value::Object(obj)
 }
 
+#[derive(Debug, Clone)]
+pub enum VoiceBackend {
+    OpenAi { base_url: String, api_key: String },
+    Gemini { base_url: String, model: String, api_key: String },
+    SystemDictation,
+}
+
+/// Resolves the best voice transcription backend from user-configured `brain_config.json`
+/// (NEVER reads `.env`). Falls back cleanly to Windows built-in `Win+H` dictation when only
+/// DeepSeek or no OpenAI/Gemini key is configured.
+pub fn resolve_voice_backend(state_root: &Path) -> VoiceBackend {
+    let cfg = BrainConfig::load(state_root);
+    if cfg.provider == "openai" && !cfg.api_key.is_empty() {
+        return VoiceBackend::OpenAi {
+            base_url: cfg.base_url,
+            api_key: cfg.api_key,
+        };
+    }
+    if cfg.provider == "gemini" && !cfg.api_key.is_empty() {
+        return VoiceBackend::Gemini {
+            base_url: cfg.base_url,
+            model: cfg.model,
+            api_key: cfg.api_key,
+        };
+    }
+
+    let path = state_root.join("brain_config.json");
+    let raw = fs::read_to_string(&path).unwrap_or_default();
+    let val: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+    if let Some(slots) = val.get("provider_keys").and_then(|v| v.as_object()) {
+        for (slot, k_val) in slots {
+            let Some(raw_k) = k_val.as_str() else { continue; };
+            let resolved = BrainConfig::resolve_key_field(raw_k);
+            if resolved.is_empty() {
+                continue;
+            }
+            if let Some(base) = slot.strip_prefix("openai@") {
+                return VoiceBackend::OpenAi {
+                    base_url: format!("{}/v1", base.trim_end_matches('/')),
+                    api_key: resolved,
+                };
+            }
+        }
+        for (slot, k_val) in slots {
+            let Some(raw_k) = k_val.as_str() else { continue; };
+            let resolved = BrainConfig::resolve_key_field(raw_k);
+            if resolved.is_empty() {
+                continue;
+            }
+            if let Some(base) = slot.strip_prefix("gemini@") {
+                return VoiceBackend::Gemini {
+                    base_url: format!("{}/v1beta/openai", base.trim_end_matches('/')),
+                    model: "gemini-helium".to_string(),
+                    api_key: resolved,
+                };
+            }
+        }
+    }
+    VoiceBackend::SystemDictation
+}
+
 #[cfg(windows)]
-pub fn winhttp_post_json(
+pub fn winhttp_post_bytes(
     url: &str,
     api_key: &str,
-    body: &Value,
+    content_type: &str,
+    body_bytes: &[u8],
     timeout_ms: i32,
 ) -> Result<(u16, String), String> {
     use windows_sys::Win32::Networking::WinHttp::{
@@ -502,7 +564,6 @@ pub fn winhttp_post_json(
     };
 
     let parsed = parse_http_url(url)?;
-    let body_bytes = serde_json::to_vec(body).map_err(|e| format!("serialize body: {e}"))?;
     let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
 
     let agent_w = wide("BobPilot/0.2");
@@ -510,7 +571,7 @@ pub fn winhttp_post_json(
     let method_w = wide("POST");
     let path_w = wide(&parsed.path);
     let headers_w = wide(&format!(
-        "Content-Type: application/json\r\nAuthorization: Bearer {api_key}\r\n"
+        "Content-Type: {content_type}\r\nAuthorization: Bearer {api_key}\r\n"
     ));
 
     unsafe {
@@ -603,6 +664,28 @@ pub fn winhttp_post_json(
 
         Ok((status_code as u16, String::from_utf8_lossy(&resp_bytes).into_owned()))
     }
+}
+
+#[cfg(windows)]
+pub fn winhttp_post_json(
+    url: &str,
+    api_key: &str,
+    body: &Value,
+    timeout_ms: i32,
+) -> Result<(u16, String), String> {
+    let body_bytes = serde_json::to_vec(body).map_err(|e| format!("serialize body: {e}"))?;
+    winhttp_post_bytes(url, api_key, "application/json", &body_bytes, timeout_ms)
+}
+
+#[cfg(not(windows))]
+pub fn winhttp_post_bytes(
+    _url: &str,
+    _api_key: &str,
+    _content_type: &str,
+    _body_bytes: &[u8],
+    _timeout_ms: i32,
+) -> Result<(u16, String), String> {
+    Err("WinHTTP is Windows-only".to_string())
 }
 
 #[cfg(not(windows))]
