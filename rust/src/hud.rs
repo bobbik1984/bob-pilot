@@ -104,14 +104,14 @@ pub fn render_reply_card(buf: &mut [u8], w: u32, h: u32, p: ReplyCardRender) {
     }
     let s = p.scale.max(0.8);
     let (bg_r, bg_g, bg_b) = if p.dark_mode {
-        (22.0f32, 27.0f32, 38.0f32)
+        (20.0f32, 20.0f32, 20.0f32)
     } else {
-        (250.0f32, 252.0f32, 255.0f32)
+        (250.0f32, 250.0f32, 250.0f32)
     };
     let (bd_r, bd_g, bd_b) = if p.dark_mode {
-        (72.0f32, 86.0f32, 112.0f32)
+        (58.0f32, 58.0f32, 58.0f32)
     } else {
-        (186.0f32, 198.0f32, 218.0f32)
+        (212.0f32, 212.0f32, 212.0f32)
     };
 
     let wf = w as f32;
@@ -323,6 +323,7 @@ pub fn render_reply_card(buf: &mut [u8], w: u32, h: u32, p: ReplyCardRender) {
                 }
             }
 
+            // Premultiplied BGRA for silky smooth UpdateLayeredWindow(ULW_ALPHA) compositing
             let idx = (py * wi + px) * 4;
             buf[idx] = b.round().clamp(0.0, 255.0) as u8;
             buf[idx + 1] = g.round().clamp(0.0, 255.0) as u8;
@@ -331,6 +332,7 @@ pub fn render_reply_card(buf: &mut [u8], w: u32, h: u32, p: ReplyCardRender) {
         }
     }
 }
+
 
 #[inline]
 fn blend_pixel(buf: &mut [u8], w: usize, h: usize, px: i32, py: i32, sr: f32, sg: f32, sb: f32, src_a: f32) {
@@ -455,16 +457,16 @@ pub fn render_input_pill(
     }
     let s = scale.max(0.8);
     let (bg_r, bg_g, bg_b) = if dark_mode {
-        (24.0f32, 30.0f32, 42.0f32)
+        (20.0f32, 20.0f32, 20.0f32)
     } else {
-        (248.0f32, 250.0f32, 253.0f32)
+        (250.0f32, 250.0f32, 250.0f32)
     };
     let (bd_r, bd_g, bd_b) = if active {
-        if dark_mode { (96.0, 165.0, 250.0) } else { (59.0, 130.0, 246.0) }
+        if dark_mode { (145.0, 145.0, 145.0) } else { (96.0, 96.0, 96.0) }
     } else if dark_mode {
-        (78.0, 92.0, 118.0)
+        (58.0, 58.0, 58.0)
     } else {
-        (176.0, 189.0, 210.0)
+        (212.0, 212.0, 212.0)
     };
     let (btn_r_col, btn_g_col, btn_b_col, glyph_r, glyph_g, glyph_b) = if is_stop {
         if btn_hovered {
@@ -473,15 +475,21 @@ pub fn render_input_pill(
             (220.0, 68.0, 68.0, 255.0, 255.0, 255.0)
         }
     } else if has_text || btn_hovered {
-        if btn_hovered {
-            (96.0, 165.0, 250.0, 255.0, 255.0, 255.0)
+        if dark_mode {
+            if btn_hovered {
+                (255.0, 255.0, 255.0, 18.0, 18.0, 18.0)
+            } else {
+                (242.0, 242.0, 242.0, 18.0, 18.0, 18.0)
+            }
+        } else if btn_hovered {
+            (38.0, 38.0, 38.0, 255.0, 255.0, 255.0)
         } else {
-            (59.0, 130.0, 246.0, 255.0, 255.0, 255.0)
+            (20.0, 20.0, 20.0, 255.0, 255.0, 255.0)
         }
     } else if dark_mode {
-        (44.0, 54.0, 72.0, 203.0, 213.0, 225.0)
+        (38.0, 38.0, 38.0, 188.0, 188.0, 188.0)
     } else {
-        (226.0, 232.0, 240.0, 51.0, 65.0, 85.0)
+        (234.0, 234.0, 234.0, 72.0, 72.0, 72.0)
     };
 
     let wf = w as f32;
@@ -496,15 +504,15 @@ pub fn render_input_pill(
     let (mcx, mcy, mr) = mic_btn_circle(w as i32, h as i32, scale);
 
     let (mic_bg_r, mic_bg_g, mic_bg_b, mic_bg_a, mic_gl_r, mic_gl_g, mic_gl_b) = if is_recording {
-        (239.0f32, 68.0f32, 68.0f32, 1.0f32, 255.0f32, 255.0f32, 255.0f32)
+        (220.0f32, 68.0f32, 68.0f32, 1.0f32, 255.0f32, 255.0f32, 255.0f32)
     } else if is_transcribing {
-        (75.0, 125.0, 255.0, 1.0, 255.0, 255.0, 255.0)
+        if dark_mode { (242.0, 242.0, 242.0, 1.0, 18.0, 18.0, 18.0) } else { (20.0, 20.0, 20.0, 1.0, 255.0, 255.0, 255.0) }
     } else if mic_hovered {
-        if dark_mode { (56.0, 66.0, 88.0, 1.0, 241.0, 245.0, 249.0) } else { (222.0, 229.0, 240.0, 1.0, 23.0, 28.0, 40.0) }
+        if dark_mode { (46.0, 46.0, 46.0, 1.0, 244.0, 244.0, 244.0) } else { (228.0, 228.0, 228.0, 1.0, 20.0, 20.0, 20.0) }
     } else if dark_mode {
-        (44.0, 54.0, 72.0, 0.0, 184.0, 196.0, 214.0)
+        (38.0, 38.0, 38.0, 0.0, 165.0, 165.0, 165.0)
     } else {
-        (226.0, 232.0, 240.0, 0.0, 71.0, 85.0, 105.0)
+        (234.0, 234.0, 234.0, 0.0, 92.0, 92.0, 92.0)
     };
 
     // Stop rounded-square glyph geometry (centered at bcx, bcy)
@@ -524,9 +532,18 @@ pub fn render_input_pill(
             let mut g = bg_g;
             let mut b = bg_b;
 
-            // Smooth capsule border stroke using exact capsule SDF
+            // Smooth capsule border stroke using exact capsule SDF + sub-pixel outer alpha AA
             let qx = fx.clamp(seg_x0, seg_x1);
             let cap_dist = ((fx - qx).powi(2) + (fy - cy).powi(2)).sqrt();
+            let outer_cov = (cap_r - 0.5 - cap_dist).clamp(0.0, 1.0);
+            if outer_cov <= 0.002 {
+                let idx = (py * wi + px) * 4;
+                buf[idx] = 0;
+                buf[idx + 1] = 0;
+                buf[idx + 2] = 0;
+                buf[idx + 3] = 0;
+                continue;
+            }
             let ring_dist = (cap_dist - border_mid).abs() - border_w * 0.5;
             let bd_cov = (0.55 - ring_dist).clamp(0.0, 1.0);
             if bd_cov > 0.0 {
@@ -619,11 +636,12 @@ pub fn render_input_pill(
                 }
             }
 
+            // Premultiplied BGRA for silky smooth UpdateLayeredWindow(ULW_ALPHA) compositing
             let idx = (py * wi + px) * 4;
-            buf[idx] = b.round().clamp(0.0, 255.0) as u8;
-            buf[idx + 1] = g.round().clamp(0.0, 255.0) as u8;
-            buf[idx + 2] = r.round().clamp(0.0, 255.0) as u8;
-            buf[idx + 3] = 255;
+            buf[idx] = (b * outer_cov).round().clamp(0.0, 255.0) as u8;
+            buf[idx + 1] = (g * outer_cov).round().clamp(0.0, 255.0) as u8;
+            buf[idx + 2] = (r * outer_cov).round().clamp(0.0, 255.0) as u8;
+            buf[idx + 3] = (outer_cov * 255.0).round().clamp(0.0, 255.0) as u8;
         }
     }
 }
@@ -788,9 +806,9 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
     use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
     use windows_sys::Win32::Graphics::Gdi::{
         BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreatePen,
-        CreateRoundRectRgn, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint,
+        CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint,
         GetDC, IntersectClipRect, InvalidateRect, ReleaseDC, RestoreDC, RoundRect,
-        SaveDC, SelectObject, SetBkColor, SetBkMode, SetTextColor, SetWindowRgn, UpdateWindow,
+        SaveDC, SelectObject, SetBkColor, SetBkMode, SetTextColor, UpdateWindow,
         AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
         CLEARTYPE_QUALITY, DIB_RGB_COLORS, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
         DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, HBRUSH, HDC, HFONT, PAINTSTRUCT,
@@ -839,6 +857,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         screen_h: i32,
         orb_hwnd: HWND,
         input_hwnd: HWND,
+        edit_host_hwnd: HWND,
         edit_hwnd: HWND,
         reply_hwnd: HWND,
         orb_size: u32,
@@ -846,6 +865,10 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         stage_h: u32,
         input_w: i32,
         input_h: i32,
+        edit_left: i32,
+        edit_top: i32,
+        edit_w: i32,
+        edit_h: i32,
         reply_w: i32,
         reply_h: i32,
         reply_content_h: i32,
@@ -918,6 +941,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
     struct LayoutSnapshot {
         orb_hwnd: HWND,
         input_hwnd: HWND,
+        edit_host_hwnd: HWND,
         reply_hwnd: HWND,
         orb_x: i32,
         orb_y: i32,
@@ -927,6 +951,10 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         in_y: i32,
         input_w: i32,
         input_h: i32,
+        eh_x: i32,
+        eh_y: i32,
+        edit_w: i32,
+        edit_h: i32,
         rp_x: i32,
         rp_y: i32,
         reply_w: i32,
@@ -948,6 +976,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         LayoutSnapshot {
             orb_hwnd: st.orb_hwnd,
             input_hwnd: st.input_hwnd,
+            edit_host_hwnd: st.edit_host_hwnd,
             reply_hwnd: st.reply_hwnd,
             orb_x: st.orb_x,
             orb_y: st.orb_y,
@@ -957,6 +986,10 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             in_y,
             input_w: st.input_w,
             input_h: st.input_h,
+            eh_x: in_x + st.edit_left,
+            eh_y: in_y + st.edit_top,
+            edit_w: st.edit_w,
+            edit_h: st.edit_h,
             rp_x,
             rp_y,
             reply_w: st.reply_w,
@@ -967,6 +1000,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
     unsafe fn apply_layout(s: LayoutSnapshot) {
         SetWindowPos(s.orb_hwnd, HWND_TOPMOST, s.orb_x, s.orb_y, s.stage_w, s.stage_h, SWP_NOACTIVATE);
         SetWindowPos(s.input_hwnd, HWND_TOPMOST, s.in_x, s.in_y, s.input_w, s.input_h, SWP_NOACTIVATE);
+        SetWindowPos(s.edit_host_hwnd, HWND_TOPMOST, s.eh_x, s.eh_y, s.edit_w, s.edit_h, SWP_NOACTIVATE);
         SetWindowPos(s.reply_hwnd, HWND_TOPMOST, s.rp_x, s.rp_y, s.reply_w, s.reply_h, SWP_NOACTIVATE);
     }
 
@@ -991,19 +1025,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         let _ = DwmSetWindowAttribute(hwnd, 34, &border_color as *const _ as *const _, 4);
     }
 
-    /// True rounded capsule pill & card clipping on BOTH Windows 10 and Windows 11.
-    /// After SetWindowRgn succeeds, the OS owns the HRGN handle (must NOT DeleteObject it).
-    unsafe fn apply_window_regions(st: &HudState) {
-        let pill_rgn = CreateRoundRectRgn(0, 0, st.input_w + 1, st.input_h + 1, st.input_h, st.input_h);
-        if !pill_rgn.is_null() {
-            SetWindowRgn(st.input_hwnd, pill_rgn, 1);
-        }
-        let d = (28.0 * st.scale).round() as i32;
-        let card_rgn = CreateRoundRectRgn(0, 0, st.reply_w + 1, st.reply_h + 1, d, d);
-        if !card_rgn.is_null() {
-            SetWindowRgn(st.reply_hwnd, card_rgn, 1);
-        }
-    }
+    /// Native Win11 GPU-antialiased rounded corners (no 1-bit SetWindowRgn stair-stepping!).
+    unsafe fn apply_window_regions(_st: &HudState) {}
 
     unsafe fn refresh_theme_brushes(st: &mut HudState) {
         if !st.bg_brush.is_null() {
@@ -1013,17 +1036,90 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             DeleteObject(st.card_brush);
         }
         let (pill_bg, card_bg, border) = if st.dark_mode {
-            (rgb(24, 30, 42), rgb(22, 27, 38), rgb(78, 92, 118))
+            (rgb(20, 20, 20), rgb(20, 20, 20), rgb(58, 58, 58))
         } else {
-            (rgb(248, 250, 253), rgb(250, 252, 255), rgb(176, 189, 210))
+            (rgb(250, 250, 250), rgb(250, 250, 250), rgb(212, 212, 212))
         };
         st.bg_brush = CreateSolidBrush(pill_bg);
         st.card_brush = CreateSolidBrush(card_bg);
-        apply_win11_round(st.input_hwnd, border);
         apply_win11_round(st.reply_hwnd, border);
-        InvalidateRect(st.input_hwnd, std::ptr::null(), 1);
+        paint_input_pill_layered(st);
         InvalidateRect(st.edit_hwnd, std::ptr::null(), 1);
         InvalidateRect(st.reply_hwnd, std::ptr::null(), 1);
+    }
+
+    /// Paints the input capsule using `UpdateLayeredWindow(ULW_ALPHA)` for silky sub-pixel AA arcs.
+    unsafe fn paint_input_pill_layered(st: &HudState) {
+        let w = st.input_w.max(1) as u32;
+        let h = st.input_h.max(1) as u32;
+        let edit_empty = GetWindowTextLengthW(st.edit_hwnd) == 0;
+        let mut buf = vec![0u8; (w * h * 4) as usize];
+        render_input_pill(
+            &mut buf,
+            w,
+            h,
+            st.scale,
+            st.dark_mode,
+            st.input_active,
+            st.is_working && edit_empty,
+            !edit_empty,
+            st.send_hovered,
+            st.mic_hovered,
+            st.is_recording,
+            st.is_transcribing,
+        );
+        let snap = compute_layout(st);
+        let screen_dc = GetDC(std::ptr::null_mut());
+        if screen_dc.is_null() {
+            return;
+        }
+        let mem_dc = CreateCompatibleDC(screen_dc);
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w as i32,
+                biHeight: -(h as i32),
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                biSizeImage: 0,
+                biXPelsPerMeter: 0,
+                biYPelsPerMeter: 0,
+                biClrUsed: 0,
+                biClrImportant: 0,
+            },
+            bmiColors: [std::mem::zeroed(); 1],
+        };
+        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+        let hbm = CreateDIBSection(screen_dc, &bmi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+        if !hbm.is_null() && !bits.is_null() {
+            let old = SelectObject(mem_dc, hbm);
+            std::ptr::copy_nonoverlapping(buf.as_ptr(), bits as *mut u8, buf.len());
+            let pt_dst = POINT { x: snap.in_x, y: snap.in_y };
+            let sz = SIZE { cx: w as i32, cy: h as i32 };
+            let pt_src = POINT { x: 0, y: 0 };
+            let blend = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: st.input_fade_alpha.round().clamp(0.0, 255.0) as u8,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            };
+            UpdateLayeredWindow(
+                st.input_hwnd,
+                screen_dc,
+                &pt_dst,
+                &sz,
+                mem_dc,
+                &pt_src,
+                COLORREF::default(),
+                &blend,
+                ULW_ALPHA,
+            );
+            SelectObject(mem_dc, old);
+            DeleteObject(hbm);
+        }
+        DeleteDC(mem_dc);
+        ReleaseDC(std::ptr::null_mut(), screen_dc);
     }
 
     unsafe fn measure_reply_metrics(reply_hwnd: HWND, font_ui: HFONT, text: &str, reply_w: i32, scale: f32) -> (i32, i32) {
@@ -1054,13 +1150,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         (content_h, card_h)
     }
 
-    unsafe fn apply_reply_region(reply_hwnd: HWND, reply_w: i32, reply_h: i32, scale: f32) {
-        let d = (28.0 * scale.max(0.8)).round() as i32;
-        let card_rgn = CreateRoundRectRgn(0, 0, reply_w + 1, reply_h + 1, d, d);
-        if !card_rgn.is_null() {
-            SetWindowRgn(reply_hwnd, card_rgn, 1);
-        }
-    }
+    unsafe fn apply_reply_region(_reply_hwnd: HWND, _reply_w: i32, _reply_h: i32, _scale: f32) {}
 
     unsafe fn submit_prompt(prompt: String) {
         let trimmed = prompt.trim().to_string();
@@ -1414,66 +1504,53 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         res
     }
 
+    unsafe extern "system" fn edit_host_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        match msg {
+            WM_ERASEBKGND => 1,
+            WM_CTLCOLOREDIT => {
+                let hdc = wparam as HDC;
+                HUD_STATE.with(|cell| {
+                    if let Ok(b) = cell.try_borrow() {
+                        if let Some(st) = b.as_ref() {
+                            let (fg, bg) = if st.dark_mode {
+                                (rgb(244, 244, 244), rgb(20, 20, 20))
+                            } else {
+                                (rgb(18, 18, 18), rgb(250, 250, 250))
+                            };
+                            SetTextColor(hdc, fg);
+                            SetBkColor(hdc, bg);
+                            return st.bg_brush as LRESULT;
+                        }
+                    }
+                    0
+                })
+            }
+            WM_COMMAND => {
+                let id = (wparam & 0xFFFF) as isize;
+                let code = ((wparam >> 16) & 0xFFFF) as u32;
+                if id == ID_EDIT_INPUT && code == EN_CHANGE {
+                    HUD_STATE.with(|cell| {
+                        if let Ok(b) = cell.try_borrow() {
+                            if let Some(st) = b.as_ref() {
+                                InvalidateRect(st.edit_hwnd, std::ptr::null(), 1);
+                                paint_input_pill_layered(st);
+                            }
+                        }
+                    });
+                }
+                0
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+
     unsafe extern "system" fn input_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         match msg {
             WM_ERASEBKGND => 1,
             WM_PAINT => {
                 let mut ps: PAINTSTRUCT = std::mem::zeroed();
-                let hdc = BeginPaint(hwnd, &mut ps);
-                let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-                GetClientRect(hwnd, &mut rc);
-                let w = (rc.right - rc.left).max(0) as u32;
-                let h = (rc.bottom - rc.top).max(0) as u32;
-                let params = HUD_STATE.with(|cell| {
-                    let b = cell.try_borrow().ok()?;
-                    let st = b.as_ref()?;
-                    let edit_empty = GetWindowTextLengthW(st.edit_hwnd) == 0;
-                    Some((
-                        st.scale,
-                        st.dark_mode,
-                        st.input_active,
-                        st.is_working && edit_empty,
-                        !edit_empty,
-                        st.send_hovered,
-                        st.mic_hovered,
-                        st.is_recording,
-                        st.is_transcribing,
-                    ))
-                });
-                if w > 0 && h > 0 {
-                    if let Some((scale, dark_mode, active, is_stop, has_text, btn_hovered, mic_hovered, is_rec, is_tr)) = params {
-                        let mut buf = vec![0u8; (w * h * 4) as usize];
-                        render_input_pill(&mut buf, w, h, scale, dark_mode, active, is_stop, has_text, btn_hovered, mic_hovered, is_rec, is_tr);
-                        let mem_dc = CreateCompatibleDC(hdc);
-                        let bmi = BITMAPINFO {
-                            bmiHeader: BITMAPINFOHEADER {
-                                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                                biWidth: w as i32,
-                                biHeight: -(h as i32),
-                                biPlanes: 1,
-                                biBitCount: 32,
-                                biCompression: BI_RGB,
-                                biSizeImage: 0,
-                                biXPelsPerMeter: 0,
-                                biYPelsPerMeter: 0,
-                                biClrUsed: 0,
-                                biClrImportant: 0,
-                            },
-                            bmiColors: [std::mem::zeroed(); 1],
-                        };
-                        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-                        let hbm = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
-                        if !hbm.is_null() && !bits.is_null() {
-                            let old = SelectObject(mem_dc, hbm);
-                            std::ptr::copy_nonoverlapping(buf.as_ptr(), bits as *mut u8, buf.len());
-                            BitBlt(hdc, 0, 0, w as i32, h as i32, mem_dc, 0, 0, SRCCOPY);
-                            SelectObject(mem_dc, old);
-                            DeleteObject(hbm);
-                        }
-                        DeleteDC(mem_dc);
-                    }
-                }
-                EndPaint(hwnd, &ps);
+                let _ = BeginPaint(hwnd, &mut ps);
+                EndPaint(hwnd, &mut ps);
                 0
             }
             WM_CTLCOLOREDIT => {
@@ -1482,9 +1559,9 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     if let Ok(b) = cell.try_borrow() {
                         if let Some(st) = b.as_ref() {
                             let (fg, bg) = if st.dark_mode {
-                                (rgb(242, 246, 255), rgb(24, 30, 42))
+                                (rgb(244, 244, 244), rgb(20, 20, 20))
                             } else {
-                                (rgb(18, 24, 38), rgb(248, 250, 253))
+                                (rgb(18, 18, 18), rgb(250, 250, 250))
                             };
                             SetTextColor(hdc, fg);
                             SetBkColor(hdc, bg);
@@ -2009,12 +2086,12 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     return 0;
                 }
                 let mut topmost_handles: Vec<HWND> = Vec::new();
-                let mut input_alpha_upd: Option<(HWND, u8)> = None;
-                let mut show_input_hwnd: Option<HWND> = None;
-                let mut hide_input_hwnd: Option<HWND> = None;
+                let mut show_input_pair: Option<(HWND, HWND)> = None;
+                let mut hide_input_pair: Option<(HWND, HWND)> = None;
+                let mut input_alpha_val: Option<u8> = None;
                 let mut reply_alpha_upd: Option<(HWND, u8)> = None;
                 let mut hide_reply_hwnd: Option<HWND> = None;
-                let mut inv_input_hwnd: Option<HWND> = None;
+                let mut repaint_pill = false;
                 let mut inv_reply_hwnd: Option<HWND> = None;
                 HUD_STATE.with(|cell| {
                     if let Some(st) = cell.borrow_mut().as_mut() {
@@ -2037,6 +2114,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                 topmost_handles.push(st.orb_hwnd);
                                 if st.input_visible {
                                     topmost_handles.push(st.input_hwnd);
+                                    topmost_handles.push(st.edit_host_hwnd);
                                 }
                                 if st.reply_visible {
                                     topmost_handles.push(st.reply_hwnd);
@@ -2093,8 +2171,9 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                 st.input_visible = true;
                                 st.input_idle_since = None;
                                 st.input_fade_alpha = 220.0;
-                                show_input_hwnd = Some(st.input_hwnd);
-                                input_alpha_upd = Some((st.input_hwnd, 220));
+                                show_input_pair = Some((st.input_hwnd, st.edit_host_hwnd));
+                                input_alpha_val = Some(220);
+                                repaint_pill = true;
                             }
 
                             if st.input_visible {
@@ -2128,7 +2207,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                     let target_a = if next_active { 242.0 } else { 202.0 };
                                     if (st.input_fade_alpha - target_a).abs() > 1.0 || active_changed {
                                         st.input_fade_alpha = target_a;
-                                        input_alpha_upd = Some((st.input_hwnd, target_a.round() as u8));
+                                        input_alpha_val = Some(target_a.round() as u8);
+                                        repaint_pill = true;
                                     }
                                 } else {
                                     let since = *st.input_idle_since.get_or_insert_with(Instant::now);
@@ -2139,14 +2219,15 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                             st.input_idle_since = None;
                                             st.input_active = false;
                                             st.send_hovered = false;
-                                            hide_input_hwnd = Some(st.input_hwnd);
+                                            hide_input_pair = Some((st.input_hwnd, st.edit_host_hwnd));
                                         } else {
-                                            input_alpha_upd = Some((st.input_hwnd, st.input_fade_alpha.round() as u8));
+                                            input_alpha_val = Some(st.input_fade_alpha.round() as u8);
+                                            repaint_pill = true;
                                         }
                                     }
                                 }
                                 if active_changed || hover_changed {
-                                    inv_input_hwnd = Some(st.input_hwnd);
+                                    repaint_pill = true;
                                 }
                             }
 
@@ -2219,14 +2300,30 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 for h in topmost_handles {
                     SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                 }
-                if let Some(ih) = show_input_hwnd {
+                if let Some((ih, eh)) = show_input_pair {
                     ShowWindow(ih, SW_SHOWNOACTIVATE);
-                    InvalidateRect(ih, std::ptr::null(), 0);
+                    ShowWindow(eh, SW_SHOWNOACTIVATE);
                 }
-                if let Some((ih, alpha)) = input_alpha_upd {
-                    SetLayeredWindowAttributes(ih, 0, alpha, LWA_ALPHA);
+                if let Some(alpha) = input_alpha_val {
+                    HUD_STATE.with(|cell| {
+                        if let Ok(b) = cell.try_borrow() {
+                            if let Some(st) = b.as_ref() {
+                                SetLayeredWindowAttributes(st.edit_host_hwnd, 0, alpha, LWA_ALPHA);
+                            }
+                        }
+                    });
                 }
-                if let Some(ih) = hide_input_hwnd {
+                if repaint_pill {
+                    HUD_STATE.with(|cell| {
+                        if let Ok(b) = cell.try_borrow() {
+                            if let Some(st) = b.as_ref() {
+                                paint_input_pill_layered(st);
+                            }
+                        }
+                    });
+                }
+                if let Some((ih, eh)) = hide_input_pair {
+                    ShowWindow(eh, SW_HIDE);
                     ShowWindow(ih, SW_HIDE);
                 }
                 if let Some((rh, alpha)) = reply_alpha_upd {
@@ -2234,9 +2331,6 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 }
                 if let Some(rh) = hide_reply_hwnd {
                     ShowWindow(rh, SW_HIDE);
-                }
-                if let Some(ih) = inv_input_hwnd {
-                    InvalidateRect(ih, std::ptr::null(), 0);
                 }
                 if let Some(rh) = inv_reply_hwnd {
                     InvalidateRect(rh, std::ptr::null(), 0);
@@ -2254,11 +2348,12 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             WM_HOTKEY => {
                 if wparam as i32 == HOTKEY_TOGGLE {
                     enum HotkeyAction {
-                        Hide { orb: HWND, input: HWND, reply: HWND },
+                        Hide { orb: HWND, input: HWND, edit_host: HWND, reply: HWND },
                         Show {
                             snap: LayoutSnapshot,
                             show_input: bool,
                             input: HWND,
+                            edit_host: HWND,
                             edit: HWND,
                             show_reply: bool,
                             reply: HWND,
@@ -2272,6 +2367,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                             Some(HotkeyAction::Hide {
                                 orb: st.orb_hwnd,
                                 input: st.input_hwnd,
+                                edit_host: st.edit_host_hwnd,
                                 reply: st.reply_hwnd,
                             })
                         } else {
@@ -2279,6 +2375,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                 snap: compute_layout(st),
                                 show_input: st.input_visible,
                                 input: st.input_hwnd,
+                                edit_host: st.edit_host_hwnd,
                                 edit: st.edit_hwnd,
                                 show_reply: st.reply_visible,
                                 reply: st.reply_hwnd,
@@ -2287,17 +2384,19 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     });
                     if let Some(a) = act {
                         match a {
-                            HotkeyAction::Hide { orb, input, reply } => {
+                            HotkeyAction::Hide { orb, input, edit_host, reply } => {
                                 ShowWindow(orb, SW_HIDE);
+                                ShowWindow(edit_host, SW_HIDE);
                                 ShowWindow(input, SW_HIDE);
                                 ShowWindow(reply, SW_HIDE);
                             }
-                            HotkeyAction::Show { snap, show_input, input, edit, show_reply, reply } => {
+                            HotkeyAction::Show { snap, show_input, input, edit_host, edit, show_reply, reply } => {
                                 apply_layout(snap);
                                 ShowWindow(snap.orb_hwnd, SW_SHOW);
                                 if show_input {
-                                    ShowWindow(input, SW_SHOW);
-                                    SetForegroundWindow(input);
+                                    ShowWindow(input, SW_SHOWNOACTIVATE);
+                                    ShowWindow(edit_host, SW_SHOW);
+                                    SetForegroundWindow(edit_host);
                                     SetFocus(edit);
                                 }
                                 if show_reply {
@@ -2424,8 +2523,9 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     UpAction::LayoutOnly(snap) => apply_layout(snap),
                     UpAction::FocusInput { snap, input_hwnd, edit_hwnd } => {
                         apply_layout(snap);
-                        ShowWindow(input_hwnd, SW_SHOW);
-                        SetForegroundWindow(input_hwnd);
+                        ShowWindow(input_hwnd, SW_SHOWNOACTIVATE);
+                        ShowWindow(snap.edit_host_hwnd, SW_SHOW);
+                        SetForegroundWindow(snap.edit_host_hwnd);
                         SetFocus(edit_hwnd);
                     }
                     UpAction::ResumePaused(resume_prompt) => {
@@ -2555,8 +2655,16 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                 }
                             });
                             if let Some(ih) = show_ih {
-                                SetLayeredWindowAttributes(ih, 0, 202, LWA_ALPHA);
-                                ShowWindow(ih, SW_SHOWNOACTIVATE);
+                                HUD_STATE.with(|cell| {
+                                    if let Ok(b) = cell.try_borrow() {
+                                        if let Some(st) = b.as_ref() {
+                                            SetLayeredWindowAttributes(st.edit_host_hwnd, 0, 202, LWA_ALPHA);
+                                            paint_input_pill_layered(st);
+                                            ShowWindow(ih, SW_SHOWNOACTIVATE);
+                                            ShowWindow(st.edit_host_hwnd, SW_SHOWNOACTIVATE);
+                                        }
+                                    }
+                                });
                             }
                         }
                         PanelCommand::ToggleStealth => {
@@ -2565,11 +2673,12 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                 let st = b.as_mut()?;
                                 st.stealth = !st.stealth;
                                 let aff = if st.stealth { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
-                                Some((st.orb_hwnd, st.input_hwnd, st.reply_hwnd, aff))
+                                Some((st.orb_hwnd, st.input_hwnd, st.edit_host_hwnd, st.reply_hwnd, aff))
                             });
-                            if let Some((oh, ih, rh, aff)) = aff_targets {
+                            if let Some((oh, ih, eh, rh, aff)) = aff_targets {
                                 SetWindowDisplayAffinity(oh, aff);
                                 SetWindowDisplayAffinity(ih, aff);
+                                SetWindowDisplayAffinity(eh, aff);
                                 SetWindowDisplayAffinity(rh, aff);
                             }
                         }
@@ -2772,6 +2881,19 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
 
         // Create input_hwnd and reply_hwnd WITHOUT WS_VISIBLE and WITHOUT owner HWND so
         // HUD_STATE is populated before first paint and context menus layer cleanly.
+        let cls_eh = wide("BobPilotEditHostRs");
+        RegisterClassW(&WNDCLASSW {
+            style: 0,
+            lpfnWndProc: Some(edit_host_wnd_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hinst,
+            hIcon: std::ptr::null_mut(),
+            hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
+            hbrBackground: std::ptr::null_mut(),
+            lpszMenuName: std::ptr::null(),
+            lpszClassName: cls_eh.as_ptr(),
+        });
         let input_hwnd = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             cls_in.as_ptr(),
@@ -2786,7 +2908,6 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             hinst,
             std::ptr::null(),
         );
-        SetLayeredWindowAttributes(input_hwnd, 0, 196, LWA_ALPHA);
 
         let reply_hwnd = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
@@ -2818,18 +2939,35 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         let (mcx, _, mr) = mic_btn_circle(input_w, input_h, scale);
         let edit_left = (18.0 * scale).round() as i32;
         let edit_h = (22.0 * scale).round() as i32;
+        let edit_top = (input_h - edit_h) / 2;
         let edit_w = ((mcx - mr) as i32 - edit_left - (8.0 * scale).round() as i32).max(40);
+
+        let edit_host_hwnd = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            cls_eh.as_ptr(),
+            wide("BobPilot Edit Host").as_ptr(),
+            WS_POPUP,
+            orb_x + edit_left,
+            orb_y + stage_h as i32 + 6 + edit_top,
+            edit_w,
+            edit_h,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            hinst,
+            std::ptr::null(),
+        );
+        SetLayeredWindowAttributes(edit_host_hwnd, 0, 202, LWA_ALPHA);
 
         let edit_hwnd = CreateWindowExW(
             0,
             wide("EDIT").as_ptr(),
             wide("").as_ptr(),
             WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL as u32,
-            edit_left,
-            (input_h - edit_h) / 2,
+            0,
+            0,
             edit_w,
             edit_h,
-            input_hwnd,
+            edit_host_hwnd,
             ID_EDIT_INPUT as _,
             hinst,
             std::ptr::null(),
@@ -2855,6 +2993,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             screen_h: metrics.primary_height,
             orb_hwnd,
             input_hwnd,
+            edit_host_hwnd,
             edit_hwnd,
             reply_hwnd,
             orb_size,
@@ -2862,6 +3001,10 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             stage_h,
             input_w,
             input_h,
+            edit_left,
+            edit_top,
+            edit_w,
+            edit_h,
             reply_w,
             reply_h: (64.0 * scale).round() as i32,
             reply_content_h: 0,
@@ -2939,14 +3082,14 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         // Layout, enable default self-stealth (WDA_EXCLUDEFROMCAPTURE) & show input only if pinned.
         SetWindowDisplayAffinity(orb_hwnd, WDA_EXCLUDEFROMCAPTURE);
         SetWindowDisplayAffinity(input_hwnd, WDA_EXCLUDEFROMCAPTURE);
+        SetWindowDisplayAffinity(edit_host_hwnd, WDA_EXCLUDEFROMCAPTURE);
         SetWindowDisplayAffinity(reply_hwnd, WDA_EXCLUDEFROMCAPTURE);
         if let Some(snap) = init_layout {
             apply_layout(snap);
         }
         if pin_input {
             ShowWindow(input_hwnd, SW_SHOWNOACTIVATE);
-            InvalidateRect(input_hwnd, std::ptr::null(), 1);
-            UpdateWindow(input_hwnd);
+            ShowWindow(edit_host_hwnd, SW_SHOWNOACTIVATE);
             InvalidateRect(edit_hwnd, std::ptr::null(), 1);
             UpdateWindow(edit_hwnd);
         }
@@ -3051,8 +3194,22 @@ mod tests {
         assert!(buf[idx] > 200 && buf[idx + 1] > 200 && buf[idx + 2] > 200);
 
         render_input_pill(&mut buf, iw as u32, ih as u32, s, true, true, false, true, false, false, false, false);
-        // Center of send arrow stem is bright white.
-        assert!(buf[idx] > 200 && buf[idx + 1] > 200 && buf[idx + 2] > 200);
+        // Dark mode active send button is crisp white with dark arrow stem; interior is opaque.
+        assert_eq!(buf[idx + 3], 255);
+        // Pure monochrome corners are strictly transparent (alpha == 0).
+        assert_eq!(buf[3], 0);
+        assert_eq!(buf[((ih as usize - 1) * iw as usize + iw as usize - 1) * 4 + 3], 0);
+        // Verify smooth sub-pixel antialiasing along the right semicircular arc.
+        let mut aa_pixels = 0usize;
+        for y in 0..ih as usize {
+            for x in (iw as usize - ih as usize)..iw as usize {
+                let a = buf[(y * iw as usize + x) * 4 + 3];
+                if a > 0 && a < 255 {
+                    aa_pixels += 1;
+                }
+            }
+        }
+        assert!(aa_pixels > 12, "expected smooth AA arc pixels, got {aa_pixels}");
     }
 
     #[test]
@@ -3105,11 +3262,11 @@ mod tests {
                 thumb_ratio: 1.0,
             },
         );
-        // Pure board at rest: pixels at quota ring top (12 o'clock) equal pure background (22, 27, 38).
+        // Pure board at rest: pixels at quota ring top (12 o'clock) equal pure monochrome background (20, 20, 20).
         let rx = q.0.round() as usize;
         let ry = (q.1 - q.2 * 0.62).round() as usize;
         let idx = (ry * rw as usize + rx) * 4;
-        assert_eq!((buf_rest[idx + 2], buf_rest[idx + 1], buf_rest[idx]), (22, 27, 38));
+        assert_eq!((buf_rest[idx + 2], buf_rest[idx + 1], buf_rest[idx]), (20, 20, 20));
 
         let mut buf_hover = vec![0u8; (rw * rh * 4) as usize];
         render_reply_card(
@@ -3130,7 +3287,7 @@ mod tests {
                 thumb_ratio: 1.0,
             },
         );
-        assert_ne!((buf_hover[idx + 2], buf_hover[idx + 1], buf_hover[idx]), (22, 27, 38));
+        assert_ne!((buf_hover[idx + 2], buf_hover[idx + 1], buf_hover[idx]), (20, 20, 20));
     }
 
     #[test]
