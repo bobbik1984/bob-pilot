@@ -1825,6 +1825,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                 }
                             }
                         } else if wparam == TIMER_ANIM {
+                            st.menu_open = is_panel_open();
                             let mut cur = POINT { x: 0, y: 0 };
                             GetCursorPos(&mut cur);
 
@@ -1870,7 +1871,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                 && cur.y >= st.orb_y
                                 && cur.y <= in_rc.bottom;
 
-                            if !st.input_visible && (over_orb || st.pin_input || st.is_working) {
+                            if !st.menu_open && !st.input_visible && (over_orb || st.pin_input || st.is_working) {
                                 st.input_visible = true;
                                 st.input_idle_since = None;
                                 st.input_fade_alpha = 220.0;

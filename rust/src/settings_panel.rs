@@ -321,6 +321,85 @@ pub fn compute_panel_layout(
     }
 }
 
+pub fn hover_zone_id(lay: &PanelLayout, tab: u8, px: i32, py: i32) -> i32 {
+    if lay.tab_quick.contains(px, py) {
+        return 1;
+    }
+    if lay.tab_model.contains(px, py) {
+        return 2;
+    }
+    if tab == 0 {
+        if let Some(rb) = lay.resume_btn {
+            if rb.contains(px, py) {
+                return 10;
+            }
+        }
+        if lay.brain_card.contains(px, py) {
+            return 11;
+        }
+        for (i, r) in lay.ctrl_segs.iter().enumerate() {
+            if r.contains(px, py) {
+                return 20 + i as i32;
+            }
+        }
+        for (i, r) in lay.wx_segs.iter().enumerate() {
+            if r.contains(px, py) {
+                return 30 + i as i32;
+            }
+        }
+        for (i, r) in lay.res_segs.iter().enumerate() {
+            if r.contains(px, py) {
+                return 40 + i as i32;
+            }
+        }
+        if lay.toggle_pin.contains(px, py) {
+            return 50;
+        }
+        if lay.toggle_stealth.contains(px, py) {
+            return 51;
+        }
+        if lay.toggle_theme.contains(px, py) {
+            return 52;
+        }
+        if lay.action_copy.contains(px, py) {
+            return 60;
+        }
+        if lay.action_agents.contains(px, py) {
+            return 61;
+        }
+        if lay.action_edge.contains(px, py) {
+            return 62;
+        }
+        if lay.action_clear.contains(px, py) {
+            return 63;
+        }
+        if lay.btn_kill.contains(px, py) {
+            return 70;
+        }
+        if lay.btn_quit.contains(px, py) {
+            return 71;
+        }
+    } else {
+        for (i, r) in lay.prov_segs.iter().enumerate() {
+            if r.contains(px, py) {
+                return 100 + i as i32;
+            }
+        }
+        if let Some(chip) = lay.env_chip {
+            if chip.contains(px, py) {
+                return 110;
+            }
+        }
+        if lay.toggle_fallback.contains(px, py) {
+            return 111;
+        }
+        if lay.save_btn.contains(px, py) {
+            return 112;
+        }
+    }
+    0
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct PanelRenderState<'a> {
     pub scale: f32,
@@ -624,6 +703,7 @@ mod win_impl {
     };
 
     pub const WM_PANEL_CMD: u32 = WM_APP + 12;
+    const WS_CLIPCHILDREN: u32 = 0x0200_0000;
     const WM_ACTIVATE: u32 = 0x0006;
     const WA_INACTIVE: usize = 0;
     const ES_PASSWORD: u32 = 0x0020;
@@ -640,6 +720,7 @@ mod win_impl {
         dark_mode: bool,
         stealth: bool,
         tab: u8,
+        hover_id: i32,
         hover_pt: (i32, i32),
         paused_task_present: bool,
         control_mode: String,
@@ -819,8 +900,16 @@ mod win_impl {
                 let need_inv = PANEL_STATE.with(|c| {
                     if let Ok(mut b) = c.try_borrow_mut() {
                         if let Some(st) = b.as_mut() {
-                            if st.hover_pt != (x, y) {
-                                st.hover_pt = (x, y);
+                            let lay = compute_panel_layout(
+                                st.scale,
+                                st.tab,
+                                st.paused_task_present,
+                                !st.env_keys.is_empty(),
+                            );
+                            let new_id = hover_zone_id(&lay, st.tab, x, y);
+                            if new_id != st.hover_id {
+                                st.hover_id = new_id;
+                                st.hover_pt = if new_id == 0 { (-1, -1) } else { (x, y) };
                                 return true;
                             }
                         }
@@ -887,6 +976,7 @@ mod win_impl {
                         buf,
                         BobPalette::for_theme(st.dark_mode),
                         st.tab,
+                        st.hover_id,
                         st.scale,
                         st.cur_provider.clone(),
                         st.cur_model.clone(),
@@ -909,6 +999,7 @@ mod win_impl {
                     buf,
                     pal,
                     tab,
+                    hover_id,
                     scale,
                     cur_prov,
                     cur_model,
@@ -948,110 +1039,117 @@ mod win_impl {
                     if !hbm.is_null() && !bits.is_null() {
                         let old = SelectObject(mem_dc, hbm);
                         std::ptr::copy_nonoverlapping(buf.as_ptr(), bits as *mut u8, buf.len());
+
+                        // Draw ALL text onto the offscreen mem_dc BEFORE one atomic BitBlt (zero flicker).
+                        let s = scale.max(0.85);
+                        let txt = rgb_cr(pal.text);
+                        let muted = rgb_cr(pal.muted);
+                        let accent_ink = rgb_cr(pal.accent_ink);
+                        let danger = rgb_cr(pal.danger);
+                        let ok_col = rgb_cr(pal.ok);
+                        let warn_col = rgb_cr(pal.warn);
+                        let white = rgb_cr((255.0, 255.0, 255.0));
+
+                        // Tab bar labels
+                        draw_lbl(mem_dc, lay.tab_quick, "快捷控制", if tab == 0 { txt } else { muted }, DT_CENTER, if tab == 0 { f_bold } else { f_ui });
+                        draw_lbl(mem_dc, lay.tab_model, "模型与 API", if tab == 1 { txt } else { muted }, DT_CENTER, if tab == 1 { f_bold } else { f_ui });
+
+                        if tab == 0 {
+                            if let Some(rb) = lay.resume_btn {
+                                let rc = if hover_id == 10 { white } else { warn_col };
+                                draw_lbl(mem_dc, rb, "▶ 继续暂停的任务", rc, DT_CENTER, f_bold);
+                            }
+                            let brain_lbl = if cur_has_key {
+                                format!("{cur_prov} · {cur_model}")
+                            } else {
+                                "未配置 API Key · 点击设置".to_string()
+                            };
+                            let name_r = PanelRect::new(
+                                lay.brain_card.x + (28.0 * s).round() as i32,
+                                lay.brain_card.y,
+                                lay.brain_card.w - (88.0 * s).round() as i32,
+                                lay.brain_card.h,
+                            );
+                            draw_lbl(mem_dc, name_r, &brain_lbl, txt, DT_LEFT | DT_END_ELLIPSIS, f_bold);
+                            let sw_r = PanelRect::new(
+                                lay.brain_card.right() - (64.0 * s).round() as i32,
+                                lay.brain_card.y,
+                                (52.0 * s).round() as i32,
+                                lay.brain_card.h,
+                            );
+                            draw_lbl(mem_dc, sw_r, "切换 ›", accent_ink, DT_RIGHT, f_sm);
+
+                            let lbl_h = (18.0 * s).round() as i32;
+                            draw_lbl(mem_dc, PanelRect::new(lay.pad, lay.ctrl_group.y - lbl_h, lay.ctrl_group.w, lbl_h), "权限模式", muted, DT_LEFT, f_sm);
+                            let ctrls = [("observe", "只看"), ("tutor", "指引"), ("copilot", "协作"), ("auto", "代办")];
+                            for (i, (k, lbl)) in ctrls.iter().enumerate() {
+                                draw_lbl(mem_dc, lay.ctrl_segs[i], lbl, if ctrl_m == *k { accent_ink } else { txt }, DT_CENTER, f_sm);
+                            }
+
+                            draw_lbl(mem_dc, PanelRect::new(lay.pad, lay.wx_group.y - lbl_h, lay.wx_group.w, lbl_h), "微信策略", muted, DT_LEFT, f_sm);
+                            let wxs = [("readonly", "只读"), ("draft_assist", "草稿"), ("interactive_confirm", "确认")];
+                            for (i, (k, lbl)) in wxs.iter().enumerate() {
+                                draw_lbl(mem_dc, lay.wx_segs[i], lbl, if wx_m == *k { accent_ink } else { txt }, DT_CENTER, f_sm);
+                            }
+
+                            draw_lbl(mem_dc, PanelRect::new(lay.pad, lay.res_group.y - lbl_h, lay.res_group.w, lbl_h), "资源档位", muted, DT_LEFT, f_sm);
+                            let ress = [("eco", "省额"), ("balanced", "均衡"), ("live", "实时")];
+                            for (i, (k, lbl)) in ress.iter().enumerate() {
+                                draw_lbl(mem_dc, lay.res_segs[i], lbl, if res_m == *k { accent_ink } else { txt }, DT_CENTER, f_sm);
+                            }
+
+                            for (row, title) in [
+                                (lay.toggle_pin, "固定显示输入框"),
+                                (lay.toggle_stealth, "截屏隐身 (Stealth)"),
+                                (lay.toggle_theme, "深色外观"),
+                            ] {
+                                let lr = PanelRect::new(row.x + (6.0 * s).round() as i32, row.y, row.w - (56.0 * s).round() as i32, row.h);
+                                draw_lbl(mem_dc, lr, title, txt, DT_LEFT, f_ui);
+                            }
+
+                            draw_lbl(mem_dc, lay.action_copy, "复制 AI 接入", txt, DT_CENTER, f_sm);
+                            draw_lbl(mem_dc, lay.action_agents, "工作规范", txt, DT_CENTER, f_sm);
+                            draw_lbl(mem_dc, lay.action_edge, "工作 Edge", txt, DT_CENTER, f_sm);
+                            draw_lbl(mem_dc, lay.action_clear, "清空对话", txt, DT_CENTER, f_sm);
+
+                            if stopped {
+                                let kc = if hover_id == 70 { white } else { ok_col };
+                                draw_lbl(mem_dc, lay.btn_kill, "解除急停", kc, DT_CENTER, f_bold);
+                            } else {
+                                let kc = if hover_id == 70 { white } else { danger };
+                                draw_lbl(mem_dc, lay.btn_kill, "紧急停止", kc, DT_CENTER, f_bold);
+                            }
+                            draw_lbl(mem_dc, lay.btn_quit, "退出 BobPilot", muted, DT_CENTER, f_ui);
+                        } else {
+                            let lbl_h = (18.0 * s).round() as i32;
+                            draw_lbl(mem_dc, PanelRect::new(lay.pad, lay.prov_group.y - lbl_h, lay.prov_group.w, lbl_h), "服务商预设", muted, DT_LEFT, f_sm);
+                            let provs = [("deepseek", "DeepSeek"), ("openai", "OpenAI"), ("gemini", "Gemini"), ("custom", "自定义")];
+                            for (i, (k, lbl)) in provs.iter().enumerate() {
+                                draw_lbl(mem_dc, lay.prov_segs[i], lbl, if form_prov == *k { accent_ink } else { txt }, DT_CENTER, f_sm);
+                            }
+                            draw_lbl(mem_dc, PanelRect::new(lay.pad, lay.model_box.y - lbl_h, lay.model_box.w, lbl_h), "模型 ID", muted, DT_LEFT, f_sm);
+                            draw_lbl(mem_dc, PanelRect::new(lay.pad, lay.url_box.y - lbl_h, lay.url_box.w, lbl_h), "Base URL", muted, DT_LEFT, f_sm);
+                            draw_lbl(mem_dc, PanelRect::new(lay.pad, lay.key_box.y - lbl_h, lay.key_box.w, lbl_h), "API Key（按服务商独立保存）", muted, DT_LEFT, f_sm);
+
+                            if let (Some(chip), Some(env_name)) = (lay.env_chip, env_first) {
+                                let label = format!("一键引用环境变量：env:{env_name}");
+                                draw_lbl(mem_dc, chip, &label, accent_ink, DT_CENTER | DT_END_ELLIPSIS, f_sm);
+                            }
+                            let fb_r = PanelRect::new(lay.toggle_fallback.x + (4.0 * s).round() as i32, lay.toggle_fallback.y, lay.toggle_fallback.w - (52.0 * s).round() as i32, lay.toggle_fallback.h);
+                            draw_lbl(mem_dc, fb_r, "异常时允许切换备用模型", txt, DT_LEFT, f_ui);
+
+                            if !status_msg.is_empty() {
+                                draw_lbl(mem_dc, lay.status_rect, &status_msg, if status_err { danger } else { ok_col }, DT_LEFT | DT_END_ELLIPSIS, f_sm);
+                            }
+                            draw_lbl(mem_dc, lay.save_btn, "保存配置", white, DT_CENTER, f_bold);
+                        }
+
+                        // Single atomic presentation to screen!
                         BitBlt(hdc, 0, 0, lay.width, lay.height, mem_dc, 0, 0, SRCCOPY);
                         SelectObject(mem_dc, old);
                         DeleteObject(hbm);
                     }
                     DeleteDC(mem_dc);
-
-                    let s = scale.max(0.85);
-                    let txt = rgb_cr(pal.text);
-                    let muted = rgb_cr(pal.muted);
-                    let accent_ink = rgb_cr(pal.accent_ink);
-                    let danger = rgb_cr(pal.danger);
-                    let ok_col = rgb_cr(pal.ok);
-                    let warn_col = rgb_cr(pal.warn);
-
-                    // Tab bar labels
-                    draw_lbl(hdc, lay.tab_quick, "快捷控制", if tab == 0 { txt } else { muted }, DT_CENTER, if tab == 0 { f_bold } else { f_ui });
-                    draw_lbl(hdc, lay.tab_model, "模型与 API", if tab == 1 { txt } else { muted }, DT_CENTER, if tab == 1 { f_bold } else { f_ui });
-
-                    if tab == 0 {
-                        if let Some(rb) = lay.resume_btn {
-                            draw_lbl(hdc, rb, "▶ 继续暂停的任务", warn_col, DT_CENTER, f_bold);
-                        }
-                        let brain_lbl = if cur_has_key {
-                            format!("{cur_prov} · {cur_model}")
-                        } else {
-                            "未配置 API Key · 点击设置".to_string()
-                        };
-                        let name_r = PanelRect::new(
-                            lay.brain_card.x + (28.0 * s).round() as i32,
-                            lay.brain_card.y,
-                            lay.brain_card.w - (88.0 * s).round() as i32,
-                            lay.brain_card.h,
-                        );
-                        draw_lbl(hdc, name_r, &brain_lbl, txt, DT_LEFT | DT_END_ELLIPSIS, f_bold);
-                        let sw_r = PanelRect::new(
-                            lay.brain_card.right() - (64.0 * s).round() as i32,
-                            lay.brain_card.y,
-                            (52.0 * s).round() as i32,
-                            lay.brain_card.h,
-                        );
-                        draw_lbl(hdc, sw_r, "切换 ›", accent_ink, DT_RIGHT, f_sm);
-
-                        let lbl_h = (18.0 * s).round() as i32;
-                        draw_lbl(hdc, PanelRect::new(lay.pad, lay.ctrl_group.y - lbl_h, lay.ctrl_group.w, lbl_h), "权限模式", muted, DT_LEFT, f_sm);
-                        let ctrls = [("observe", "只看"), ("tutor", "指引"), ("copilot", "协作"), ("auto", "代办")];
-                        for (i, (k, lbl)) in ctrls.iter().enumerate() {
-                            draw_lbl(hdc, lay.ctrl_segs[i], lbl, if ctrl_m == *k { accent_ink } else { txt }, DT_CENTER, f_sm);
-                        }
-
-                        draw_lbl(hdc, PanelRect::new(lay.pad, lay.wx_group.y - lbl_h, lay.wx_group.w, lbl_h), "微信策略", muted, DT_LEFT, f_sm);
-                        let wxs = [("readonly", "只读"), ("draft_assist", "草稿"), ("interactive_confirm", "确认")];
-                        for (i, (k, lbl)) in wxs.iter().enumerate() {
-                            draw_lbl(hdc, lay.wx_segs[i], lbl, if wx_m == *k { accent_ink } else { txt }, DT_CENTER, f_sm);
-                        }
-
-                        draw_lbl(hdc, PanelRect::new(lay.pad, lay.res_group.y - lbl_h, lay.res_group.w, lbl_h), "资源档位", muted, DT_LEFT, f_sm);
-                        let ress = [("eco", "省额"), ("balanced", "均衡"), ("live", "实时")];
-                        for (i, (k, lbl)) in ress.iter().enumerate() {
-                            draw_lbl(hdc, lay.res_segs[i], lbl, if res_m == *k { accent_ink } else { txt }, DT_CENTER, f_sm);
-                        }
-
-                        for (row, title) in [
-                            (lay.toggle_pin, "固定显示输入框"),
-                            (lay.toggle_stealth, "截屏隐身 (Stealth)"),
-                            (lay.toggle_theme, "深色外观"),
-                        ] {
-                            let lr = PanelRect::new(row.x + (6.0 * s).round() as i32, row.y, row.w - (56.0 * s).round() as i32, row.h);
-                            draw_lbl(hdc, lr, title, txt, DT_LEFT, f_ui);
-                        }
-
-                        draw_lbl(hdc, lay.action_copy, "复制 AI 接入", txt, DT_CENTER, f_sm);
-                        draw_lbl(hdc, lay.action_agents, "工作规范", txt, DT_CENTER, f_sm);
-                        draw_lbl(hdc, lay.action_edge, "工作 Edge", txt, DT_CENTER, f_sm);
-                        draw_lbl(hdc, lay.action_clear, "清空对话", txt, DT_CENTER, f_sm);
-
-                        if stopped {
-                            draw_lbl(hdc, lay.btn_kill, "解除急停", ok_col, DT_CENTER, f_bold);
-                        } else {
-                            draw_lbl(hdc, lay.btn_kill, "紧急停止", danger, DT_CENTER, f_bold);
-                        }
-                        draw_lbl(hdc, lay.btn_quit, "退出 BobPilot", muted, DT_CENTER, f_ui);
-                    } else {
-                        let lbl_h = (18.0 * s).round() as i32;
-                        draw_lbl(hdc, PanelRect::new(lay.pad, lay.prov_group.y - lbl_h, lay.prov_group.w, lbl_h), "服务商预设", muted, DT_LEFT, f_sm);
-                        let provs = [("deepseek", "DeepSeek"), ("openai", "OpenAI"), ("gemini", "Gemini"), ("custom", "自定义")];
-                        for (i, (k, lbl)) in provs.iter().enumerate() {
-                            draw_lbl(hdc, lay.prov_segs[i], lbl, if form_prov == *k { accent_ink } else { txt }, DT_CENTER, f_sm);
-                        }
-                        draw_lbl(hdc, PanelRect::new(lay.pad, lay.model_box.y - lbl_h, lay.model_box.w, lbl_h), "模型 ID", muted, DT_LEFT, f_sm);
-                        draw_lbl(hdc, PanelRect::new(lay.pad, lay.url_box.y - lbl_h, lay.url_box.w, lbl_h), "Base URL", muted, DT_LEFT, f_sm);
-                        draw_lbl(hdc, PanelRect::new(lay.pad, lay.key_box.y - lbl_h, lay.key_box.w, lbl_h), "API Key（按服务商独立保存）", muted, DT_LEFT, f_sm);
-
-                        if let (Some(chip), Some(env_name)) = (lay.env_chip, env_first) {
-                            let label = format!("一键引用环境变量：env:{env_name}");
-                            draw_lbl(hdc, chip, &label, accent_ink, DT_CENTER | DT_END_ELLIPSIS, f_sm);
-                        }
-                        let fb_r = PanelRect::new(lay.toggle_fallback.x + (4.0 * s).round() as i32, lay.toggle_fallback.y, lay.toggle_fallback.w - (52.0 * s).round() as i32, lay.toggle_fallback.h);
-                        draw_lbl(hdc, fb_r, "异常时允许切换备用模型", txt, DT_LEFT, f_ui);
-
-                        if !status_msg.is_empty() {
-                            draw_lbl(hdc, lay.status_rect, &status_msg, if status_err { danger } else { ok_col }, DT_LEFT | DT_END_ELLIPSIS, f_sm);
-                        }
-                        draw_lbl(hdc, lay.save_btn, "保存配置", rgb_cr((255.0, 255.0, 255.0)), DT_CENTER, f_bold);
-                    }
                 }
                 EndPaint(hwnd, &ps);
                 0
@@ -1348,7 +1446,7 @@ mod win_impl {
                 WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
                 cls.as_ptr(),
                 wide("BobPilot 设置").as_ptr(),
-                WS_POPUP,
+                WS_POPUP | WS_CLIPCHILDREN,
                 px,
                 py,
                 lay.width,
@@ -1417,6 +1515,7 @@ mod win_impl {
                 dark_mode: snap.dark_mode,
                 stealth: snap.stealth,
                 tab: 0,
+                hover_id: 0,
                 hover_pt: (-1, -1),
                 paused_task_present: snap.paused_task_present,
                 control_mode: snap.control_mode,
@@ -1543,5 +1642,14 @@ mod tests {
             (buf_off[idx], buf_off[idx + 1], buf_off[idx + 2]),
             (buf_on[idx], buf_on[idx + 1], buf_on[idx + 2])
         );
+    }
+
+    #[test]
+    fn hover_zone_id_groups_same_button_and_returns_zero_on_padding() {
+        let lay = compute_panel_layout(1.0, 0, false, false);
+        let id1 = hover_zone_id(&lay, 0, lay.action_copy.x + 2, lay.action_copy.y + 2);
+        let id2 = hover_zone_id(&lay, 0, lay.action_copy.right() - 2, lay.action_copy.bottom() - 2);
+        assert!(id1 > 0 && id1 == id2);
+        assert_eq!(hover_zone_id(&lay, 0, 1, 1), 0);
     }
 }
