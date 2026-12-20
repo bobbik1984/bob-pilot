@@ -1,9 +1,9 @@
 project_id: bob_pilot
 name: bob-pilot
 stage: dev
-current_phase: P4
-overall_percent: 96
-updated_at: "2026-12-19"
+current_phase: P8.3a
+overall_percent: 98
+updated_at: "2026-12-20"
 
 milestones:
   - id: P0
@@ -20,20 +20,32 @@ milestones:
     status: done
   - id: P4
     title: "独立可视化桌面前端 + BYOK 多大脑 + 微信多模态裁图 + DSH 插件"
-    status: in_progress
+    status: done
+  - id: P5-P6.9
+    title: "悬停原子球 HUD + 双轴模式 + 单胶囊极简交互 + 零扩展双轨浏览器 + 微信三档开关"
+    status: done
+  - id: P7
+    title: "纯 Rust 单二进制 bob-pilot.exe（HUD + WinHTTP BYOK + Named Pipe + 原生 CDP 桥 + stdio MCP）"
+    status: done
+  - id: P8.1
+    title: "DeepSeek-1214 主力 + 缓存友好循环 + 互不干扰包 + 实时纠偏 + 原生语音输入 + 无损热替换"
+    status: done
+  - id: P8.2
+    title: "L1 线上表格批读批填 + L2 纯 Rust UIA 伪 HTML + L3 局部放大镜（28 工具 MCP + 延迟遥测）"
+    status: done
+  - id: P8.3a
+    title: "8 家服务商视觉/思考矩阵 + 原生 WebView2 无边框黑白灰高级设置窗 + 双层抗锯齿胶囊 + 极简右键菜单"
+    status: done
     tasks:
-      - id: P4-Brain
-        title: "BYOK 多大脑配置（OpenAI / Gemini / DeepSeek / Custom）"
+      - id: P8.3a-Catalog
+        title: "8 家服务商 21 模型矩阵与思考档位映射（含本机 Key 槽位预填）"
         status: done
-      - id: P4-UI
-        title: "127.0.0.1 可视化桌面前端 + 微信截图拖拽裁图 + 独立 ReAct 循环"
+      - id: P8.3a-Console
+        title: "原生 Win32 + WebView2 无边框 960×840 黑白灰设置窗口 + 白领友好中文文案"
         status: done
-      - id: P4-Plugin
-        title: "FastMCP Image 多模态回传（16 工具）+ DSH / bob-agent 插件片段"
+      - id: P8.3a-HUD
+        title: "双层 UpdateLayeredWindow 亚像素抗锯齿胶囊 + 纯黑白灰极简右键菜单"
         status: done
-      - id: P4-Audit
-        title: "Gemini Neon 4 High P4 审查与 P0/P1 修复"
+      - id: P8.3a-DocsSync
+        title: "文档、AGENT_CONNECT、COMPONENT_MAP、SKILL.md 与 Codex 配置全对齐"
         status: done
-      - id: P4-UserTry
-        title: "用户实机启动可视化窗口填入真实 Key 体验"
-        status: pending

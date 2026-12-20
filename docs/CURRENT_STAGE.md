@@ -95,6 +95,12 @@
   - `rust/src/console.rs` + `rust/src/console.html` + `rust/src/main.rs`：零新增 crate 纯 Rust 回环 `127.0.0.1` 内嵌极客控制台（`Host` 校验 + 128-bit 随机 Token 鉴权），含 4 个标签页（模型与推理 / 安全与模式 / 规则与记忆 / 极客遥测与 MCP），新增 `bob-pilot.exe console` 命令。
   - `rust/src/settings_panel.rs` + `rust/src/hud.rs`：重构为 `256px` 宽单列极简右键菜单（移除 Win32 子 `EDIT` 控件与拥挤双标签），顶部显示当前模型/思考档与 `高级 ↗` 入口，后台线程打开高级控制台不阻塞 HUD。
   - 单测：**55/55 通过（0 warnings）**
+- `[x]` **P8.3a.1（独立原生无边框窗口 + 纯黑白灰极简配色 + 白领中文文案 + 双层亚像素抗锯齿胶囊，`92d8d35`–`bd5901e`）**：
+  - `rust/Cargo.toml` + `rust/src/console.rs` + `rust/src/main.rs`：嵌入离线缓存 `webview2-com 0.38.2` 于 `bob-pilot.exe` 自有原生 Win32 窗口（完全告别 Edge 同步弹窗），去原生边框并内置 `36px` 拖拽/缩放标题栏，默认 DPI 自适应 `960×840`；`bob-pilot.exe console` 随窗口关闭自动退出。
+  - `rust/src/console.html` + `rust/src/settings_panel.rs`：全部切换为纯黑白灰极简配色与白领友好中文文案（原始 JSON 参数默认折叠、中文思考档位标签）。
+  - `rust/src/hud.rs`：移除 `CreateRoundRectRgn` / `SetWindowRgn` 1-bit 硬裁切，输入框胶囊改为双层 `UpdateLayeredWindow(ULW_ALPHA)` 预乘 BGRA + 解析 SDF 亚像素抗锯齿 + 纯黑白灰统一配色。
+  - 8 家服务商 API Key 槽位（DeepSeek / Qwen / Zhipu / Kimi / Doubao / MiniMax / OpenAI / Gemini）已在本机 `brain_config.json` 完成预填并保留备份。
+  - 单测：**56/56 通过（0 warnings）**；Release LTO 单二进制 **`2.14 MB`（`2,245,632` bytes）**，`dist\bob-pilot.exe` 与 `%LOCALAPPDATA%\bob-pilot\bin\bob-pilot.exe` SHA-256 字节级一致；`mcp --self-test` 返回 `tool_count: 28`。
 
 ## 2. 立即体验
 

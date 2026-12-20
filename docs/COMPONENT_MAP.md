@@ -1,28 +1,48 @@
 # BobPilot — 模块与代码地图（COMPONENT_MAP）
 
-> 逻辑架构见 [ARCHITECTURE.md](ARCHITECTURE.md)；本表仅反映真实文件落点与实现状态。
+> 逻辑架构见 [ARCHITECTURE.md](ARCHITECTURE.md)；本表反映真实文件落点与实现状态。当前主力为 **`rust/` 纯 Rust 单二进制 `bob-pilot.exe`（v0.2.0，2.14 MB）**，早期 `src/bob_pilot/` Python 原型仅作研究对照保留。
+
+## 1. 纯 Rust 单二进制主力版（`rust/src/`）
 
 | 路径 | 职责 | 当前状态 |
 |---|---|---|
-| `src/bob_pilot/__init__.py` | 包版本入口 | `implemented` |
-| `src/bob_pilot/doctor.py` | 零依赖 Windows 环境探针（DPIv2、虚拟桌面、Edge/Chrome、CLI 与可选库） | `implemented` |
-| `src/bob_pilot/cli.py` | 用户友好 CLI（`doctor` / `browser-open` / `wechat-check` / `feishu-status` / `recipe-list` / `budget-status` / `hitl-approve` / `hud-preview`） | `implemented` |
-| `src/bob_pilot/security/policy.py` | 确定性四级 YAML `ActionGate`、IM 红线、隐私黑名单、`BudgetLedger`（跨进程锁 + 损坏 fail-closed） | `implemented` |
-| `src/bob_pilot/security/audit.py` | 脱敏追加式 JSONL 审计日志（含 `strip_url_for_audit`） | `implemented` |
-| `src/bob_pilot/host/safety.py` | `KillSwitch`、双击 `Esc`、`WebFocusLock`、`DesktopFocusLock`（64 位 HANDLE 安全探测） | `implemented` |
-| `src/bob_pilot/host/voice_ptt.py` | 零独显 PTT 语音状态机（半双工 TTS 降敏 + 10s 自动休眠） | `implemented` |
-| `src/bob_pilot/host/hud_bridge.py` | Even Realities G2 3 行 HUD 卡与认证审批/急停桥接 | `implemented` |
-| `src/bob_pilot/runtime/loop_breaker.py` | 状态指纹防死循环（`ESCALATE` / `HALT_STUCK` / `HALT_ABA_CYCLE`） | `implemented` |
-| `src/bob_pilot/runtime/recipes.py` | 敏感词与 Origin 强校验的 `$0` 配方存储与重放器 | `implemented` |
-| `src/bob_pilot/router/model_router.py` | 多池智能路由（本地配方 / Antigravity Neon High / OpenAI `$100` / Codex MCP） | `implemented` |
-| `src/bob_pilot/perception/browser_session.py` | 隔离持久化 Work Profile、HITL 私有单次 `resume_token` | `implemented` |
-| `src/bob_pilot/perception/hybrid_perceptor.py` | 压缩 AXTree/SoM、密码框脱敏、CAPTCHA 检测、按需 ROI、滑动窗口 | `implemented` |
-| `src/bob_pilot/perception/desktop_vision.py` | `dxcam`/`mss`/`ImageGrab` 降采样抓屏、`phash` 帧差分、WinRT CPU OCR、SoM 标注 | `implemented` |
-| `src/bob_pilot/perception/wechat_copilot.py` | 零 UIA 进程外窗口捕获（含真实进程名校验）与隐私标记剪贴板草稿 | `implemented` |
-| `src/bob_pilot/perception/feishu_connector.py` | 飞书官方 API/CLI 与网页版双轨适配器（区分 `api_credentials_ready`） | `implemented` |
-| `src/bob_pilot/perception/shallow_uia.py` | 隔离浅层 UIA 子进程（反查真实 HWND 身份、`depth<=2`/`controls<=25`） | `implemented` |
-| `src/bob_pilot/executor/web_executor.py` | 统一过门禁、实时 DOM 复核、目的地隐私复核、超时容错执行器 | `implemented` |
-| `src/bob_pilot/mcp_server/server.py` | stdio FastMCP Server（15 个受控工具，无公网端口） | `implemented` |
-| `policies/default_policy.yaml` | `schema_version: 2` 安全策略、微信/飞书红线与预算限额 | `implemented` |
-| `tests/test_*.py` | 14 套测试（共 80 项） | `implemented` |
+| `rust/src/main.rs` | 单二进制 CLI 入口（`hud` / `console` / `mcp` / `init` / `install` / `connect` / `doctor` / `daemon` / `ask` / `status`） | `implemented` |
+| `rust/src/hud.rs` | 原生 Win32 旋转斐波那契原子球桌宠、**双层 `UpdateLayeredWindow` 亚像素抗锯齿胶囊**、Win11 DWM 圆角回复卡、纯黑白灰配色、实时纠偏与语音入口 | `implemented` |
+| `rust/src/settings_panel.rs` | `256px` 宽纯黑白灰极简右键菜单（双缓冲 SDF 渲染、中文思考档位、直达原生高级设置窗口） | `implemented` |
+| `rust/src/console.rs` + `rust/src/console.html` | 无边框 DPI 自适应 `960×840` 原生 Win32 + 内嵌 WebView2「高级设置」窗口（隔离 `console_webview_data`、回环 `127.0.0.1` + `Host` 校验 + 128-bit Token、纯黑白灰白领友好中文文案） | `implemented` |
+| `rust/src/brain.rs` | 纯 WinHTTP BYOK 客户端、8 家服务商 21 模型 SSOT 视觉/思考矩阵、思考档位精准映射、缓存友好分段摘要、单任务限额、用户触发连通性探测 | `implemented` |
+| `rust/src/mcp.rs` | **28 工具**原生 stdio JSON-RPC 2.0 MCP Server（含 `initialize.instructions`、`connect --json`、`mcp --self-test`、`SKILL.md` 生成与 `duration_ms` 遥测） | `implemented` |
+| `rust/src/win32_desktop.rs` | DPIv2 桌面捕获、ROI 差分、贝塞尔光标与 `Bob` AI 悬浮光标、礼让等待、UIPI 检测、**L1 线上表格批读批填（`sheet_read_tsv`/`sheet_fill_cells`）**、`desktop_batch`、**L3 `desktop_zoom_crop`**、隐私剪贴板、无自动化标记浏览器启动 | `implemented` |
+| `rust/src/uia_html.rs` | **L2 纯 Rust Win32 UIA 伪 HTML**（`windows 0.61.3` `CacheRequest`、500ms 硬超时、60s 慢窗口断路器、微信/飞书硬排除） | `implemented` |
+| `rust/src/cdp.rs` | 零新 crate 回环 `127.0.0.1` RFC 6455 WebSocket + SHA-1 后台 CDP 网页桥（零抢鼠标、零抢焦点） | `implemented` |
+| `rust/src/voice.rs` | 零新 crate `winmm.dll` 16kHz PCM16 录音 + RMS 静音断句 + OpenAI Whisper / Gemini / `Win+H` 转写 | `implemented` |
+| `rust/src/safety.rs` | `KillSwitch`（跨进程同步、MCP 禁 reset）、`DesktopWriterLock`、`ActionGate`（模式门禁、微信三档红线、隐私黑名单、快捷键拦截） | `implemented` |
+| `rust/src/state.rs` | 状态目录、`HudPrefs`、`AuditLogger` 脱敏 JSONL、白名单环境变量引用（禁读 `.env`）、`AGENTS.md`、近期脱敏对话、`kb_lookup_projects` | `implemented` |
+| `rust/src/ipc.rs` | SID 锁定 Windows Named Pipe 单实例守护进程（`runtime.lock`） | `implemented` |
+
+## 2. 早期 Python 原型（Legacy Reference，`src/bob_pilot/`）
+
+| 路径 | 职责 | 当前状态 |
+|---|---|---|
+| `src/bob_pilot/__init__.py` | 包版本入口 | `legacy` |
+| `src/bob_pilot/doctor.py` | 零依赖 Windows 环境探针 | `legacy` |
+| `src/bob_pilot/cli.py` | Python 版 CLI | `legacy` |
+| `src/bob_pilot/security/policy.py` | YAML `ActionGate` 与 `BudgetLedger` | `legacy` |
+| `src/bob_pilot/security/audit.py` | 脱敏 JSONL 审计日志 | `legacy` |
+| `src/bob_pilot/host/safety.py` | `KillSwitch` 与焦点锁 | `legacy` |
+| `src/bob_pilot/host/voice_ptt.py` | PTT 语音状态机 | `legacy` |
+| `src/bob_pilot/host/hud_bridge.py` | Even Realities G2 HUD 桥接 | `legacy` |
+| `src/bob_pilot/runtime/loop_breaker.py` | 状态指纹防死循环 | `legacy` |
+| `src/bob_pilot/runtime/recipes.py` | `$0` 配方存储与重放器 | `legacy` |
+| `src/bob_pilot/router/model_router.py` | 多池智能路由 | `legacy` |
+| `src/bob_pilot/perception/browser_session.py` | Playwright Work Profile 会话 | `legacy` |
+| `src/bob_pilot/perception/hybrid_perceptor.py` | 压缩 AXTree/SoM | `legacy` |
+| `src/bob_pilot/perception/desktop_vision.py` | `dxcam`/`mss` 抓屏与 WinRT OCR | `legacy` |
+| `src/bob_pilot/perception/wechat_copilot.py` | 零 UIA 微信只读捕获 | `legacy` |
+| `src/bob_pilot/perception/feishu_connector.py` | 飞书双轨适配器 | `legacy` |
+| `src/bob_pilot/perception/shallow_uia.py` | 隔离浅层 UIA 子进程 | `legacy` |
+| `src/bob_pilot/executor/web_executor.py` | Playwright 网页执行器 | `legacy` |
+| `src/bob_pilot/mcp_server/server.py` | FastMCP Server（已修 asyncio 线程隔离，不再作为主力入口） | `legacy` |
+| `policies/default_policy.yaml` | `schema_version: 2` 安全策略 | `active` |
+| `tests/test_*.py` | Python 原型回归测试 | `legacy` |
 | `docs/evidence/` | 脱敏验证与实机验收证据 | `active` |

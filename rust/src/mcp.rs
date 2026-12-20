@@ -25,15 +25,19 @@ Follow these rules strictly:\n\
 
 pub fn ensure_default_skill_md(state_root: &Path) -> PathBuf {
     let path = state_root.join("SKILL.md");
-    if !path.exists() {
+    let content = format!(
+        "---\nname: bob-pilot\ndescription: Local Windows desktop & background CDP browser execution organ (pure Rust stdio MCP).\n---\n\n\
+         # BobPilot Skill Rules\n\n{MCP_INSTRUCTIONS}\n\
+         ## Self-Integration Check\n\
+         - Inspect contract: `\"%LOCALAPPDATA%\\bob-pilot\\bin\\bob-pilot.exe\" connect --json`\n\
+         - Self-test: `\"%LOCALAPPDATA%\\bob-pilot\\bin\\bob-pilot.exe\" mcp --self-test`\n"
+    );
+    let needs_write = match std::fs::read_to_string(&path) {
+        Ok(existing) => existing != content,
+        Err(_) => true,
+    };
+    if needs_write {
         let _ = std::fs::create_dir_all(state_root);
-        let content = format!(
-            "---\nname: bob-pilot\ndescription: Local Windows desktop & background CDP browser execution organ (pure Rust stdio MCP).\n---\n\n\
-             # BobPilot Skill Rules\n\n{MCP_INSTRUCTIONS}\n\
-             ## Self-Integration Check\n\
-             - Inspect contract: `\"%LOCALAPPDATA%\\bob-pilot\\bin\\bob-pilot.exe\" connect --json`\n\
-             - Self-test: `\"%LOCALAPPDATA%\\bob-pilot\\bin\\bob-pilot.exe\" mcp --self-test`\n"
-        );
         let _ = std::fs::write(&path, content);
     }
     path
