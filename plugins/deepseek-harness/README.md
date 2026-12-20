@@ -1,14 +1,28 @@
-# DeepSeek Harness / PC `bob-agent` 插件接入指南
+# DeepSeek Harness 与 PC bob-agent 接入 BobPilot
 
-`bob-pilot` 同时支持两种形态：
+独立版与 MCP 引擎共用一个纯 Rust 单二进制文件。请在 Windows 本机运行，保留当前用户的交互式桌面。
 
-1. **独立桌面可视化前端（零依赖 Antigravity / Codex）**
-   ```powershell
-   .\scripts\launch-ui.ps1
-   # 或：
-   $env:PYTHONPATH="src"; python -X utf8 -m bob_pilot.cli ui
-   ```
-   打开后在右上角 **设置 / 大脑** 中选择 **OpenAI API / Google Gemini API / DeepSeek API / 任意兼容接口** 并填入 Key 即可独立使用。
+## 独立版
 
-2. **作为插件接入 DeepSeek Harness (`dsh`) / PC `bob-agent`**
-   将同目录 [mcp-snippet.json](mcp-snippet.json) 中的 `bob-pilot` MCP 配置复制到你的 DSH 或 `bob-agent` MCP 设置中（替换 `<path-to-bob-pilot>` 为真实仓库路径），即可直接复用全部 16 个受控工具（含微信零 UIA 多模态截屏与内存裁图、工作浏览器持久化操作、确定性安全门禁与预算熔断）。
+在已构建的仓库根目录运行下面的脚本，启动桌宠 HUD。
+
+```powershell
+.\scripts\launch-hud-rs.ps1
+```
+
+使用已安装的程序运行 `bob-pilot.exe console`，即可打开原生 WebView2 高级设置窗口，管理模型与语音配置。两个入口均可独立使用，无需启动 MCP 宿主。
+
+## MCP 引擎版
+
+新机器首次安装时运行 `bob-pilot.exe init`。随后用 `connect --json` 查看当前二进制提供的 stdio 启动命令、工具清单及安全边界。
+
+```powershell
+.\dist\bob-pilot.exe init
+$pilot = Join-Path $env:LOCALAPPDATA 'bob-pilot\bin\bob-pilot.exe'
+& $pilot connect --json
+& $pilot mcp --self-test
+```
+
+将 [mcp-snippet.json](mcp-snippet.json) 中的 `bob-pilot` 条目合并到宿主的 `mcpServers`，保留其他服务。如果宿主不展开 `%LOCALAPPDATA%`，请使用 `connect --json` 返回的实际可执行文件路径。宿主以 `bob-pilot.exe mcp` 启动 stdio 服务，共 28 个工具。
+
+连接后先调用 `pilot_doctor` 读取 `capabilities`。工作 Edge 未就绪时，探测本身不会启动浏览器。宿主应读取动作结果的 `execution_status`，仅 `confirmed` 表示观测到独立证据。遇到 `partially_dispatched` 时先检查 `completed_steps` 或 `filled_count`，避免重复提交。详见[回执约定](../../docs/FEATURES.md)。

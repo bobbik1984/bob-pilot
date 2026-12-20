@@ -17,11 +17,12 @@ pub const MCP_INSTRUCTIONS: &str = "\
 BobPilot is a pure-Rust Windows desktop execution organ (28 tools, zero external runtime dependencies).\n\
 Follow these rules strictly:\n\
 1. Web reading/navigation: prefer pilot_browser_open -> pilot_browser_snapshot -> pilot_browser_act (background loopback CDP on persistent work Edge, zero mouse/focus steal).\n\
-2. Online spreadsheets already open in the user's browser (KDocs / Rwork / Feishu Sheets / Tencent Docs / Google Sheets / Excel): NEVER scroll and screenshot cell-by-cell. Use pilot_sheet_read_tsv (optional range like A1:H50) for instant lossless TSV + row/col summary, and pilot_sheet_fill_cells (1..50 cells) or pilot_desktop_batch (1..12 steps) for fast atomic edits.\n\
+2. Online spreadsheets already open in the user's browser (KDocs / Rwork / Feishu Sheets / Tencent Docs / Google Sheets / Excel): NEVER scroll and screenshot cell-by-cell. Use pilot_sheet_read_tsv (optional range like A1:H50) for instant lossless TSV + row/col summary, and pilot_sheet_fill_cells (1..50 cells) or pilot_desktop_batch (1..12 steps) for bounded edits.\n\
 3. Standard Windows desktop apps (L2 -> L3): prefer pilot_desktop_inspect_html(hwnd) for zero-screenshot UIA pseudo-HTML + normalized xy coords. If quality_score < 0.35, uia_timeout, or uia_forbidden_process, fall back to pilot_desktop_capture_window and pilot_desktop_zoom_crop.\n\
 4. All x_norm/y_norm coordinates are normalized 0..1000.\n\
 5. WeChat PC 4.0 / Feishu redline: UIA traversal, Hook injection, local DB reading, and auto-sending are permanently forbidden. Use capture + pilot_clipboard_stage_draft only.\n\
-6. On isError=true with paused_user_busy / emergency_stopped / requires_human_confirm, stop immediately and ask the user to continue.\n";
+6. On isError=true with paused_user_busy / emergency_stopped / requires_human_confirm, stop immediately and ask the user to continue.\n\
+7. Read execution_status. Only confirmed has independent evidence. Verify dispatched actions before claiming success. For partially_dispatched inspect completed_steps or filled_count before resuming. Never retry a blocked action automatically.\n";
 
 pub fn ensure_default_skill_md(state_root: &Path) -> PathBuf {
     let path = state_root.join("SKILL.md");
@@ -92,7 +93,7 @@ fn tool_defs() -> Value {
     ])
 }
 
-fn text_content(val: &Value) -> Value {
+fn encode_text_content(val: &Value) -> Value {
     let is_err = val.get("ok").and_then(|v| v.as_bool()) == Some(false)
         || val.get("error").is_some();
     let text = serde_json::to_string(val).unwrap_or_default();
@@ -258,6 +259,15 @@ pub fn build_doctor_report(state_root: &Path) -> Value {
     let metrics = serde_json::to_value(get_screen_metrics()).unwrap_or(Value::Null);
     #[cfg(not(windows))]
     let metrics = Value::Null;
+    #[cfg(windows)]
+    let elevated = crate::win32_desktop::current_process_elevated();
+    #[cfg(not(windows))]
+    let elevated: Option<bool> = None;
+    let voice_backend = match crate::brain::resolve_voice_backend(state_root) {
+        crate::brain::VoiceBackend::OpenAi { .. } => "openai",
+        crate::brain::VoiceBackend::Gemini { .. } => "gemini",
+        crate::brain::VoiceBackend::SystemDictation => "system_dictation",
+    };
     json!({
         "ok": true,
         "runtime": "rust",
@@ -266,6 +276,19 @@ pub fn build_doctor_report(state_root: &Path) -> Value {
         "pipe_name": pipe_name_for_current_user(),
         "user_sid_available": current_user_sid_string().is_ok(),
         "native_edge_exe": edge,
+        "capabilities": {
+            "cdp_work_edge_ready": crate::cdp::work_edge_ready(),
+            "uia_available": cfg!(windows),
+            "voice_backend": voice_backend,
+            "elevation_uipi": {
+                "current_process_elevated": elevated,
+                "restriction": "UIPI blocks input to higher-integrity windows. Secure desktops are unsupported."
+            },
+            "known_boundaries": [
+                "UAC_elevated_windows", "lock_screen", "wechat_pc_4_zero_uia",
+                "feishu_zero_uia", "wsl_unsupported"
+            ]
+        },
         "screen": metrics,
         "modes": {
             "control_mode": prefs.control_mode,
@@ -283,6 +306,10 @@ fn dispatch_tool(state_root: &Path, name: &str, args: &Value) -> Value {
     let gate = ActionGate::from_state_root(state_root);
     let audit = AuditLogger::new(state_root);
     let writer_lock = DesktopWriterLock::new(state_root);
+    let text_content = |v: &Value| {
+        let update = crate::receipt::tool_update(name, v);
+        encode_text_content(update.as_ref().unwrap_or(v))
+    };
 
     match name {
         "pilot_doctor" => text_content(&build_doctor_report(state_root)),
@@ -846,6 +873,36 @@ pub fn run_mcp_stdio(state_root: PathBuf) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn doctor_exposes_only_capabilities_and_voice_channel() {
+        let td = tempfile::tempdir().unwrap();
+        let caps = build_doctor_report(td.path())["capabilities"].clone();
+        assert!(caps["cdp_work_edge_ready"].is_boolean());
+        assert_eq!(caps["uia_available"], cfg!(windows));
+        assert!(matches!(caps["voice_backend"].as_str(), Some("system_dictation" | "openai" | "gemini")));
+        assert!(caps["elevation_uipi"].get("current_process_elevated").is_some());
+        assert!(caps["known_boundaries"].as_array().unwrap().contains(&json!("wechat_pc_4_zero_uia")));
+        assert!(!caps.to_string().contains("api_key"));
+    }
+
+    #[test]
+    fn mcp_gates_have_receipts_before_any_input_or_cdp_connection() {
+        let td = tempfile::tempdir().unwrap();
+        for mode in ["observe", "tutor"] {
+            dispatch_tool(td.path(), "pilot_modes", &json!({"control_mode":mode}));
+            let response = dispatch_tool(td.path(), "pilot_browser_act", &json!({"action":"click"}));
+            let v: Value = serde_json::from_str(response["content"][0]["text"].as_str().unwrap()).unwrap();
+            assert_eq!(v["execution_status"], "not_executed");
+            assert_eq!(v["ok"], false);
+            assert_eq!(response["isError"], true);
+        }
+        KillSwitch::new(td.path()).trigger("hold").unwrap();
+        let response = dispatch_tool(td.path(), "pilot_browser_open", &json!({}));
+        let v: Value = serde_json::from_str(response["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(v["status"], "emergency_stopped");
+        assert_eq!(v["execution_status"], "not_executed");
+    }
 
     #[test]
     fn tool_defs_count_and_config_snippet() {

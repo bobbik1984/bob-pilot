@@ -175,9 +175,9 @@
      - 移除拥挤双标签与 Win32 子 `EDIT` 控件，改为 `256px` 宽单列极简风格（顶部大脑状态 + `高级 ↗`、权限/微信分段胶囊、3 个平滑开关、`⚙ 高级控制台…` 快捷入口、急停/退出），保持双缓冲无闪烁渲染。
 
 ## BP-D-018：吸收 `dsh-cua-linux` 0.4.0 架构审视结论 — 立项 P8.3b 四项高价值收口与明确不采纳边界
-- **状态**：Accepted（2026-12-21，排期交由本机 Codex 执行 P8.3b）
+- **状态**：Accepted（2026-12-21，P8.3b 已完成[本机验收](evidence/2026-12-21-p8-3b-verification.md)）
 - **背景**：对照 `xqcherry/dsh-cua-linux` 0.4.0 评审建议，结合 BobPilot「**后台无感互不干扰 + 独立 App 与 MCP 双轨同核**」两大核心定位做逐项取舍。
-- **采纳并立项为 P8.3b（待本机 Codex 实现）**：
+- **P8.3b 已采纳并实现**：
   1. **统一执行回执分级字段 `execution_status`**：向后兼容现有 `ok`/`status` 字段，为桌面点击/输入/快捷键/滚动/批动作/填表与后台 CDP 动作统一补齐 `confirmed` / `dispatched` / `partially_dispatched` / `not_executed` / `failed` 五档机器可读回执。
   2. **UIA 密码控件硬隐藏 + 批动作回执统一脱敏**：在 `rust/src/uia_html.rs` 缓存并校验 `UIA_IsPasswordPropertyId`（`CachedIsPassword`），密码框在伪 HTML 中彻底抹除名称与值；`desktop_batch` 与 `sheet_*` 返回文本统一经 `sanitize_text` 脱敏。
   3. **`pilot_doctor` 升级为结构化能力矩阵**：输出 `capabilities`（`cdp_work_edge_ready`、`uia_available`、`voice_backend`、`elevation_uipi`、`known_boundaries`），帮助宿主启动即选对最优通道与降级路线。

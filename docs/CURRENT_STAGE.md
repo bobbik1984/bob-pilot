@@ -1,6 +1,6 @@
 # BobPilot — 当前阶段与施工合同（CURRENT_STAGE）
 
-> **当前阶段**：**P0–P6.9 + P7 + P8.1 + P8.2a/P8.2b + P8.3a 全部交付（纯 Rust 单二进制 `bob-pilot.exe`：8 服务商视觉模型矩阵 + 内嵌极客 Advanced 控制台 + 极简右键菜单 + 28 工具 MCP）**
+> **当前阶段**：**P0–P6.9 + P7 + P8.1 + P8.2a/P8.2b + P8.3a + P8.3b 全部交付（纯 Rust 单二进制 `bob-pilot.exe`：8 服务商视觉模型矩阵 + 内嵌极客 Advanced 控制台 + 极简右键菜单 + 28 工具 MCP）**
 
 ## 1. 已完成里程碑
 
@@ -102,20 +102,22 @@
   - 8 家服务商 API Key 槽位（DeepSeek / Qwen / Zhipu / Kimi / Doubao / MiniMax / OpenAI / Gemini）已在本机 `brain_config.json` 完成预填并保留备份。
   - 单测：**56/56 通过（0 warnings）**；Release LTO 单二进制 **`2.14 MB`（`2,245,632` bytes）**，`dist\bob-pilot.exe` 与 `%LOCALAPPDATA%\bob-pilot\bin\bob-pilot.exe` SHA-256 字节级一致；`mcp --self-test` 返回 `tool_count: 28`。
 
-## 2. 下一施工包：P8.3b（待本机 Codex 执行，详见 `BP-D-018`）
+## 2. [x] P8.3b 收口完成（`BP-D-018`）
 
-1. **`execution_status` 五档统一回执**：在桌面与后台 CDP 执行工具返回体中补充 `execution_status`（`confirmed` / `dispatched` / `partially_dispatched` / `not_executed` / `failed`），兼容保留既有 `ok` / `status` 字段。
-2. **UIA 密码控件硬隐藏 + 批动作回执脱敏**：在 `rust/src/uia_html.rs` 缓存 `UIA_IsPasswordPropertyId` 并彻底隐藏密码框名称与值；`sheet_*` / `desktop_batch` 回执经 `sanitize_text` 脱敏。
-3. **`pilot_doctor` 结构化能力矩阵**：输出 `cdp_work_edge_ready`、`uia_available`、`voice_backend`、`elevation_uipi` 及 `known_boundaries`（UAC、锁屏、WSL 等）。
-4. **DSH 插件契约对齐**：更新 `plugins/deepseek-harness/mcp-snippet.json` 与 `plugins/deepseek-harness/README.md` 为纯 Rust `bob-pilot.exe mcp`（28 工具 + `connect --json` 自描述契约）。
+2026-12-21 本机验收通过。离线单测 66/66，测试和 Release 编译均无警告，双份二进制哈希相同，原有 3 个 MCP 会话持续运行。`mcp --self-test`、`doctor`、`connect --json` 与 HUD 冒烟均退出 0，工具数 28。见[验收记录](evidence/2026-12-21-p8-3b-verification.md)和[回执约定](FEATURES.md)。
+
+- [x] **`execution_status` 五档统一回执**：在桌面与后台 CDP 执行工具返回体中补充 `execution_status`（`confirmed` / `dispatched` / `partially_dispatched` / `not_executed` / `failed`），兼容保留既有 `ok` / `status` 字段。
+- [x] **UIA 密码控件硬隐藏 + 批动作回执脱敏**：在 `rust/src/uia_html.rs` 缓存 `UIA_IsPasswordPropertyId` 并彻底隐藏密码框名称与值；`sheet_*` / `desktop_batch` 回执经 `sanitize_text` 脱敏。
+- [x] **`pilot_doctor` 结构化能力矩阵**：输出 `cdp_work_edge_ready`、`uia_available`、`voice_backend`、`elevation_uipi` 及 `known_boundaries`（UAC、锁屏、WSL 等）。
+- [x] **DSH 插件契约对齐**：更新 `plugins/deepseek-harness/mcp-snippet.json` 与 `plugins/deepseek-harness/README.md` 为纯 Rust `bob-pilot.exe mcp`（28 工具 + `connect --json` 自描述契约）。
 
 > **硬红线**：后台 CDP/只读探测绝不因用户动鼠标中断；保留独立 HUD 与原生设置窗（双轨同核）；截屏零落盘；微信 PC 4.0 / 飞书永久禁 UIA；严禁强杀在线 MCP 会话（使用 `.\scripts\build-rs.ps1 -Offline` 无损热替换）。
 
 ## 3. 立即体验
 
 ```powershell
-cd d:\Code\bob-pilot
+# 在仓库根目录执行
 .\scripts\build-rs.ps1 -Offline   # 编译/同步 Rust 单二进制到 dist\bob-pilot.exe
 .\scripts\launch-hud-rs.ps1       # 启动纯 Rust 悬浮球 HUD（优先读取 dist\bob-pilot.exe）
-.\scripts\launch-ui.ps1           # 启动 Python 版完整面板
+.\dist\bob-pilot.exe console      # 打开原生 WebView2 高级设置窗口
 ```

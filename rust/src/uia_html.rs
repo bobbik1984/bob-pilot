@@ -26,6 +26,7 @@ pub struct RawUiaNode {
     pub name: String,
     pub rect: (i32, i32, i32, i32),
     pub is_offscreen: bool,
+    pub is_password: bool,
 }
 
 /// Maps Win32 UIA ControlTypeId to compact HTML tag name & interactivity flag.
@@ -112,13 +113,12 @@ pub fn build_pseudo_html(
         if r <= l || b <= t {
             continue;
         }
-        let (tag, is_interactive) = uia_tag_and_interactive(node.control_type_id);
-        let clean_name: String = node
-            .name
-            .trim()
-            .chars()
-            .take(80)
-            .collect();
+        let (tag, is_interactive, clean_name) = if node.is_password {
+            ("password", true, String::new())
+        } else {
+            let (tag, interactive) = uia_tag_and_interactive(node.control_type_id);
+            (tag, interactive, node.name.trim().chars().take(80).collect())
+        };
         // Prune nameless non-interactive layout containers.
         if clean_name.is_empty() && !is_interactive {
             continue;
@@ -146,7 +146,9 @@ pub fn build_pseudo_html(
             named_count += 1;
         }
         let esc_name = xml_escape(&clean_name);
-        if clean_name.is_empty() {
+        if node.is_password {
+            lines.push(format!(r#"  <password id="e{id_counter}" xy="{cx},{cy}" redacted="true" />"#));
+        } else if clean_name.is_empty() {
             lines.push(format!("  <{tag} id=\"e{id_counter}\" xy=\"{cx},{cy}\" />"));
         } else {
             lines.push(format!(
@@ -309,7 +311,7 @@ fn collect_uia_nodes_win32(hwnd_val: isize, cap: usize) -> Result<Vec<RawUiaNode
     };
     use windows::Win32::UI::Accessibility::{
         CUIAutomation, IUIAutomation, TreeScope_Descendants, UIA_BoundingRectanglePropertyId,
-        UIA_ControlTypePropertyId, UIA_IsOffscreenPropertyId, UIA_NamePropertyId,
+        UIA_ControlTypePropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_NamePropertyId,
     };
 
     unsafe {
@@ -329,6 +331,8 @@ fn collect_uia_nodes_win32(hwnd_val: isize, cap: usize) -> Result<Vec<RawUiaNode
                 .map_err(|e| format!("CreateCacheRequest failed: {e}"))?;
             let _ = cache_req.AddProperty(UIA_ControlTypePropertyId);
             let _ = cache_req.AddProperty(UIA_NamePropertyId);
+            cache_req.AddProperty(UIA_IsPasswordPropertyId)
+                .map_err(|e| format!("Cannot cache UIA password flag: {e}"))?;
             let _ = cache_req.AddProperty(UIA_IsOffscreenPropertyId);
             let _ = cache_req.AddProperty(UIA_BoundingRectanglePropertyId);
 
@@ -341,7 +345,13 @@ fn collect_uia_nodes_win32(hwnd_val: isize, cap: usize) -> Result<Vec<RawUiaNode
             for i in 0..take {
                 if let Ok(el) = arr.GetElement(i as i32) {
                     let ctype = el.CachedControlType().map(|c| c.0).unwrap_or(0);
-                    let name = el.CachedName().map(|b| b.to_string()).unwrap_or_default();
+                    // Fail closed if a provider cannot return the cached password flag.
+                    let is_password = el.CachedIsPassword().map(|b| b.as_bool()).unwrap_or(true);
+                    let name = if is_password {
+                        String::new()
+                    } else {
+                        el.CachedName().map(|b| b.to_string()).unwrap_or_default()
+                    };
                     let off = el
                         .CachedIsOffscreen()
                         .map(|b| b.as_bool())
@@ -355,6 +365,7 @@ fn collect_uia_nodes_win32(hwnd_val: isize, cap: usize) -> Result<Vec<RawUiaNode
                         name,
                         rect,
                         is_offscreen: off,
+                        is_password,
                     });
                 }
             }
@@ -393,30 +404,49 @@ mod tests {
     }
 
     #[test]
+    fn password_is_geometry_only_even_with_a_provider_supplied_name() {
+        let nodes = [RawUiaNode {
+            control_type_id: 50004,
+            name: "private <value> & label".into(),
+            rect: (100, 100, 300, 200),
+            is_offscreen: false,
+            is_password: true,
+        }];
+        let result = build_pseudo_html("app", "form", (0, 0, 1000, 1000), &nodes, 10);
+        assert_eq!(result["pseudo_html"].as_str().unwrap().lines().nth(1).unwrap().trim(),
+            r#"<password id="e1" xy="200,150" redacted="true" />"#);
+        assert!(!result.to_string().contains("private"));
+    }
+
+    #[test]
     fn build_pseudo_html_prunes_containers_and_scores_quality() {
         let nodes = vec![
             RawUiaNode {
                 control_type_id: 50033, // Pane, empty -> pruned
                 name: "".into(),
                 rect: (0, 0, 1000, 800),
+                is_password: false,
                 is_offscreen: false,
             },
             RawUiaNode {
                 control_type_id: 50000, // Button, offscreen -> pruned
                 name: "隐藏".into(),
                 rect: (10, 10, 80, 40),
+                is_password: false,
                 is_offscreen: true,
             },
             RawUiaNode {
                 control_type_id: 50000, // Button
                 name: "保存 & 退出".into(),
                 rect: (100, 100, 200, 140),
+                is_password: false,
                 is_offscreen: false,
             },
             RawUiaNode {
                 control_type_id: 50004, // Edit
                 name: "搜索框".into(),
                 rect: (250, 100, 500, 140),
+                is_password: false,
                 is_offscreen: false,
             },
         ];

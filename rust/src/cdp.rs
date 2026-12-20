@@ -169,7 +169,27 @@ fn decode_chunked_body(raw: &[u8]) -> Vec<u8> {
 }
 
 fn http_loopback(port: u16, method: &str, path: &str) -> Result<(u16, String), String> {
-    let mut stream = connect_loopback(port, Duration::from_secs(4))?;
+    http_loopback_timed(port, method, path, Duration::from_secs(4))
+}
+
+/// Unlike ensure_cdp_ready this never starts a browser or opens a tab.
+pub fn work_edge_ready() -> bool {
+    match http_loopback_timed(DEFAULT_CDP_PORT, "GET", "/json/version", Duration::from_millis(300)) {
+        Ok((200, body)) => is_edge_endpoint(&body, DEFAULT_CDP_PORT),
+        _ => false,
+    }
+}
+
+fn is_edge_endpoint(body: &str, port: u16) -> bool {
+    let Ok(info) = serde_json::from_str::<Value>(body) else { return false };
+    let browser = info["Browser"].as_str().unwrap_or("");
+    let ws = info["webSocketDebuggerUrl"].as_str().unwrap_or("");
+    (browser.starts_with("Edg/") || browser.starts_with("Microsoft Edge/"))
+        && parse_loopback_ws_url(ws).is_ok_and(|(_, p, path)| p == port && path.starts_with("/devtools/browser/"))
+}
+
+fn http_loopback_timed(port: u16, method: &str, path: &str, timeout: Duration) -> Result<(u16, String), String> {
+    let mut stream = connect_loopback(port, timeout)?;
     let req = format!(
         "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
     );
@@ -474,14 +494,14 @@ fn pick_latest_page_target(port: u16, gate: &ActionGate) -> Result<(String, Valu
 pub fn cdp_open_tab(state_root: &Path, url: &str, port: u16, gate: &ActionGate) -> Value {
     let clean_url = match validate_http_url_for_browser(url) {
         Ok(u) => u,
-        Err(e) => return json!({ "ok": false, "status": "invalid_url", "message": e }),
+        Err(e) => return crate::receipt::action(json!({ "ok": false, "status": "invalid_url", "message": e })),
     };
     if let Some(reason) = gate.is_privacy_blacklisted("msedge.exe", &clean_url) {
-        return json!({ "ok": false, "status": "denied", "message": format!("privacy_blacklist: {reason}") });
+        return crate::receipt::action(json!({ "ok": false, "status": "denied", "message": format!("privacy_blacklist: {reason}") }));
     }
     let existing = match ensure_cdp_ready(state_root, &clean_url, port) {
         Ok(t) => t,
-        Err(e) => return json!({ "ok": false, "status": "cdp_unavailable", "message": e }),
+        Err(e) => return crate::receipt::action(json!({ "ok": false, "status": "cdp_unavailable", "message": e })),
     };
 
     // Open a new background tab (or fall back to Page.navigate on the first existing page).
@@ -501,13 +521,17 @@ pub fn cdp_open_tab(state_root: &Path, url: &str, port: u16, gate: &ActionGate) 
     };
 
     let Some(ws) = ws_url else {
-        return json!({ "ok": false, "status": "cdp_no_tab", "message": "无法在工作 Edge 中打开后台标签页。" });
+        return crate::receipt::action(json!({ "ok": false, "status": "cdp_no_tab", "message": "无法在工作 Edge 中打开后台标签页。" }));
     };
     let mut client = match CdpWsClient::connect(&ws) {
         Ok(c) => c,
-        Err(e) => return json!({ "ok": false, "status": "cdp_ws_error", "message": e }),
+        Err(e) => return crate::receipt::action(json!({ "ok": false, "status": "cdp_ws_error", "message": e })),
     };
-    let _ = client.send_command("Page.navigate", json!({ "url": clean_url }));
+    let navigation_failed = match client.send_command("Page.navigate", json!({ "url": clean_url })) {
+        Ok(reply) => reply.get("errorText").is_some(),
+        Err(_) => true,
+    };
+    let mut navigation_confirmed = false;
 
     let deadline = Instant::now() + Duration::from_millis(3500);
     let mut meta = json!({ "url": clean_url, "title": "" });
@@ -515,18 +539,21 @@ pub fn cdp_open_tab(state_root: &Path, url: &str, port: u16, gate: &ActionGate) 
         std::thread::sleep(Duration::from_millis(250));
         if let Ok(v) = client.eval_value("({ready: document.readyState, url: location.href, title: document.title})") {
             meta = v.clone();
-            if v.get("ready").and_then(|r| r.as_str()) == Some("complete") {
+            if v["ready"] == "complete" && v["url"].as_str() == Some(clean_url.as_str()) {
+                navigation_confirmed = !navigation_failed;
                 break;
             }
         }
     }
-    json!({
+    crate::receipt::action(json!({
         "ok": true,
         "status": "ok",
+        "navigation_failed": navigation_failed,
+        "navigation_confirmed": navigation_confirmed,
         "url": meta.get("url").and_then(|v| v.as_str()).unwrap_or(&clean_url),
         "title": meta.get("title").and_then(|v| v.as_str()).unwrap_or(""),
         "background": true,
-    })
+    }))
 }
 
 pub fn cdp_snapshot(_state_root: &Path, port: u16, gate: &ActionGate) -> Value {
@@ -583,15 +610,15 @@ pub fn cdp_snapshot(_state_root: &Path, port: u16, gate: &ActionGate) -> Value {
 pub fn cdp_click_element(_state_root: &Path, element_id: &str, port: u16, gate: &ActionGate) -> Value {
     let bid = element_id.trim();
     if !is_valid_element_id(bid) {
-        return json!({ "ok": false, "status": "invalid_element_id", "message": "element_id must look like b1..b60" });
+        return crate::receipt::action(json!({ "ok": false, "status": "invalid_element_id", "message": "element_id must look like b1..b60" }));
     }
     let (ws, _target) = match pick_latest_page_target(port, gate) {
         Ok(v) => v,
-        Err(e) => return json!({ "ok": false, "status": "cdp_unavailable", "message": e }),
+        Err(e) => return crate::receipt::action(json!({ "ok": false, "status": "cdp_unavailable", "message": e })),
     };
     let mut client = match CdpWsClient::connect(&ws) {
         Ok(c) => c,
-        Err(e) => return json!({ "ok": false, "status": "cdp_ws_error", "message": e }),
+        Err(e) => return crate::receipt::action(json!({ "ok": false, "status": "cdp_ws_error", "message": e })),
     };
     let id_json = serde_json::to_string(bid).unwrap_or_else(|_| "\"b1\"".into());
     let js = format!(
@@ -610,8 +637,8 @@ pub fn cdp_click_element(_state_root: &Path, element_id: &str, port: u16, gate: 
         }})()"#
     );
     match client.eval_value(&js) {
-        Ok(val) => val,
-        Err(e) => json!({ "ok": false, "status": "cdp_eval_error", "message": e }),
+        Ok(val) => crate::receipt::action(val),
+        Err(e) => crate::receipt::action(json!({ "ok": false, "status": "cdp_eval_error", "message": e })),
     }
 }
 
@@ -625,15 +652,15 @@ pub fn cdp_type_element(
 ) -> Value {
     let bid = element_id.trim();
     if !is_valid_element_id(bid) {
-        return json!({ "ok": false, "status": "invalid_element_id", "message": "element_id must look like b1..b60" });
+        return crate::receipt::action(json!({ "ok": false, "status": "invalid_element_id", "message": "element_id must look like b1..b60" }));
     }
     let (ws, _target) = match pick_latest_page_target(port, gate) {
         Ok(v) => v,
-        Err(e) => return json!({ "ok": false, "status": "cdp_unavailable", "message": e }),
+        Err(e) => return crate::receipt::action(json!({ "ok": false, "status": "cdp_unavailable", "message": e })),
     };
     let mut client = match CdpWsClient::connect(&ws) {
         Ok(c) => c,
-        Err(e) => return json!({ "ok": false, "status": "cdp_ws_error", "message": e }),
+        Err(e) => return crate::receipt::action(json!({ "ok": false, "status": "cdp_ws_error", "message": e })),
     };
     let clean_text: String = text.chars().take(1000).collect();
     let id_json = serde_json::to_string(bid).unwrap_or_else(|_| "\"b1\"".into());
@@ -662,14 +689,25 @@ pub fn cdp_type_element(
         }})()"#
     );
     match client.eval_value(&js) {
-        Ok(val) => val,
-        Err(e) => json!({ "ok": false, "status": "cdp_eval_error", "message": e }),
+        Ok(val) => crate::receipt::action(val),
+        Err(e) => crate::receipt::action(json!({ "ok": false, "status": "cdp_eval_error", "message": e })),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn doctor_recognizes_only_a_local_edge_browser_endpoint() {
+        let info = json!({"Browser":"Edg/123","webSocketDebuggerUrl":"ws://localhost:9222/devtools/browser/test"});
+        let body = info.to_string();
+        assert!(is_edge_endpoint(&body, 9222));
+        assert!(!is_edge_endpoint(&body, 9223));
+        assert!(!is_edge_endpoint(&body.replace("localhost", "external.invalid"), 9222));
+        assert!(!is_edge_endpoint(&body.replace("Edg/", "Chrome/"), 9222));
+        assert!(!is_edge_endpoint("{}", 9222));
+    }
     use std::io::Cursor;
 
     #[test]

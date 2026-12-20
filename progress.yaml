@@ -1,11 +1,11 @@
-project_id: bob_pilot
-name: bob-pilot
+project_id: &project_id bob_pilot
+name: &project_name bob-pilot
 stage: dev
-current_phase: P8.3a
+current_phase: P8.3b
 overall_percent: 98
-updated_at: "2026-12-20"
+updated_at: "2026-12-21"
 
-milestones:
+milestones: &milestones
   - id: P0
     title: "立项与环境基线"
     status: done
@@ -49,3 +49,25 @@ milestones:
       - id: P8.3a-DocsSync
         title: "文档、AGENT_CONNECT、COMPONENT_MAP、SKILL.md 与 Codex 配置全对齐"
         status: done
+  - id: P8.3b
+    title: "统一执行回执、UIA 密码隐藏、能力矩阵与 DSH 契约"
+    status: done
+    decision: BP-D-018
+    evidence: docs/evidence/2026-12-21-p8-3b-verification.md
+    tasks:
+      - id: P8.3b-Receipts
+        title: "Win32、CDP、MCP 和独立版共用五档 execution_status"
+        status: done
+      - id: P8.3b-Privacy
+        title: "密码控件硬隐藏与表格、批动作回执脱敏"
+        status: done
+      - id: P8.3b-Doctor
+        title: "pilot_doctor 只读能力矩阵"
+        status: done
+      - id: P8.3b-DSH
+        title: "纯 Rust 单二进制 stdio 接入与 28 工具契约"
+        status: done
+
+# 复用现有字段，供 project_aligner 和通用看板读取。
+project: {id: *project_id, name: *project_name}
+phases: *milestones

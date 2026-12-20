@@ -1240,7 +1240,8 @@ fn build_system_prompt(gate: &ActionGate, agents_md: &str) -> String {
         4) 每轮最多执行 1 个变更状态的操作，之后先重新观察最新画面；如果 roi_changed=false 且 screen_changed=false，切勿盲目重复点击；如果收到【用户实时纠偏】，立刻按用户新提示调整后续操作，不要重复旧错误。\n\
         5) 如果工具返回 paused_user_busy / human_takeover / focus_lost，系统会自动暂停等待用户点击橙色小球继续。\n\
         6) 涉及微信 PC 4.0 永久禁止 UIA/Hook/读库/后台轮询；飞书桌面端禁止 GUI 操作。\n\
-        7) 用简洁清晰的中文回复用户（纯文本，少用复杂 Markdown 表格）。";
+        7) 查看 execution_status。仅 confirmed 有独立证据，dispatched 需复查结果，partially_dispatched 先核对 completed_steps 或 filled_count，禁止整批重放。not_executed 表示没有执行，failed 表示失败。\n\
+        8) 用简洁清晰的中文回复用户（纯文本，少用复杂 Markdown 表格）。";
     let mode_line = format!(
         "\n\n【当前模式】control_mode={}, resource_mode={}, browser_mode={}, wechat_mode={}。",
         gate.control_mode, gate.resource_mode, gate.browser_mode, gate.wechat_mode
@@ -1303,6 +1304,22 @@ pub struct AgentReply {
 
 #[allow(clippy::too_many_arguments)]
 fn dispatch_agent_tool(
+    state_root: &Path,
+    gate: &ActionGate,
+    ks: &KillSwitch,
+    writer_lock: &DesktopWriterLock,
+    cancel_flag: &Arc<AtomicBool>,
+    name: &str,
+    args: &Value,
+    max_edge: u32,
+) -> (Value, Option<Vec<u8>>) {
+    let (value, image) = dispatch_agent_tool_inner(
+        state_root, gate, ks, writer_lock, cancel_flag, name, args, max_edge,
+    );
+    (crate::receipt::tool_update(name, &value).unwrap_or(value), image)
+}
+
+fn dispatch_agent_tool_inner(
     state_root: &Path,
     gate: &ActionGate,
     ks: &KillSwitch,
@@ -2159,6 +2176,7 @@ fn run_agent_turn_inner(
                     "content": serde_json::to_string(&json!({
                         "ok": false,
                         "status": "skipped_by_user_steer",
+                        "execution_status": "not_executed",
                         "message": "用户发出了实时纠偏提示，已跳过原计划动作。"
                     })).unwrap_or_default()
                 }));
@@ -2173,6 +2191,7 @@ fn run_agent_turn_inner(
                     "content": serde_json::to_string(&json!({
                         "ok": false,
                         "status": "skipped_for_reobserve",
+                        "execution_status": "not_executed",
                         "message": "本轮已执行状态变更动作，请先根据最新画面重新观察。"
                     })).unwrap_or_default()
                 }));
@@ -2206,7 +2225,7 @@ fn run_agent_turn_inner(
                     spend_summary: spend_str(state_root),
                 };
             }
-            if tool_res.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+            if tool_res.get("ok").and_then(|v| v.as_bool()) != Some(true) || tool_res["execution_status"] == "failed" {
                 any_tool_error = true;
                 consecutive_failures += 1;
                 if consecutive_failures >= 2 && !fallback_used {
@@ -2287,6 +2306,21 @@ fn run_agent_turn_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stopped_agent_action_returns_a_receipt_before_dispatch() {
+        let td = tempfile::tempdir().unwrap();
+        let ks = KillSwitch::new(td.path());
+        ks.trigger("stop").unwrap();
+        let (v, image) = dispatch_agent_tool(
+            td.path(), &ActionGate::from_state_root(td.path()), &ks,
+            &DesktopWriterLock::new(td.path()), &Arc::new(AtomicBool::new(false)),
+            "web_bg_type", &json!({}), 800,
+        );
+        assert_eq!(v["execution_status"], "not_executed");
+        assert_eq!(v["status"], "emergency_stopped");
+        assert!(image.is_none());
+    }
     use std::sync::Mutex;
 
     struct MockTransport {

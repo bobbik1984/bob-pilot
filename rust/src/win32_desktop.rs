@@ -420,13 +420,42 @@ pub fn get_screen_metrics() -> ScreenMetrics {
 }
 
 #[cfg(windows)]
-fn query_process_info(pid: u32) -> (String, bool) {
+pub fn current_process_elevated() -> Option<bool> {
+    process_elevation(unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() })
+}
+
+#[cfg(windows)]
+fn process_elevation(proc_h: windows_sys::Win32::Foundation::HANDLE) -> Option<bool> {
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
     use windows_sys::Win32::Security::{
         GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
     };
+    use windows_sys::Win32::System::Threading::OpenProcessToken;
+
+    unsafe {
+        let mut tok: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(proc_h, TOKEN_QUERY, &mut tok) == 0 {
+            return None;
+        }
+        let mut elev = TOKEN_ELEVATION { TokenIsElevated: 0 };
+        let mut ret = 0;
+        let ok = GetTokenInformation(
+            tok,
+            TokenElevation,
+            &mut elev as *mut _ as *mut _,
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut ret,
+        );
+        CloseHandle(tok);
+        (ok != 0).then_some(elev.TokenIsElevated != 0)
+    }
+}
+
+#[cfg(windows)]
+fn query_process_info(pid: u32) -> (String, bool) {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
     use windows_sys::Win32::System::Threading::{
-        OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
     };
 
     if pid == 0 {
@@ -444,23 +473,7 @@ fn query_process_info(pid: u32) -> (String, bool) {
             let full = String::from_utf16_lossy(&buf[..len as usize]);
             proc_name = full.rsplit('\\').next().unwrap_or("").to_string();
         }
-        let mut is_elevated = true;
-        let mut tok: HANDLE = std::ptr::null_mut();
-        if OpenProcessToken(proc_h, TOKEN_QUERY, &mut tok) != 0 {
-            let mut elev = TOKEN_ELEVATION { TokenIsElevated: 0 };
-            let mut ret: u32 = 0;
-            if GetTokenInformation(
-                tok,
-                TokenElevation,
-                &mut elev as *mut _ as *mut _,
-                std::mem::size_of::<TOKEN_ELEVATION>() as u32,
-                &mut ret,
-            ) != 0
-            {
-                is_elevated = elev.TokenIsElevated != 0;
-            }
-            CloseHandle(tok);
-        }
+        let is_elevated = process_elevation(proc_h).unwrap_or(true);
         CloseHandle(proc_h);
         (proc_name, is_elevated)
     }
@@ -1206,11 +1219,18 @@ pub fn wait_for_user_idle(
 }
 
 #[cfg(windows)]
-fn send_mouse_flag(flags: u32, mouse_data: u32) {
+fn input_failed(sent: usize) -> Value {
+    crate::receipt::action(json!({
+        "ok": false, "status": "input_failed", "completed_inputs": sent
+    }))
+}
+
+#[cfg(windows)]
+fn send_mouse_flag(flags: u32, mouse_data: u32) -> bool {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEINPUT,
     };
-    unsafe {
+    let sent = unsafe {
         let input = INPUT {
             r#type: INPUT_MOUSE,
             Anonymous: INPUT_0 {
@@ -1224,9 +1244,12 @@ fn send_mouse_flag(flags: u32, mouse_data: u32) {
                 },
             },
         };
-        SendInput(1, &input, std::mem::size_of::<INPUT>() as i32);
+        SendInput(1, &input, std::mem::size_of::<INPUT>() as i32)
+    };
+    if sent != 0 {
+        mark_agent_input_now();
     }
-    mark_agent_input_now();
+    sent == 1
 }
 
 #[cfg(windows)]
@@ -1308,15 +1331,15 @@ pub fn move_and_click(
     use windows_sys::Win32::UI::WindowsAndMessaging::SetCursorPos;
 
     if target_hwnd != 0 && is_window_elevated(target_hwnd) {
-        return json!({
+        return crate::receipt::action(json!({
             "ok": false,
             "status": "elevated_window_uipi",
             "message": "目标窗口以管理员权限运行（UIPI 隔离），普通权限的 BobPilot 无法向其发送鼠标点击，请手动操作或以管理员权限运行。"
-        });
+        }));
     }
 
     if let Err(status) = wait_for_user_idle(ks, cancel, 6000) {
-        return json!({ "ok": false, "status": status, "message": status });
+        return crate::receipt::action(json!({ "ok": false, "status": status, "message": status }));
     }
 
     let (tx, ty) = norm_to_screen_pixel(rect, x_norm, y_norm);
@@ -1328,13 +1351,13 @@ pub fn move_and_click(
     for (px, py) in path {
         if let Err(status) = check_calm_guard(last_pos, target_hwnd, ks) {
             drop(ai_cursor);
-            return json!({ "ok": false, "status": status, "message": status });
+            return crate::receipt::action(json!({ "ok": false, "status": status, "message": status }));
         }
         if let Some(ov) = &ai_cursor {
             ov.move_to(px, py);
         }
-        unsafe {
-            SetCursorPos(px, py);
+        if unsafe { SetCursorPos(px, py) } == 0 {
+            return input_failed(0);
         }
         mark_agent_input_now();
         last_pos = (px, py);
@@ -1342,7 +1365,7 @@ pub fn move_and_click(
     }
     if let Err(status) = check_calm_guard(last_pos, target_hwnd, ks) {
         drop(ai_cursor);
-        return json!({ "ok": false, "status": status, "message": status });
+        return crate::receipt::action(json!({ "ok": false, "status": status, "message": status }));
     }
     // Hover settle so UWP Settings controls register pointer enter before click.
     std::thread::sleep(std::time::Duration::from_millis(25));
@@ -1353,9 +1376,13 @@ pub fn move_and_click(
     };
     let clicks = if double_click { 2 } else { 1 };
     for i in 0..clicks {
-        send_mouse_flag(down, 0);
+        if !send_mouse_flag(down, 0) {
+            return input_failed(i * 2);
+        }
         std::thread::sleep(std::time::Duration::from_millis(45));
-        send_mouse_flag(up, 0);
+        if !send_mouse_flag(up, 0) {
+            return input_failed(i * 2 + 1);
+        }
         if i + 1 < clicks {
             std::thread::sleep(std::time::Duration::from_millis(60));
         }
@@ -1366,13 +1393,13 @@ pub fn move_and_click(
     }
     mark_agent_input_now();
     spawn_click_halo(tx, ty);
-    json!({
+    crate::receipt::action(json!({
         "ok": true,
         "status": "ok",
         "clicked_px": [tx, ty],
         "button": button,
         "double_click": double_click,
-    })
+    }))
 }
 
 #[cfg(windows)]
@@ -1390,23 +1417,28 @@ pub fn drag_between(
     use windows_sys::Win32::UI::WindowsAndMessaging::SetCursorPos;
 
     if let Err(status) = wait_for_user_idle(ks, cancel, 6000) {
-        return json!({ "ok": false, "status": status, "message": status });
+        return crate::receipt::action(json!({ "ok": false, "status": status, "message": status }));
     }
 
     let (sx, sy) = norm_to_screen_pixel(rect, x1_norm, y1_norm);
     let (tx, ty) = norm_to_screen_pixel(rect, x2_norm, y2_norm);
     let orig_pos = get_cursor_pos();
     let ai_cursor = AiCursorOverlay::new(sx, sy);
-    unsafe { SetCursorPos(sx, sy) };
+    if unsafe { SetCursorPos(sx, sy) } == 0 {
+        return input_failed(0);
+    }
     mark_agent_input_now();
     std::thread::sleep(std::time::Duration::from_millis(30));
     if let Err(status) = check_calm_guard((sx, sy), target_hwnd, ks) {
         drop(ai_cursor);
-        return json!({ "ok": false, "status": status });
+        return crate::receipt::action(json!({ "ok": false, "status": status }));
     }
-    send_mouse_flag(MOUSEEVENTF_LEFTDOWN, 0);
+    if !send_mouse_flag(MOUSEEVENTF_LEFTDOWN, 0) {
+        return input_failed(0);
+    }
     let mut last_pos = (sx, sy);
     let mut status_err: Option<String> = None;
+    let mut drag_inputs_sent = 1; // Mouse down has already been dispatched.
     for (px, py) in generate_bezier_points(sx, sy, tx, ty, 16) {
         if let Err(status) = check_calm_guard(last_pos, target_hwnd, ks) {
             status_err = Some(status);
@@ -1415,20 +1447,26 @@ pub fn drag_between(
         if let Some(ov) = &ai_cursor {
             ov.move_to(px, py);
         }
-        unsafe { SetCursorPos(px, py) };
+        if unsafe { SetCursorPos(px, py) } == 0 {
+            status_err = Some("input_failed".into());
+            break;
+        }
         mark_agent_input_now();
         last_pos = (px, py);
+        drag_inputs_sent += 1;
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     // ALWAYS release mouse button even on abort.
-    send_mouse_flag(MOUSEEVENTF_LEFTUP, 0);
+    if !send_mouse_flag(MOUSEEVENTF_LEFTUP, 0) && status_err.is_none() {
+        status_err = Some("input_failed".into());
+    }
     drop(ai_cursor);
     if let Some(st) = status_err {
-        return json!({ "ok": false, "status": st });
+        return crate::receipt::action(json!({ "ok": false, "status": st, "drag_inputs_sent": drag_inputs_sent }));
     }
     unsafe { SetCursorPos(orig_pos.0, orig_pos.1) };
     mark_agent_input_now();
-    json!({ "ok": true, "status": "ok", "from_px": [sx, sy], "to_px": [tx, ty] })
+    crate::receipt::action(json!({ "ok": true, "status": "ok", "from_px": [sx, sy], "to_px": [tx, ty] }))
 }
 
 #[cfg(windows)]
@@ -1445,28 +1483,33 @@ pub fn scroll_at(
     use windows_sys::Win32::UI::WindowsAndMessaging::SetCursorPos;
 
     if let Err(status) = wait_for_user_idle(ks, cancel, 6000) {
-        return json!({ "ok": false, "status": status, "message": status });
+        return crate::receipt::action(json!({ "ok": false, "status": status, "message": status }));
     }
     let orig_pos = get_cursor_pos();
     let (tx, ty) = norm_to_screen_pixel(rect, x_norm, y_norm);
-    unsafe { SetCursorPos(tx, ty) };
+    if unsafe { SetCursorPos(tx, ty) } == 0 {
+        return input_failed(0);
+    }
     mark_agent_input_now();
     if let Err(status) = check_calm_guard((tx, ty), target_hwnd, ks) {
-        return json!({ "ok": false, "status": status });
+        return crate::receipt::action(json!({ "ok": false, "status": status }));
     }
     let delta = (-dy.clamp(-4000, 4000)) as u32;
-    send_mouse_flag(MOUSEEVENTF_WHEEL, delta);
+    let sent = send_mouse_flag(MOUSEEVENTF_WHEEL, delta);
     unsafe { SetCursorPos(orig_pos.0, orig_pos.1) };
     mark_agent_input_now();
-    json!({ "ok": true, "status": "ok", "dy": dy })
+    if !sent {
+        return input_failed(0);
+    }
+    crate::receipt::action(json!({ "ok": true, "status": "ok", "dy": dy }))
 }
 
 #[cfg(windows)]
-fn send_vk(vk: u16, key_up: bool) {
+fn send_vk(vk: u16, key_up: bool) -> bool {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
     };
-    unsafe {
+    let sent = unsafe {
         let input = INPUT {
             r#type: INPUT_KEYBOARD,
             Anonymous: INPUT_0 {
@@ -1479,9 +1522,24 @@ fn send_vk(vk: u16, key_up: bool) {
                 },
             },
         };
-        SendInput(1, &input, std::mem::size_of::<INPUT>() as i32);
+        SendInput(1, &input, std::mem::size_of::<INPUT>() as i32)
+    };
+    if sent != 0 {
+        mark_agent_input_now();
     }
-    mark_agent_input_now();
+    sent == 1
+}
+
+#[cfg(windows)]
+fn tap_vk(vk: u16, hold_ms: u64, prior_inputs: usize) -> Result<(), Value> {
+    if !send_vk(vk, false) {
+        return Err(input_failed(prior_inputs));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(hold_ms));
+    if !send_vk(vk, true) {
+        return Err(input_failed(prior_inputs + 1));
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -1537,29 +1595,29 @@ pub fn type_unicode_text(
     use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
     if ks.is_triggered() {
-        return json!({ "ok": false, "status": "emergency_stopped" });
+        return crate::receipt::action(json!({ "ok": false, "status": "emergency_stopped" }));
     }
     if let Err(status) = wait_for_user_idle(ks, cancel, 6000) {
-        return json!({ "ok": false, "status": status, "message": status });
+        return crate::receipt::action(json!({ "ok": false, "status": status, "message": status }));
     }
     if let Some(h) = target_hwnd {
         if h != 0 && is_window_elevated(h) {
-            return json!({
+            return crate::receipt::action(json!({
                 "ok": false,
                 "status": "elevated_window_uipi",
                 "message": "目标窗口以管理员权限运行（UIPI 隔离），普通权限的 BobPilot 无法向其输入文字，请手动操作或以管理员权限运行。"
-            });
+            }));
         }
         unsafe {
             if h != 0 && GetForegroundWindow() as isize != h {
-                return json!({ "ok": false, "status": "focus_lost" });
+                return crate::receipt::action(json!({ "ok": false, "status": "focus_lost" }));
             }
         }
     }
     let clean: String = text.chars().take(500).collect();
-    for code_unit in clean.encode_utf16() {
+    for (sent, code_unit) in clean.encode_utf16().enumerate() {
         if ks.is_triggered() {
-            return json!({ "ok": false, "status": "emergency_stopped" });
+            return crate::receipt::action(json!({ "ok": false, "status": "emergency_stopped", "completed_utf16_units": sent }));
         }
         unsafe {
             let inputs = [
@@ -1588,17 +1646,24 @@ pub fn type_unicode_text(
                     },
                 },
             ];
-            SendInput(2, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32);
+            let written = SendInput(2, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32);
+            if written != 2 {
+                if written == 1 {
+                    // Release the inserted key-down without replaying the character.
+                    SendInput(1, &inputs[1], std::mem::size_of::<INPUT>() as i32);
+                }
+                return input_failed(sent * 2 + written as usize);
+            }
         }
         mark_agent_input_now();
         std::thread::sleep(std::time::Duration::from_millis(6));
     }
     if press_enter {
-        send_vk(0x0D, false);
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        send_vk(0x0D, true);
+        if let Err(err) = tap_vk(0x0D, 20, clean.encode_utf16().count() * 2) {
+            return err;
+        }
     }
-    json!({ "ok": true, "status": "ok", "char_count": clean.chars().count(), "press_enter": press_enter })
+    crate::receipt::action(json!({ "ok": true, "status": "ok", "char_count": clean.chars().count(), "press_enter": press_enter }))
 }
 
 #[cfg(windows)]
@@ -1612,25 +1677,25 @@ pub fn press_hotkey(
 
     let norm = match normalize_hotkey_combo(keys) {
         Ok(k) => k,
-        Err(msg) => return json!({ "ok": false, "status": "denied", "message": msg }),
+        Err(msg) => return crate::receipt::action(json!({ "ok": false, "status": "denied", "message": msg })),
     };
     if ks.is_triggered() {
-        return json!({ "ok": false, "status": "emergency_stopped" });
+        return crate::receipt::action(json!({ "ok": false, "status": "emergency_stopped" }));
     }
     if let Err(status) = wait_for_user_idle(ks, cancel, 6000) {
-        return json!({ "ok": false, "status": status, "message": status });
+        return crate::receipt::action(json!({ "ok": false, "status": status, "message": status }));
     }
     if let Some(h) = target_hwnd {
         if h != 0 && is_window_elevated(h) {
-            return json!({
+            return crate::receipt::action(json!({
                 "ok": false,
                 "status": "elevated_window_uipi",
                 "message": "目标窗口以管理员权限运行（UIPI 隔离），普通权限的 BobPilot 无法向其输入文字，请手动操作或以管理员权限运行。"
-            });
+            }));
         }
         unsafe {
             if h != 0 && GetForegroundWindow() as isize != h {
-                return json!({ "ok": false, "status": "focus_lost" });
+                return crate::receipt::action(json!({ "ok": false, "status": "focus_lost" }));
             }
         }
     }
@@ -1638,19 +1703,28 @@ pub fn press_hotkey(
     for name in &norm {
         match vk_from_name(name) {
             Some(vk) => vks.push(vk),
-            None => return json!({ "ok": false, "status": "invalid_args", "message": format!("Unsupported key: {name}") }),
+            None => return crate::receipt::action(json!({ "ok": false, "status": "invalid_args", "message": format!("Unsupported key: {name}") })),
         }
     }
+    let mut pressed = 0;
     for &vk in &vks {
-        send_vk(vk, false);
+        if !send_vk(vk, false) {
+            break;
+        }
+        pressed += 1;
         std::thread::sleep(std::time::Duration::from_millis(15));
     }
     std::thread::sleep(std::time::Duration::from_millis(25));
-    for &vk in vks.iter().rev() {
-        send_vk(vk, true);
+    // Even after a failed key-down, release every modifier we inserted.
+    let mut sent = pressed;
+    for &vk in vks[..pressed].iter().rev() {
+        sent += usize::from(send_vk(vk, true));
         std::thread::sleep(std::time::Duration::from_millis(12));
     }
-    json!({ "ok": true, "status": "ok", "keys": norm })
+    if sent != 2 * vks.len() {
+        return input_failed(sent);
+    }
+    crate::receipt::action(json!({ "ok": true, "status": "ok", "keys": norm }))
 }
 
 #[cfg(windows)]
@@ -1661,29 +1735,29 @@ pub fn press_escape(
 ) -> Value {
     use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
     if ks.is_triggered() {
-        return json!({ "ok": false, "status": "emergency_stopped" });
+        return crate::receipt::action(json!({ "ok": false, "status": "emergency_stopped" }));
     }
     if let Err(status) = wait_for_user_idle(ks, cancel, 6000) {
-        return json!({ "ok": false, "status": status, "message": status });
+        return crate::receipt::action(json!({ "ok": false, "status": status, "message": status }));
     }
     if let Some(h) = target_hwnd {
         if h != 0 && is_window_elevated(h) {
-            return json!({
+            return crate::receipt::action(json!({
                 "ok": false,
                 "status": "elevated_window_uipi",
                 "message": "目标窗口以管理员权限运行（UIPI 隔离），普通权限的 BobPilot 无法向其输入文字，请手动操作或以管理员权限运行。"
-            });
+            }));
         }
         unsafe {
             if h != 0 && GetForegroundWindow() as isize != h {
-                return json!({ "ok": false, "status": "focus_lost" });
+                return crate::receipt::action(json!({ "ok": false, "status": "focus_lost" }));
             }
         }
     }
-    send_vk(0x1B, false);
-    std::thread::sleep(std::time::Duration::from_millis(20));
-    send_vk(0x1B, true);
-    json!({ "ok": true, "status": "ok" })
+    if let Err(err) = tap_vk(0x1B, 20, 0) {
+        return err;
+    }
+    crate::receipt::action(json!({ "ok": true, "status": "ok" }))
 }
 
 /// Formats, sanitizes, and truncates clipboard text while detecting TSV spreadsheet layout.
@@ -1888,7 +1962,7 @@ pub fn summarize_tsv_table(tsv: &str, max_preview_rows: usize) -> Value {
             .split('\t')
             .take(26)
             .map(|c| {
-                let s = c.trim();
+                let s = crate::state::sanitize_text(c.trim());
                 if s.chars().count() > 80 {
                     format!("{}…", s.chars().take(80).collect::<String>())
                 } else {
@@ -1959,10 +2033,9 @@ fn paste_text_atomic(
         }
     }
     if press_enter {
-        send_vk(0x0D, false);
-        std::thread::sleep(std::time::Duration::from_millis(18));
-        send_vk(0x0D, true);
-        mark_agent_input_now();
+        if let Err(err) = tap_vk(0x0D, 18, if text.trim().is_empty() { 0 } else { 4 }) {
+            return err;
+        }
     }
     json!({
         "ok": true,
@@ -1976,6 +2049,18 @@ fn paste_text_atomic(
 /// -> `Ctrl+C` -> privacy-checked clipboard read + row/column summary + `duration_ms`.
 #[cfg(windows)]
 pub fn sheet_read_tsv(
+    hwnd: isize,
+    range: Option<&str>,
+    gate: &ActionGate,
+    ks: &KillSwitch,
+    cancel: Option<&AtomicBool>,
+) -> Value {
+    let result = sheet_read_tsv_inner(hwnd, range, gate, ks, cancel);
+    crate::receipt::finish("sheet_read_tsv", result)
+}
+
+#[cfg(windows)]
+fn sheet_read_tsv_inner(
     hwnd: isize,
     range: Option<&str>,
     gate: &ActionGate,
@@ -2022,6 +2107,8 @@ pub fn sheet_read_tsv(
         }
         std::thread::sleep(std::time::Duration::from_millis(80));
     }
+    use windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber;
+    let before_copy = unsafe { GetClipboardSequenceNumber() };
     let hk_c = press_hotkey(&["ctrl".into(), "c".into()], Some(hwnd), ks, cancel);
     if hk_c.get("ok").and_then(|v| v.as_bool()) != Some(true) {
         return hk_c;
@@ -2031,6 +2118,9 @@ pub fn sheet_read_tsv(
         Ok(mut clip) => {
             let tsv_text = clip.get("text").and_then(|v| v.as_str()).unwrap_or("");
             let summary = summarize_tsv_table(tsv_text, 40);
+            // A nonempty but unchanged clipboard may be left over from a previous task.
+            let after_copy = unsafe { GetClipboardSequenceNumber() };
+            clip["clipboard_changed"] = json!(after_copy != 0 && after_copy != before_copy);
             if let Some(obj) = clip.as_object_mut() {
                 obj.insert("table_summary".into(), summary);
                 obj.insert("range".into(), json!(range.unwrap_or("all")));
@@ -2051,6 +2141,19 @@ pub fn sheet_read_tsv(
 /// Checks KillSwitch, cancel flag, and foreground window lock before every cell.
 #[cfg(windows)]
 pub fn sheet_fill_cells(
+    hwnd: isize,
+    cells: &[(String, String)],
+    name_box_xy_norm: Option<(f64, f64)>,
+    gate: &ActionGate,
+    ks: &KillSwitch,
+    cancel: Option<&AtomicBool>,
+) -> Value {
+    let result = sheet_fill_cells_inner(hwnd, cells, name_box_xy_norm, gate, ks, cancel);
+    crate::receipt::finish("sheet_fill_cells", result)
+}
+
+#[cfg(windows)]
+fn sheet_fill_cells_inner(
     hwnd: isize,
     cells: &[(String, String)],
     name_box_xy_norm: Option<(f64, f64)>,
@@ -2136,19 +2239,20 @@ pub fn sheet_fill_cells(
                     "duration_ms": t0.elapsed().as_millis() as u64,
                 });
             }
-            let _ = press_hotkey(&["ctrl".into(), "a".into()], Some(hwnd), ks, cancel);
-        } else {
-            let hk_g = press_hotkey(&["ctrl".into(), "g".into()], Some(hwnd), ks, cancel);
-            if hk_g.get("ok").and_then(|v| v.as_bool()) != Some(true) {
-                return json!({
-                    "ok": false,
-                    "status": hk_g.get("status").and_then(|v| v.as_str()).unwrap_or("hotkey_failed"),
-                    "total": cells.len(),
-                    "filled_count": filled_cells.len(),
-                    "filled_cells": filled_cells,
-                    "duration_ms": t0.elapsed().as_millis() as u64,
-                });
-            }
+        }
+        let key = if name_box_xy_norm.is_some() { "a" } else { "g" };
+        let select = press_hotkey(&["ctrl".into(), key.into()], Some(hwnd), ks, cancel);
+        if select.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+            return json!({
+                "ok": false,
+                "status": select.get("status").and_then(|v| v.as_str()).unwrap_or("hotkey_failed"),
+                "total": cells.len(),
+                "filled_count": filled_cells.len(),
+                "filled_cells": filled_cells,
+                "duration_ms": t0.elapsed().as_millis() as u64,
+            });
+        }
+        if name_box_xy_norm.is_none() {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
         let nav = type_unicode_text(cell_ref.trim(), Some(hwnd), true, ks, cancel);
@@ -2168,6 +2272,7 @@ pub fn sheet_fill_cells(
             return json!({
                 "ok": false,
                 "status": pasted.get("status").and_then(|v| v.as_str()).unwrap_or("paste_failed"),
+                "completed_inputs": pasted["completed_inputs"].as_u64().unwrap_or(0),
                 "total": cells.len(),
                 "filled_count": filled_cells.len(),
                 "filled_cells": filled_cells,
@@ -2190,6 +2295,18 @@ pub fn sheet_fill_cells(
 /// Executes a bounded sequence (`1..=12`) of desktop actions (`focus`, `click`, `hotkey`, `paste`, `type`, `sleep`).
 #[cfg(windows)]
 pub fn desktop_batch(
+    hwnd: isize,
+    steps: &[Value],
+    gate: &ActionGate,
+    ks: &KillSwitch,
+    cancel: Option<&AtomicBool>,
+) -> Value {
+    let result = desktop_batch_inner(hwnd, steps, gate, ks, cancel);
+    crate::receipt::finish("desktop_batch", result)
+}
+
+#[cfg(windows)]
+fn desktop_batch_inner(
     hwnd: isize,
     steps: &[Value],
     gate: &ActionGate,
@@ -2273,6 +2390,11 @@ pub fn desktop_batch(
             }
             other => json!({ "ok": false, "status": "invalid_args", "message": format!("未知 batch op: {other}") }),
         };
+        let r = if op == "focus" {
+            crate::receipt::finish("desktop_focus_window", r)
+        } else {
+            crate::receipt::action(r)
+        };
         let ok = r.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
         results.push(json!({ "index": idx, "op": op, "result": r }));
         if !ok {
@@ -2346,6 +2468,35 @@ pub fn capture_zoom_crop_png(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn invalid_sheet_and_batch_inputs_stop_before_desktop_access() {
+        let td = tempfile::tempdir().unwrap();
+        let gate = ActionGate::from_state_root(td.path());
+        let ks = KillSwitch::new(td.path());
+        let result = sheet_fill_cells(0, &[("password=hiddenvalue".into(), "test".into())],
+            None, &gate, &ks, None);
+        assert_eq!(result["execution_status"], "failed");
+        assert_eq!(result["filled_count"], 0);
+        assert!(result["message"].as_str().unwrap().contains("[REDACTED]"));
+        assert!(!result.to_string().contains("hiddenvalue"));
+        let batch = desktop_batch(0, &[], &gate, &ks, None);
+        assert_eq!(batch["completed_steps"], 0);
+        assert_eq!(batch["execution_status"], "failed");
+    }
+
+    #[test]
+    fn sheet_preview_and_validation_errors_are_sanitized() {
+        let summary = summarize_tsv_table("safe\tpassword=hiddenvalue", 4);
+        assert!(!summary.to_string().contains("hiddenvalue"));
+        assert_eq!(summary["preview_rows"][0]["cells"][0], "safe");
+        let bad = crate::receipt::finish("sheet_read_tsv", json!({
+            "ok": false, "status": "invalid_args", "message": "range token=hiddenvalue"
+        }));
+        assert!(!bad.to_string().contains("hiddenvalue"));
+        assert_eq!(bad["execution_status"], "failed");
+    }
 
     #[test]
     fn bezier_ends_at_target() {

@@ -6,6 +6,7 @@ mod console;
 mod hud;
 mod ipc;
 mod mcp;
+mod receipt;
 mod safety;
 mod settings_panel;
 mod state;
