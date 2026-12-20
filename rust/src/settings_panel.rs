@@ -86,37 +86,37 @@ impl BobPalette {
     pub fn for_theme(dark: bool) -> Self {
         if dark {
             Self {
-                surface: (24.0, 28.0, 36.0),
-                surface2: (33.0, 38.0, 48.0),
-                surface3: (44.0, 50.0, 62.0),
-                text: (234.0, 238.0, 246.0),
-                muted: (152.0, 162.0, 179.0),
-                line: (43.0, 49.0, 61.0),
-                accent: (75.0, 125.0, 255.0),
-                accent_soft: (26.0, 39.0, 72.0),
-                accent_ink: (163.0, 188.0, 255.0),
-                danger: (240.0, 115.0, 111.0),
-                danger_soft: (58.0, 28.0, 30.0),
-                ok: (76.0, 195.0, 138.0),
-                warn: (227.0, 173.0, 82.0),
-                warn_soft: (51.0, 40.0, 15.0),
+                surface: (20.0, 20.0, 20.0),
+                surface2: (30.0, 30.0, 30.0),
+                surface3: (44.0, 44.0, 44.0),
+                text: (244.0, 244.0, 244.0),
+                muted: (154.0, 154.0, 154.0),
+                line: (42.0, 42.0, 42.0),
+                accent: (242.0, 242.0, 242.0),
+                accent_soft: (34.0, 34.0, 34.0),
+                accent_ink: (20.0, 20.0, 20.0),
+                danger: (230.0, 230.0, 230.0),
+                danger_soft: (42.0, 42.0, 42.0),
+                ok: (236.0, 236.0, 236.0),
+                warn: (186.0, 186.0, 186.0),
+                warn_soft: (40.0, 40.0, 40.0),
             }
         } else {
             Self {
                 surface: (255.0, 255.0, 255.0),
-                surface2: (240.0, 242.0, 247.0),
-                surface3: (227.0, 231.0, 240.0),
-                text: (23.0, 28.0, 40.0),
-                muted: (102.0, 112.0, 133.0),
-                line: (228.0, 231.0, 238.0),
-                accent: (47.0, 107.0, 255.0),
-                accent_soft: (232.0, 239.0, 255.0),
-                accent_ink: (33.0, 82.0, 204.0),
-                danger: (214.0, 69.0, 69.0),
-                danger_soft: (253.0, 236.0, 235.0),
-                ok: (31.0, 157.0, 107.0),
-                warn: (169.0, 106.0, 18.0),
-                warn_soft: (255.0, 243.0, 220.0),
+                surface2: (243.0, 243.0, 243.0),
+                surface3: (230.0, 230.0, 230.0),
+                text: (18.0, 18.0, 18.0),
+                muted: (110.0, 110.0, 110.0),
+                line: (228.0, 228.0, 228.0),
+                accent: (22.0, 22.0, 22.0),
+                accent_soft: (240.0, 240.0, 240.0),
+                accent_ink: (255.0, 255.0, 255.0),
+                danger: (28.0, 28.0, 28.0),
+                danger_soft: (238.0, 238.0, 238.0),
+                ok: (28.0, 28.0, 28.0),
+                warn: (82.0, 82.0, 82.0),
+                warn_soft: (236.0, 236.0, 236.0),
             }
         }
     }
@@ -378,7 +378,8 @@ fn fill_toggle_switch(
     } else {
         rect.x as f32 + sh as f32 / 2.0
     };
-    fill_circle_bgra(buf, bw, bh, knob_x, center_y as f32, knob_r, (255.0, 255.0, 255.0), 1.0);
+    let knob_col = if on { pal.accent_ink } else { pal.muted };
+    fill_circle_bgra(buf, bw, bh, knob_x, center_y as f32, knob_r, knob_col, 1.0);
 }
 
 fn draw_divider(buf: &mut [u8], bw: u32, bh: u32, x0: i32, x1: i32, y: i32, color: (f32, f32, f32)) {
@@ -724,24 +725,24 @@ mod win32_menu {
                         );
                         draw_lbl(mem_dc, m.font_bold, hl, &m.model_label, pal.text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
                         let hr = PanelRect::new(m.layout.header_card.right() - (54.0 * s).round() as i32, m.layout.header_card.y, (46.0 * s).round() as i32, m.layout.header_card.h);
-                        draw_lbl(mem_dc, m.font_sm, hr, "高级 ↗", pal.accent_ink, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+                        draw_lbl(mem_dc, m.font_sm, hr, "高级 ↗", pal.muted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
                         if let Some(rb) = m.layout.resume_btn {
-                            let col = if rb.contains(m.hover_x, m.hover_y) { (255.0, 255.0, 255.0) } else { pal.warn };
+                            let col = if rb.contains(m.hover_x, m.hover_y) { pal.accent_ink } else { pal.text };
                             draw_lbl(mem_dc, m.font_bold, rb, "▶ 继续暂停的任务", col, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                         }
 
                         draw_lbl(mem_dc, m.font_sm, PanelRect::new(m.layout.pad + 2, m.layout.ctrl_label_y, 120, 16), "权限", pal.muted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
                         let ctrl_idx = match m.control_mode.as_str() { "observe" => 0, "tutor" => 1, "copilot" => 2, _ => 3 };
                         for (i, lbl) in ["只看", "指引", "协作", "代办"].iter().enumerate() {
-                            let col = if i == ctrl_idx { (255.0, 255.0, 255.0) } else { pal.text };
+                            let col = if i == ctrl_idx { pal.accent_ink } else { pal.text };
                             draw_lbl(mem_dc, m.font_sm, m.layout.ctrl_segs[i], lbl, col, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                         }
 
                         draw_lbl(mem_dc, m.font_sm, PanelRect::new(m.layout.pad + 2, m.layout.wx_label_y, 120, 16), "微信", pal.muted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
                         let wx_idx = match m.wechat_mode.as_str() { "readonly" => 0, "draft_assist" => 1, _ => 2 };
                         for (i, lbl) in ["只读", "草稿", "确认"].iter().enumerate() {
-                            let col = if i == wx_idx { (255.0, 255.0, 255.0) } else { pal.text };
+                            let col = if i == wx_idx { pal.accent_ink } else { pal.text };
                             draw_lbl(mem_dc, m.font_sm, m.layout.wx_segs[i], lbl, col, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                         }
 
@@ -759,7 +760,7 @@ mod win32_menu {
                         let adv_tr = PanelRect::new(m.layout.row_advanced.x + lp, m.layout.row_advanced.y, m.layout.row_advanced.w - lp * 2, m.layout.row_advanced.h);
                         draw_lbl(
                             mem_dc, m.font_bold, adv_tr, "⚙ 高级控制台 (模型 / 思考)…",
-                            if adv_hov { (255.0, 255.0, 255.0) } else { pal.accent_ink },
+                            if adv_hov { pal.accent_ink } else { pal.text },
                             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
                         );
 
@@ -774,7 +775,7 @@ mod win32_menu {
 
                         let kill_hov = m.layout.btn_kill.contains(m.hover_x, m.hover_y);
                         let kill_lbl = if m.is_stopped { "解除急停" } else { "急停" };
-                        draw_lbl(mem_dc, m.font_bold, m.layout.btn_kill, kill_lbl, if kill_hov { (255.0, 255.0, 255.0) } else { pal.danger }, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                        draw_lbl(mem_dc, m.font_bold, m.layout.btn_kill, kill_lbl, if kill_hov { pal.accent_ink } else { pal.text }, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                         draw_lbl(mem_dc, m.font_ui, m.layout.btn_quit, "退出", pal.muted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
                         BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
@@ -839,9 +840,9 @@ mod win32_menu {
                 SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
             }
             let s = snap.scale.max(0.85);
-            let font_ui = make_font((14.0 * s).round() as i32, 400);
-            let font_sm = make_font((12.0 * s).round() as i32, 500);
-            let font_bold = make_font((13.0 * s).round() as i32, 600);
+            let font_ui = make_font((14.5 * s).round() as i32, 400);
+            let font_sm = make_font((12.5 * s).round() as i32, 500);
+            let font_bold = make_font((13.5 * s).round() as i32, 600);
 
             MENU.with(|cell| {
                 *cell.borrow_mut() = Some(ActiveMenu {

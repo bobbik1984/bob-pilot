@@ -95,17 +95,48 @@ fn start_console_listener(state_root: PathBuf) -> Result<ConsoleHandle, String> 
     Ok(ConsoleHandle { port, token })
 }
 
-/// Starts the embedded console (if not running) and opens it in the user's daily browser.
+/// Builds clean frameless `--app=` window arguments for a standalone BobPilot Console window.
+pub fn build_app_window_args(
+    profile_dir: &Path,
+    url: &str,
+    w: i32,
+    h: i32,
+    x: i32,
+    y: i32,
+) -> Vec<String> {
+    vec![
+        format!("--app={url}"),
+        format!("--user-data-dir={}", profile_dir.display()),
+        format!("--window-size={w},{h}"),
+        format!("--window-position={x},{y}"),
+        "--no-first-run".to_string(),
+        "--no-default-browser-check".to_string(),
+        "--disable-extensions".to_string(),
+    ]
+}
+
+/// Starts the embedded console (if not running) and opens it in its own compact frameless window (`880×680`).
 pub fn open_advanced_console(state_root: &Path) -> Result<String, String> {
     let url = ensure_console_started(state_root.to_path_buf())?;
-    let gate = crate::safety::ActionGate::from_state_root(state_root);
     #[cfg(windows)]
     {
+        if let Some(exe) = crate::win32_desktop::find_native_edge_exe()
+            .or_else(crate::win32_desktop::find_native_chrome_exe)
+        {
+            let profile_dir = state_root.join("console_app_profile");
+            let _ = std::fs::create_dir_all(&profile_dir);
+            let m = crate::win32_desktop::get_screen_metrics();
+            let win_w = 880.min((m.primary_width - 40).max(640));
+            let win_h = 680.min((m.primary_height - 60).max(480));
+            let x = ((m.primary_width - win_w) / 2).max(16);
+            let y = ((m.primary_height - win_h) / 2).max(16);
+            let args = build_app_window_args(&profile_dir, &url, win_w, win_h, x, y);
+            if std::process::Command::new(&exe).args(&args).spawn().is_ok() {
+                return Ok(url);
+            }
+        }
+        let gate = crate::safety::ActionGate::from_state_root(state_root);
         let _ = crate::win32_desktop::open_url_in_user_browser(&url, &gate)?;
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = gate;
     }
     Ok(url)
 }
@@ -417,6 +448,23 @@ mod tests {
         assert!(!is_allowed_host("evil.example.com:54321", 54321));
         assert_eq!(extract_query_param("token=abc123&x=1", "token").as_deref(), Some("abc123"));
         assert!(extract_query_param("x=1", "token").is_none());
+    }
+
+    #[test]
+    fn app_window_args_use_app_mode_and_compact_size() {
+        let args = build_app_window_args(
+            Path::new(r"C:\tmp\console_app_profile"),
+            "http://127.0.0.1:50000/?token=abc",
+            880,
+            680,
+            120,
+            80,
+        );
+        assert!(args.iter().any(|a| a == "--app=http://127.0.0.1:50000/?token=abc"));
+        assert!(args.iter().any(|a| a == "--window-size=880,680"));
+        assert!(args.iter().any(|a| a == "--window-position=120,80"));
+        assert!(args.iter().any(|a| a.starts_with("--user-data-dir=")));
+        assert!(!args.iter().any(|a| a.contains("enable-automation")));
     }
 
     #[test]
