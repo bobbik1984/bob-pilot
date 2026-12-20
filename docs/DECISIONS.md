@@ -109,3 +109,12 @@
   2. 与 Python 原型 100% 共享 `%LOCALAPPDATA%\bob-pilot` 状态目录（`hud_prefs.json`、`kill_switch.json`、`desktop_writer.lock` 字节 0 锁协议、`budget_ledger.json`、`logs/audit.jsonl`）。
   3. Phase 1 已交付：原生 Win32 逐像素透明旋转斐波那契原子球 HUD（`UpdateLayeredWindow` + `Alt+Space` + 右键菜单）、**SID 锁定 Windows Named Pipe** 单实例守护进程（`runtime.lock`）、纯 Win32 截屏/双线性缩放/ROI 局部差分/贝塞尔鼠标/Calm Guard/Unicode 打字/穿透光环与 Tutor 框/隐私剪贴板/无自动化标记原版 Edge 启动器、以及 **19 工具**原生 stdio JSON-RPC 2.0 MCP Server。
   4. Python 原型代码完全保留未删，继续提供独立 Web 面板与 Playwright 后台网页能力；后续按需推进 P7 Phase 2（原生 HTTP BYOK + Gemini 4 Live WebSocket 语音）与 Phase 3（原生 CDP 网页桥）。
+
+## BP-D-014：P7 Phase 2 修复 Rust 圆球点击穿透与层级问题，并内置原生 Win32 单胶囊对话界面与 WinHTTP BYOK 大脑
+- **状态**：Accepted（2026-12-20）
+- **背景**：用户在实机体验 P7 Phase 1 `bob-pilot.exe` 时反馈：(1) 只能看到旋转球，没有对话界面；(2) 第二次点击拖拽有一定概率落到下方窗口。
+- **结论**：
+  1. **圆球防穿透与稳固置顶**：在 `render_orb_frame` 圆球半径内填充极低透明圆形命中盘（`alpha=2`，四角保持 `alpha=0` 完全穿透），点击圆点间隙再也不会落到下方窗口；改用 `SetCapture` 点击/拖拽状态机同步移动圆球+输入条+回复卡，并在定时同步中重申 `HWND_TOPMOST`。
+  2. **纯原生 Win32 单胶囊输入条 + 可滚动回复卡**：零 WebView2/Electron，支持 Win11 圆角、明暗主题自适应、Cue Banner 实时进度显示、`Enter` 提交/打断、`Esc` 取消/收起、右侧 `↑`/`■` 动态切换、一键复制与步骤追踪，回复卡靠近屏幕底部自动向上翻转。
+  3. **零依赖 WinHTTP BYOK 大脑与有界 ReAct 循环（`brain.rs`）**：自动兼容 Windows 系统代理与 TLS 1.3，直接复用 `%LOCALAPPDATA%\bob-pilot\brain_config.json` 与 `budget_ledger.json`，完整继承 P6.7–P6.9 安全/诚实完成/3 次硬中止/单轮单写/工具裁剪不变量；新增 `bob-pilot ask` 命令行入口。
+  4. **单二进制体积**：**1.58 MB**（`1,660,416` bytes，零编译警告）。

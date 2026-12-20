@@ -1,6 +1,6 @@
 # BobPilot — 当前阶段与施工合同（CURRENT_STAGE）
 
-> **当前阶段**：**P0–P6.9 + P7 Phase 1 全部交付（1.47 MB 纯 Rust 单二进制 `bob-pilot.exe`：原生 Win32 透明原子球 HUD + 桌面执行 + SID Named Pipe 守护进程 + 19 工具 stdio MCP）**
+> **当前阶段**：**P0–P6.9 + P7 Phase 1–2 全部交付（1.58 MB 纯 Rust 单二进制 `bob-pilot.exe`：防穿透原子球 + 原生 Win32 单胶囊对话/回复卡 + WinHTTP BYOK 大脑 + 19 工具 stdio MCP）**
 
 ## 1. 已完成里程碑
 
@@ -52,6 +52,9 @@
   - SID 锁定 Windows Named Pipe 单实例守护进程（`ipc.rs` + `runtime.lock`）+ 与 Python 完全互通的 `kill_switch.json` / `desktop_writer.lock` / `hud_prefs.json` / `audit.jsonl`（`state.rs` + `safety.rs`）
   - 纯 Win32 DPIv2 桌面执行与视觉引擎（`win32_desktop.rs`：截屏/ROI 局部差分/贝塞尔鼠标/Calm Guard/Unicode 打字/穿透光环与 Tutor 框/隐私剪贴板/无自动化标记 Edge 启动器）
   - 19 工具原生 stdio JSON-RPC 2.0 MCP Server（`mcp.rs`）+ 一键启动脚本 `scripts/launch-hud-rs.ps1`
+- `[x]` **P7 Phase 2（防穿透拖拽 + 原生单胶囊对话界面 + WinHTTP BYOK 大脑，见 `BP-D-014`）**：
+  - `rust/src/hud.rs`：圆球内部增加 `alpha=2` 圆形命中盘修复点间隙穿透，改用 `SetCapture` 联动拖拽 + 定时 `HWND_TOPMOST`；新增 Win11 圆角原生单胶囊输入框（`Enter` 发送/打断、`Esc` 取消/收起、`↑`/`■` 自动切换、Cue Banner 实时步骤）与自动防越界可滚动回复卡
+  - `rust/src/brain.rs` + `rust/src/main.rs`：纯 WinHTTP HTTPS BYOK 客户端（复用 Windows 代理与 TLS 1.3，零 OpenSSL/tokio），复用 Python 的 `brain_config.json` 与 `budget_ledger.json`，完整实现有界 ReAct 桌面循环与 `bob-pilot ask`；LTO 发布版 **1.58 MB**（零警告）
 
 ## 2. 立即体验
 

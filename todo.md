@@ -18,6 +18,6 @@
 ## 下一阶段规划候选（待用户确认启动）
 - [x] **微信交互分级开关 (`wechat_mode`)**：默认只读 (`readonly`) / 辅助输入不发送 (`draft_assist`) / 确认后交互 (`interactive_confirm`)，永久保持零 UIA/Hook/读库/轮询
 - [x] **纯 Rust 单二进制 `bob-pilot.exe` Phase 1（P7）**：原生 Win32 透明球 HUD + 桌面执行 + SID Named Pipe 守护进程 + 19 工具 stdio MCP（1.47 MB，零 Python/WebView2 依赖）
-- [ ] **P7 Phase 2（纯 Rust 独立大脑与实时语音）**：原生 HTTP BYOK（OpenAI / Gemini / DeepSeek / Ollama）+ 跨进程美元账本 + **Gemini 4 Live WebSocket** 双向语音流（帧合并 + 有序延迟取消）
+- [x] **P7 Phase 2（纯 Rust 独立大脑与原生对话界面）**：修复圆球命中穿透/置顶 + 原生 Win32 单胶囊输入条/回复卡 + WinHTTP BYOK 大脑与有界 ReAct 循环（1.58 MB）
+- [ ] **P7 Phase 2.5（Gemini 4 Live WebSocket 双向语音流）**：借鉴 DeskDive 帧合并与有序延迟取消，替代单向 PTT 录音转写
 - [ ] **P7 Phase 3（纯 Rust 原生 CDP 后台网页桥）**：在单二进制内直连本机 9222 CDP，实现零 Python 后台网页快读与 `$0` 配方重放
-- [ ] **Gemini 4 Live WebSocket 双向语音流**：借鉴 DeskDive 帧合并与有序延迟取消，替代单向 PTT 录音转写

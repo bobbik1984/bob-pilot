@@ -1,5 +1,6 @@
 //! BobPilot Pure Rust Single-Binary Entry Point (`bob-pilot.exe`).
 
+mod brain;
 mod hud;
 mod ipc;
 mod mcp;
@@ -118,6 +119,24 @@ fn main() {
             }
             let out = win32_desktop::launch_clean_edge(&state_root, &url, port);
             println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+            Ok(())
+        }
+        "ask" => {
+            let prompt = args[1..].join(" ");
+            let mut hist = Vec::new();
+            let cancel = Arc::new(AtomicBool::new(false));
+            let transport = brain::WinHttpTransport;
+            let rep = brain::run_agent_turn(&state_root, &prompt, &mut hist, &cancel, &transport, &|p| {
+                eprintln!("[bob-pilot] {p}");
+            });
+            println!("{}", serde_json::to_string_pretty(&json!({
+                "ok": rep.ok,
+                "status": rep.status,
+                "model": rep.model,
+                "reply": rep.reply,
+                "steps": rep.steps,
+                "spend": rep.spend_summary,
+            })).unwrap_or_default());
             Ok(())
         }
         "-h" | "--help" | "help" => {
