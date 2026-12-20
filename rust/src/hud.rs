@@ -764,7 +764,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
 
     enum HudUiEvent {
         Progress { seq: u64, text: String },
-        Finished { seq: u64, reply: AgentReply },
+        Finished { seq: u64, reply: AgentReply, updated_hist: Vec<(String, String)> },
     }
 
     struct HudState {
@@ -803,6 +803,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         reply_close_hovered: bool,
         copied_until: Option<Instant>,
         reply_shown_at: Option<Instant>,
+        reply_auto_hide_secs: u64,
         reply_fade_alpha: f32,
         last_model: String,
         quota_spend_usd: f64,
@@ -1035,12 +1036,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 };
                 let mut local_hist = hist_arc.lock().map(|g| g.clone()).unwrap_or_default();
                 let reply = run_agent_turn(&root, &trimmed, &mut local_hist, &cancel, &transport, &progress_cb);
-                if let Ok(mut g) = hist_arc.lock() {
-                    *g = local_hist.clone();
-                }
-                save_recent_chat(&root, &local_hist);
                 if let Ok(mut q) = q_arc.lock() {
-                    q.push_back(HudUiEvent::Finished { seq, reply });
+                    q.push_back(HudUiEvent::Finished { seq, reply, updated_hist: local_hist });
                 }
                 unsafe {
                     PostMessageW(orb_h_raw as HWND, WM_HUD_EVENT, 0, 0);
@@ -1645,6 +1642,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 }
                 let mut inv_input: Option<(HWND, HWND)> = None;
                 let mut finished: Option<ReplyFinished> = None;
+                let mut save_hist: Option<(std::path::PathBuf, Vec<(String, String)>)> = None;
                 HUD_STATE.with(|cell| {
                     if let Some(st) = cell.borrow_mut().as_mut() {
                         for ev in events {
@@ -1656,10 +1654,14 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                         inv_input = Some((st.edit_hwnd, st.input_hwnd));
                                     }
                                 }
-                                HudUiEvent::Finished { seq, reply } => {
+                                HudUiEvent::Finished { seq, reply, updated_hist } => {
                                     if seq != st.request_seq {
                                         continue;
                                     }
+                                    if let Ok(mut h) = st.history.lock() {
+                                        *h = updated_hist.clone();
+                                    }
+                                    save_hist = Some((st.state_root.clone(), updated_hist));
                                     st.is_working = false;
                                     st.working_text.clear();
                                     st.cancel_flag = None;
@@ -1669,6 +1671,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                     st.reply_scroll_y = 0;
                                     st.reply_chrome_alpha = 0.0;
                                     st.reply_fade_alpha = 236.0;
+                                    st.reply_auto_hide_secs = if reply.ok { 5 } else { 12 };
                                     st.reply_shown_at = Some(Instant::now());
                                     st.reply_visible = true;
                                     finished = Some(ReplyFinished {
@@ -1684,6 +1687,9 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                         }
                     }
                 });
+                if let Some((root, h)) = save_hist {
+                    save_recent_chat(&root, &h);
+                }
                 if let Some((eh, ih)) = inv_input {
                     InvalidateRect(eh, std::ptr::null(), 1);
                     InvalidateRect(ih, std::ptr::null(), 0);
@@ -1901,7 +1907,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                         reply_alpha_upd = Some((st.reply_hwnd, 236));
                                     }
                                 } else if let Some(shown_at) = st.reply_shown_at {
-                                    if shown_at.elapsed() >= Duration::from_secs(5) {
+                                    if shown_at.elapsed() >= Duration::from_secs(st.reply_auto_hide_secs) {
                                         st.reply_fade_alpha = (st.reply_fade_alpha - 13.0).max(0.0);
                                         if st.reply_fade_alpha <= 0.5 {
                                             st.reply_visible = false;
@@ -2519,6 +2525,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             reply_close_hovered: false,
             copied_until: None,
             reply_shown_at: None,
+            reply_auto_hide_secs: 5,
             reply_fade_alpha: 236.0,
             last_model: String::new(),
             quota_spend_usd: init_spend,

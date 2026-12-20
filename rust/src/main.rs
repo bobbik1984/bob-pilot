@@ -19,10 +19,11 @@ fn main() {
 
     let res: Result<(), String> = match cmd {
         "doctor" => {
+            let mut report = mcp::build_doctor_report(&state_root);
+            report["env_keys_detected"] = json!(state::detect_env_api_keys());
             println!(
                 "{}",
-                serde_json::to_string_pretty(&mcp::build_doctor_report(&state_root))
-                    .unwrap_or_default()
+                serde_json::to_string_pretty(&report).unwrap_or_default()
             );
             Ok(())
         }

@@ -250,6 +250,7 @@ pub fn compute_usage_cost_with_cache(
         + (completion_tokens as f64 / 1_000_000.0) * out_per_m
 }
 
+#[cfg(test)]
 pub fn compute_usage_cost_usd(model: &str, prompt_tokens: u64, completion_tokens: u64) -> f64 {
     compute_usage_cost_with_cache(model, prompt_tokens, 0, completion_tokens)
 }
@@ -815,6 +816,31 @@ fn dispatch_agent_tool(
     }
 }
 
+fn append_history_turn(history: &mut Vec<(String, String)>, user_text: &str, reply: &AgentReply) {
+    let assistant_summary = if reply.ok {
+        if reply.steps.is_empty() {
+            reply.reply.clone()
+        } else {
+            format!("{} [已执行: {}]", reply.reply, reply.steps.join(" → "))
+        }
+    } else {
+        let steps_desc = if reply.steps.is_empty() {
+            "无".to_string()
+        } else {
+            reply.steps.join(" → ")
+        };
+        format!("[任务未完成: {} | 已执行: {}] {}", reply.status, steps_desc, reply.reply)
+    };
+    history.push((
+        user_text.chars().take(600).collect(),
+        assistant_summary.chars().take(600).collect(),
+    ));
+    if history.len() > 6 {
+        let drop_n = history.len() - 6;
+        history.drain(0..drop_n);
+    }
+}
+
 pub fn run_agent_turn(
     state_root: &Path,
     user_text: &str,
@@ -834,6 +860,44 @@ pub fn run_agent_turn(
             spend_summary: String::new(),
         };
     }
+
+    let audit = AuditLogger::new(state_root);
+    let task_id = format!("t-{}", (now_unix_secs() * 1000.0) as u64);
+    audit.record(
+        "task_start",
+        json!({
+            "task_id": task_id,
+            "user_text": text.chars().take(400).collect::<String>(),
+        }),
+    );
+
+    let reply = run_agent_turn_inner(state_root, text, history, cancel_flag, transport, on_progress, &audit, &task_id);
+    // ALWAYS record task outcome (ok, cancelled, failed, timeout, loop_halted) so follow-ups retain continuity!
+    append_history_turn(history, text, &reply);
+    audit.record(
+        "task_end",
+        json!({
+            "task_id": task_id,
+            "ok": reply.ok,
+            "status": reply.status,
+            "model": reply.model,
+            "steps": reply.steps,
+        }),
+    );
+    reply
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_agent_turn_inner(
+    state_root: &Path,
+    text: &str,
+    history: &[(String, String)],
+    cancel_flag: &Arc<AtomicBool>,
+    transport: &dyn ChatTransport,
+    on_progress: &(dyn Fn(String) + Send),
+    audit: &AuditLogger,
+    task_id: &str,
+) -> AgentReply {
 
     let ks = KillSwitch::new(state_root);
     if ks.is_triggered() {
@@ -873,8 +937,6 @@ pub fn run_agent_turn(
     let prefs = load_prefs(state_root);
     let gate = ActionGate::from_state_root(state_root);
     let writer_lock = DesktopWriterLock::new(state_root);
-    let audit = AuditLogger::new(state_root);
-    let task_id = format!("t-{}", (now_unix_secs() * 1000.0) as u64);
     let task_started = std::time::Instant::now();
     let max_task_elapsed = std::time::Duration::from_secs(180);
     let max_task_cost_usd = 0.20f64;
@@ -1082,11 +1144,6 @@ pub fn run_agent_turn(
                 .trim()
                 .to_string();
             if !content.is_empty() {
-                history.push((text.to_string(), content.chars().take(600).collect()));
-                if history.len() > 6 {
-                    let drop_n = history.len() - 6;
-                    history.drain(0..drop_n);
-                }
                 return AgentReply {
                     ok: true,
                     status: "ok".into(),
@@ -1349,5 +1406,53 @@ mod tests {
         let res2 = run_agent_turn(td.path(), "取消测试", &mut hist, &cancel, &mock, &|_| {});
         assert!(!res2.ok);
         assert_eq!(res2.status, "cancelled");
+    }
+
+    #[test]
+    fn interrupted_and_failed_turns_are_recorded_in_history() {
+        let td = tempfile::tempdir().unwrap();
+        fs::write(
+            td.path().join("brain_config.json"),
+            r#"{"provider":"openai","model":"gpt-6.1-terra","base_url":"https://api.openai.com/v1","api_key":"sk-fake123456"}"#,
+        ).unwrap();
+
+        struct CaptureTransport {
+            seen_messages: Mutex<Vec<Value>>,
+            replies: Mutex<Vec<Value>>,
+        }
+        impl ChatTransport for CaptureTransport {
+            fn post_chat(&self, _cfg: &BrainConfig, payload: &Value) -> Result<Value, String> {
+                if let Some(m) = payload.get("messages") {
+                    self.seen_messages.lock().unwrap().push(m.clone());
+                }
+                let mut g = self.replies.lock().unwrap();
+                Ok(g.remove(0))
+            }
+        }
+
+        let transport = CaptureTransport {
+            seen_messages: Mutex::new(Vec::new()),
+            replies: Mutex::new(vec![
+                json!({"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"nonexistent_tool","arguments":"{}"}}]}}]}),
+                json!({"choices":[{"message":{"role":"assistant","content":""}}]}),
+                json!({"choices":[{"message":{"role":"assistant","content":"刚才尝试打开 kdocs 时失败了。"}}]}),
+            ]),
+        };
+
+        let mut hist = Vec::new();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let r1 = run_agent_turn(td.path(), "打开 kdocs 文档", &mut hist, &cancel, &transport, &|_| {});
+        assert!(!r1.ok);
+        assert_eq!(hist.len(), 1);
+        assert!(hist[0].0.contains("kdocs"));
+        assert!(hist[0].1.contains("incomplete_after_tool_error"));
+        assert!(hist[0].1.contains("nonexistent_tool"));
+
+        let r2 = run_agent_turn(td.path(), "进行到哪了？", &mut hist, &cancel, &transport, &|_| {});
+        assert!(r2.ok);
+        let seen = transport.seen_messages.lock().unwrap();
+        let last_req = serde_json::to_string(seen.last().unwrap()).unwrap();
+        assert!(last_req.contains("打开 kdocs 文档"));
+        assert!(last_req.contains("incomplete_after_tool_error"));
     }
 }
