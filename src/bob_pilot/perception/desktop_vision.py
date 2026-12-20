@@ -14,10 +14,14 @@ import io
 import subprocess
 import sys
 import tempfile
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+_DXCAM_LOCK = threading.Lock()
+_DXCAM_INSTANCE: Any = None
 
 
 @dataclass(frozen=True)
@@ -131,25 +135,24 @@ def downscale_image(img: Any, max_long_edge: int = 1280) -> Any:
 
 def _grab_pil_image(bbox: tuple[int, int, int, int] | None = None) -> tuple[Any, str]:
     """Capture screen via dxcam -> mss -> PIL.ImageGrab."""
-    # 1. Try dxcam (DXGI Desktop Duplication) when available.
+    global _DXCAM_INSTANCE
+    # 1. Try dxcam (DXGI Desktop Duplication) reusing a single camera instance.
     if sys.platform == "win32":
         try:
             import dxcam
             from PIL import Image
 
-            cam = dxcam.create(output_color="RGB")
-            if cam is not None:
-                try:
+            with _DXCAM_LOCK:
+                if _DXCAM_INSTANCE is None:
+                    _DXCAM_INSTANCE = dxcam.create(output_color="RGB")
+                cam = _DXCAM_INSTANCE
+                if cam is not None:
                     arr = cam.grab(region=bbox) if bbox is not None else cam.grab()
                     if arr is not None:
                         return Image.fromarray(arr), "dxcam"
-                finally:
-                    try:
-                        del cam
-                    except Exception:
-                        pass
         except Exception:
-            pass
+            with _DXCAM_LOCK:
+                _DXCAM_INSTANCE = None
 
     # 2. Try mss (fast cross-platform GDI/Desktop capture).
     try:

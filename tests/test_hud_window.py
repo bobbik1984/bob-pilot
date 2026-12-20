@@ -84,6 +84,55 @@ class HudWindowTests(unittest.TestCase):
         self.assertIn("luma", res)
         self.assertIn("suggested_theme", res)
 
+    def test_bridge_probe_backdrop_luma_is_non_blocking(self) -> None:
+        import time
+        from unittest.mock import patch
+
+        from bob_pilot.ui.hud_window import HudWindowBridge
+
+        bridge = HudWindowBridge(
+            prefs_getter=lambda: {},
+            prefs_saver=lambda _p: None,
+            open_full_fn=lambda: None,
+        )
+        with patch("bob_pilot.ui.hud_window.sample_backdrop_luma", side_effect=AssertionError("must not block")):
+            t0 = time.monotonic()
+            res = bridge.probe_backdrop_luma()
+            elapsed_ms = (time.monotonic() - t0) * 1000.0
+        self.assertLess(elapsed_ms, 50.0)
+        self.assertFalse(res["ok"])
+
+    def test_bridge_schedule_save_geometry_debounces(self) -> None:
+        import time
+
+        from bob_pilot.ui.hud_window import HudWindowBridge
+
+        saved: list[dict] = []
+        bridge = HudWindowBridge(
+            prefs_getter=lambda: {},
+            prefs_saver=saved.append,
+            open_full_fn=lambda: None,
+        )
+        bridge.schedule_save_geometry(x=100, y=100, delay_s=0.06)
+        bridge.schedule_save_geometry(x=120, y=110, delay_s=0.06)
+        bridge.schedule_save_geometry(x=150, y=130, delay_s=0.06)
+        time.sleep(0.16)
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(saved[0], {"x": 150, "y": 130})
+
+    def test_hud_html_no_luma_polling_or_native_tooltip_or_stale_popover(self) -> None:
+        from pathlib import Path
+
+        hud_html = (Path(__file__).resolve().parents[1] / "src/bob_pilot/ui/static/hud.html").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("setInterval(() => { if (!document.hidden && themeChoice === \"auto\") syncBackdropTheme()", hud_html)
+        self.assertNotIn('mouseenter", () => { syncBackdropTheme(); }', hud_html)
+        self.assertNotIn('title="BobPilot"', hud_html)
+        self.assertIn('aria-label="BobPilot"', hud_html)
+        self.assertNotIn("modePopover", hud_html)
+        self.assertIn("lumaInFlight", hud_html)
+
 
 if __name__ == "__main__":
     unittest.main()

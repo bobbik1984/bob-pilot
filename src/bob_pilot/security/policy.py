@@ -66,6 +66,9 @@ class TaskBudgetState:
     cost_usd: float = 0.0
     started_at: float = field(default_factory=time.monotonic)
 
+    def elapsed_seconds(self) -> float:
+        return max(0.0, time.monotonic() - self.started_at)
+
 
 class BudgetLedger:
     """Tracks daily/monthly API spend and enforces hard stop ceilings."""

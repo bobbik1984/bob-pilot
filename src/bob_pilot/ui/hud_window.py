@@ -15,6 +15,7 @@ import ctypes
 import os
 import sys
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -231,7 +232,15 @@ def apply_hud_window_styles(hwnd: int, *, form: Any = None) -> dict[str, bool]:
         try:
             from System.Drawing import Color  # type: ignore[import-not-found]
 
-            form.BackColor = Color.Black
+            if getattr(form, "InvokeRequired", False):
+                from System import Action  # type: ignore[import-not-found]
+
+                def _set_bg() -> None:
+                    form.BackColor = Color.Black
+
+                form.BeginInvoke(Action(_set_bg))
+            else:
+                form.BackColor = Color.Black
             result["form_black_bg"] = True
         except Exception:
             pass
@@ -325,20 +334,11 @@ class GlobalHotkeyListener:
 
 
 def sample_backdrop_luma(hwnd: int, *, offset_px: int = 10) -> float | None:
-    """Sample average relative luminance (0..1) just outside the HUD window perimeter."""
+    """Sample average relative luminance (0..1) from a tiny 16x16 strip outside the HUD via mss."""
     if sys.platform != "win32" or not hwnd:
         return None
     target = int(hwnd)
-    from ctypes import wintypes
-
     user32 = ctypes.windll.user32
-    gdi32 = ctypes.windll.gdi32
-    user32.GetDC.argtypes = [wintypes.HWND]
-    user32.GetDC.restype = wintypes.HDC
-    user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
-    user32.ReleaseDC.restype = ctypes.c_int
-    gdi32.GetPixel.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
-    gdi32.GetPixel.restype = wintypes.COLORREF
 
     class _RECT(ctypes.Structure):
         _fields_ = [
@@ -351,38 +351,33 @@ def sample_backdrop_luma(hwnd: int, *, offset_px: int = 10) -> float | None:
     rect = _RECT()
     if not user32.GetWindowRect(ctypes.c_void_p(target), ctypes.byref(rect)):
         return None
-    sw = max(1, int(user32.GetSystemMetrics(0) or 1920))
-    sh = max(1, int(user32.GetSystemMetrics(1) or 1080))
+    sw = max(16, int(user32.GetSystemMetrics(0) or 1920))
+    sh = max(16, int(user32.GetSystemMetrics(1) or 1080))
     l, t, r, b = int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)
-    mx, my = (l + r) // 2, (t + b) // 2
+    size = 16
     pad = max(4, int(offset_px))
-    pts = [
-        (l - pad, t - pad), (mx, t - pad), (r + pad, t - pad),
-        (l - pad, my), (r + pad, my),
-        (l - pad, b + pad), (mx, b + pad), (r + pad, b + pad),
-    ]
-    hdc = user32.GetDC(None)
-    if not hdc:
-        return None
-    lumas: list[float] = []
+    mx = (l + r) // 2 - size // 2
+    sy = t - pad - size if t - pad - size >= 0 else b + pad
+    sx = max(0, min(sw - size, mx))
+    sy = max(0, min(sh - size, sy))
     try:
-        for px, py in pts:
-            cx = max(0, min(sw - 1, px))
-            cy = max(0, min(sh - 1, py))
-            col = int(gdi32.GetPixel(hdc, cx, cy))
-            if col == -1 or col == 0xFFFFFFFF:
-                continue
-            red = col & 0xFF
-            green = (col >> 8) & 0xFF
-            blue = (col >> 16) & 0xFF
-            lumas.append((0.299 * red + 0.587 * green + 0.114 * blue) / 255.0)
+        import mss
+
+        with mss.mss() as sct:
+            raw = sct.grab({"left": sx, "top": sy, "width": size, "height": size})
+            buf = raw.bgra
+            if not buf or len(buf) < 4:
+                return None
+            total = 0.0
+            pixels = len(buf) // 4
+            for i in range(0, pixels * 4, 4):
+                blue = buf[i]
+                green = buf[i + 1]
+                red = buf[i + 2]
+                total += (0.299 * red + 0.587 * green + 0.114 * blue) / 255.0
+            return total / pixels
     except Exception:
         return None
-    finally:
-        user32.ReleaseDC(None, hdc)
-    if not lumas:
-        return None
-    return sum(lumas) / len(lumas)
 
 
 class HudWindowBridge:
@@ -403,6 +398,13 @@ class HudWindowBridge:
         self._prefs_saver = prefs_saver
         self._open_full_fn = open_full_fn
         self._open_settings_fn = open_settings_fn or open_full_fn
+        self._luma_lock = threading.Lock()
+        self._cached_luma: float | None = None
+        self._luma_updated_at: float = 0.0
+        self._luma_inflight: bool = False
+        self._geom_lock = threading.Lock()
+        self._geom_timer: threading.Timer | None = None
+        self._pending_geom: dict[str, int] = {}
 
     def attach(self, window: Any) -> None:
         self._window = window
@@ -451,9 +453,37 @@ class HudWindowBridge:
         self._open_settings_fn()
         return {"ok": True}
 
+    def schedule_luma_refresh(self, *, delay_s: float = 0.0) -> None:
+        with self._luma_lock:
+            if self._luma_inflight:
+                return
+            self._luma_inflight = True
+
+        def _worker() -> None:
+            try:
+                if delay_s > 0:
+                    time.sleep(delay_s)
+                hwnd = _ACTIVE_HUD_HWND or _find_hud_hwnd("BobPilot HUD")
+                val = sample_backdrop_luma(hwnd) if hwnd else None
+                with self._luma_lock:
+                    if val is not None:
+                        self._cached_luma = val
+                        self._luma_updated_at = time.monotonic()
+            except Exception:
+                pass
+            finally:
+                with self._luma_lock:
+                    self._luma_inflight = False
+
+        threading.Thread(target=_worker, daemon=True, name="bobpilot-luma-probe").start()
+
     def probe_backdrop_luma(self) -> dict[str, Any]:
-        hwnd = _ACTIVE_HUD_HWND or _find_hud_hwnd("BobPilot HUD")
-        val = sample_backdrop_luma(hwnd) if hwnd else None
+        """Strictly non-blocking cached backdrop luminance probe (<1ms)."""
+        with self._luma_lock:
+            val = self._cached_luma
+            updated_at = self._luma_updated_at
+        if _ACTIVE_HUD_HWND and (val is None or (time.monotonic() - updated_at) > 5.0):
+            self.schedule_luma_refresh()
         if val is None:
             return {"ok": False, "luma": None, "suggested_theme": None}
         return {
@@ -462,7 +492,63 @@ class HudWindowBridge:
             "suggested_theme": "dark" if val < 0.48 else "light",
         }
 
+    def schedule_save_geometry(
+        self,
+        *,
+        x: Any = None,
+        y: Any = None,
+        width: Any = None,
+        height: Any = None,
+        delay_s: float = 0.45,
+    ) -> None:
+        patch: dict[str, int] = {}
+        for key, raw in (("x", x), ("y", y), ("width", width), ("height", height)):
+            if raw is None or isinstance(raw, bool):
+                continue
+            try:
+                patch[key] = int(raw)
+            except (TypeError, ValueError):
+                continue
+        if not patch:
+            return
+        with self._geom_lock:
+            self._pending_geom.update(patch)
+            if self._geom_timer is not None:
+                self._geom_timer.cancel()
+            timer = threading.Timer(delay_s, self._flush_pending_geometry)
+            timer.daemon = True
+            self._geom_timer = timer
+            timer.start()
+
+    def _flush_pending_geometry(self) -> None:
+        with self._geom_lock:
+            self._geom_timer = None
+            raw = dict(self._pending_geom)
+            self._pending_geom.clear()
+        if not raw:
+            return
+        patch: dict[str, Any] = {}
+        for key in ("x", "y", "width"):
+            if key in raw:
+                patch[key] = raw[key]
+        if "height" in raw and self._mode == "expanded":
+            patch["expanded_height"] = raw["height"]
+        if not patch:
+            return
+        try:
+            self._prefs_saver(patch)
+        except Exception:
+            pass
+
+    def cancel_timers(self) -> None:
+        with self._geom_lock:
+            if self._geom_timer is not None:
+                self._geom_timer.cancel()
+                self._geom_timer = None
+            self._pending_geom.clear()
+
     def close_app(self) -> dict[str, bool]:
+        self.cancel_timers()
         self.save_geometry()
         if self._window is not None:
             try:
@@ -550,57 +636,47 @@ def launch_hud_window(
 
     bridge.attach(win)
     hotkey = GlobalHotkeyListener(bridge.toggle_visibility)
+    styled_hwnd = 0
 
     def _apply_native() -> None:
         global _ACTIVE_HUD_HWND
+        nonlocal styled_hwnd
         hwnd = _find_hud_hwnd(title)
-        if hwnd:
-            _ACTIVE_HUD_HWND = hwnd
-            form = None
-            try:
-                from webview.platforms import winforms
+        if not hwnd:
+            return
+        _ACTIVE_HUD_HWND = hwnd
+        if hwnd == styled_hwnd:
+            return
+        styled_hwnd = hwnd
+        form = None
+        try:
+            from webview.platforms import winforms
 
-                form = winforms.BrowserView.instances.get(win.uid)
-            except Exception:
-                pass
-            apply_hud_window_styles(hwnd, form=form)
-            ensure_hwnd_on_screen(hwnd)
-            # Best-effort: grant Microphone permission to our loopback HUD inside WebView2.
-            if form is not None:
-                try:
-                    wv = getattr(form, "webview", None)
-                    core = getattr(wv, "CoreWebView2", None) if wv is not None else None
-                    if core is not None:
-                        def _on_perm(_sender: Any, args: Any) -> None:
-                            try:
-                                uri = str(getattr(args, "Uri", "") or "")
-                                kind = str(getattr(args, "PermissionKind", "") or "")
-                                if "Microphone" in kind and (
-                                    uri.startswith("http://127.0.0.1") or uri.startswith("http://localhost")
-                                ):
-                                    from Microsoft.Web.WebView2.Core import CoreWebView2PermissionState  # type: ignore[import-not-found]
-                                    args.State = CoreWebView2PermissionState.Allow
-                            except Exception:
-                                pass
-                        core.PermissionRequested += _on_perm
-                except Exception:
-                    pass
+            form = winforms.BrowserView.instances.get(win.uid)
+        except Exception:
+            pass
+        apply_hud_window_styles(hwnd, form=form)
+        ensure_hwnd_on_screen(hwnd)
 
     def _on_shown() -> None:
         _apply_native()
         hotkey.start()
+        bridge.schedule_luma_refresh(delay_s=0.6)
 
     def _on_loaded() -> None:
         _apply_native()
 
-    def _on_geom(_arg1=None, _arg2=None) -> None:
-        bridge.save_geometry()
+    def _on_moved(x: Any = None, y: Any = None) -> None:
+        bridge.schedule_save_geometry(x=x, y=y)
+
+    def _on_resized(width: Any = None, height: Any = None) -> None:
+        bridge.schedule_save_geometry(width=width, height=height)
 
     try:
         win.events.shown += _on_shown
         win.events.loaded += _on_loaded
-        win.events.moved += _on_geom
-        win.events.resized += _on_geom
+        win.events.moved += _on_moved
+        win.events.resized += _on_resized
     except Exception:
         pass
 
@@ -608,7 +684,11 @@ def launch_hud_window(
         webview.start(gui="edgechromium" if sys.platform == "win32" else None)
     finally:
         global _ACTIVE_HUD_HWND
+        bridge.cancel_timers()
         _ACTIVE_HUD_HWND = 0
         hotkey.stop()
-        bridge.save_geometry()
+        try:
+            bridge.save_geometry()
+        except Exception:
+            pass
     return True

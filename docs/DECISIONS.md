@@ -71,3 +71,15 @@
   2. **通用视觉桌面原语（不再受制于预设专用接口）**：新增 `desktop_capture_screen`、`desktop_inspect_ui`（复用浅层 UIA）、`desktop_click`（左/右/中/双击）、`desktop_drag`、`desktop_type`（Unicode）、`desktop_hotkey`（危险组合键硬拦截），并自动附带操作后验证截图与 `screen_changed` 像素差分；**微信 PC 4.0（零 UIA、零自动输入/发消息）与飞书桌面端（全禁）红线永久不变**。
   3. **P6.5 高可读烟熏玻璃 HUD + 真语音闭环 + SSE 流式打断**：输入胶囊与小圆标改用高对比度烟熏玻璃（深色 82%–94%、浅色 86%–96%、双层描边 + 2px 图标）；新增独立话筒按钮（按住说话 PTT / 单击切换 + WebView2 `getUserMedia({echoCancellation:true})` + 斐波那契球声波联动）；替换 700ms 轮询为 SSE `/api/chat/stream` + `/api/chat/cancel`；`BrainClient` 升级为真实 Token 计费。
   4. **正交双轴模式控件**：拆分 `control_mode`（`observe` / `tutor` / `copilot` / `auto`）与 `resource_mode`（`eco` / `balanced` / `live`），任何档位不得绕过 `ActionGate`。
+
+## BP-D-010：吸收竞品评测结论——统一权限/跨进程急停、真实验证与诚实完成契约（P6.7）
+- **状态**：Accepted（2026-12-20）
+- **背景**：基于外部竞品分析与隔离实证审计（[2026-12-20-bobpilot-competitive-analysis.md](../references/2026-12-20-bobpilot-competitive-analysis.md) 与 [2026-12-20-competitive-review-fixtures.md](evidence/2026-12-20-competitive-review-fixtures.md)），在 `993ad68` 上确认了 5 类真实工程缺口，同时定位并复现了悬浮 HUD 窗口因 `GetPixel` + 高频 RPC 轮询 + 跨线程事件绑定导致的 WinForms/WebView2 卡死问题。
+- **结论**：
+  1. **P0（P6.7 立即落地）**：
+     - **HUD 零卡死架构修复**：移除 `GetPixel` 与 `setInterval(2500)`/`mouseenter`/`focus` 亮度探测风暴，改用 `mss` 16×16 后台异步采样 + 非阻塞缓存返回；移除跨线程 `core.PermissionRequested` 绑定，WinForms 属性改用 `BeginInvoke`；拖拽/缩放落盘改为 450ms 防抖；移除 `#bob-atom-orb` 原生 `title` 悬浮框并修复 `#ctxMenu` 引用。
+     - **全通道统一权限强制**：集中式 `_check_control_mode()` 覆盖 `browser_open`、`browser_act`、`recipe_replay`、`clipboard_stage_draft` 与全部桌面写/焦/滚/按键操作，确保「只看」与「指引」模式无法绕过写网页草稿或重放配方。
+     - **跨进程共享急停**：`KillSwitch` 支持原子落盘 `state_root/kill_switch.json`，共享状态目录的 UI 与 MCP 服务实时联动急停与解除。
+     - **任务生命周期与诚实完成契约**：每次新 `agent_loop.run()` 重置任务步数/耗时预算，空闲过期后的 `browser_open` 自动刷新（活动任务 `steps > 0` 严禁重置）；LLM 返回后二次校验 `cancel_event` 与 `KillSwitch`；工具失败且模型空回复严禁伪造 `"已完成。"`；单轮最多执行 1 个状态变更动作（强制先观察后行动）；连续 3 次目标区域及全屏无变化硬中止（`loop_halted`）。
+     - **同尺度验证与局部 ROI 差分**：操作前后验证截图统一使用 `max_long_edge=1600` 消除尺度错配误报，并新增目标坐标 `48×48` ROI 像素差分（`roi_changed`）；`desktop_vision` 复用单例 `dxcam` 消除重复创建日志噪声。
+  2. **P1（归入 `todo.md` 持续推进）**：落实三档 `resource_mode` 调度、独立对话接入配方工具、多轮短期任务状态承接与 HITL 自动续跑、桌面单写者锁、以及 10 个固定回归验收场景。

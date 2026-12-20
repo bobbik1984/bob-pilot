@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import ctypes
+import json
+import os
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from urllib.parse import urlparse
 
 
@@ -46,21 +50,69 @@ class DoubleEscDetector:
 
 
 class KillSwitch:
-    """Thread-safe emergency stop (<1ms propagation in-process, <200ms SLA)."""
+    """Thread-safe emergency stop (<1ms in-process, optional cross-process file sync)."""
 
-    def __init__(self) -> None:
+    def __init__(self, state_path: Path | None = None) -> None:
         self._event = threading.Event()
         self._lock = threading.Lock()
         self._reason: str = ""
         self._triggered_at: float | None = None
+        self._state_path: Path | None = Path(state_path) if state_path is not None else None
+        if self._state_path is not None:
+            with self._lock:
+                self._sync_from_disk()
+
+    def _sync_from_disk(self) -> None:
+        if self._state_path is None or not self._state_path.exists():
+            return
+        try:
+            data = json.loads(self._state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(data, dict) or "triggered" not in data:
+            return
+        if bool(data["triggered"]):
+            self._reason = str(data.get("reason") or "emergency_stop")
+            self._event.set()
+        else:
+            self._event.clear()
+            self._reason = ""
+            self._triggered_at = None
+
+    def _persist_to_disk(self, triggered: bool, reason: str) -> None:
+        if self._state_path is None:
+            return
+        self._state_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps(
+            {
+                "triggered": bool(triggered),
+                "reason": str(reason),
+                "updated_at": time.time(),
+            },
+            ensure_ascii=False,
+        )
+        fd, tmp_name = tempfile.mkstemp(prefix=".kill_switch_", suffix=".tmp", dir=str(self._state_path.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(payload)
+            os.replace(tmp_name, self._state_path)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
 
     @property
     def is_triggered(self) -> bool:
-        return self._event.is_set()
+        with self._lock:
+            self._sync_from_disk()
+            return self._event.is_set()
 
     @property
     def reason(self) -> str:
         with self._lock:
+            self._sync_from_disk()
             return self._reason
 
     def trigger(self, reason: str = "manual_emergency_stop") -> None:
@@ -68,19 +120,24 @@ class KillSwitch:
             self._reason = reason
             self._triggered_at = time.monotonic()
             self._event.set()
+            self._persist_to_disk(True, self._reason)
 
     def reset(self) -> None:
         with self._lock:
             self._event.clear()
             self._reason = ""
             self._triggered_at = None
+            self._persist_to_disk(False, "")
 
     def assert_active(self) -> None:
-        if self._event.is_set():
-            raise EmergencyStopError(f"Emergency stop active: {self.reason or 'triggered'}")
+        with self._lock:
+            self._sync_from_disk()
+            if self._event.is_set():
+                raise EmergencyStopError(f"Emergency stop active: {self._reason or 'triggered'}")
 
     def status(self) -> dict[str, object]:
         with self._lock:
+            self._sync_from_disk()
             return {
                 "triggered": self._event.is_set(),
                 "reason": self._reason,

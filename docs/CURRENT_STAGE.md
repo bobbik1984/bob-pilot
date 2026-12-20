@@ -1,6 +1,6 @@
 # BobPilot — 当前阶段与施工合同（CURRENT_STAGE）
 
-> **当前阶段**：**P0–P6.5 全部交付（通用视觉桌面原语 + UWP 点击修复 + 烟熏玻璃语音 HUD + 双轴模式与穿透 Tutor 指引 + SSE 流式可取消 + 真实 Token 计费）**
+> **当前阶段**：**P0–P6.7 全部交付（HUD 零卡死架构修复 + P0 信任与验证加固包）**
 
 ## 1. 已完成里程碑
 
@@ -32,6 +32,11 @@
   - 本机鉴权操控/自检接口（`runtime.json` 句柄 + `POST /api/control/tool`）+ 可复用零成本可视化与多任务自检套件（`scripts/selftest_bobpilot.py`）
   - `router/brain_store.py`（新增 `gpt-6.1-terra` 预设 `$1/$5`、`reasoning_effort='none'` 工具调用兼容、以及按 `provider@origin` 隔离的多服务商 Key 槽位，切 OpenAI 保留 Gemini Key）
   - 已完成 `gpt-6.1-terra` 真机端到端 3 任务验收（后台无感读百度新闻、`Windows 设置 → 个性化 → 背景` 2 次点击直达、Tutor 模式不误点，总实耗 `$0.079`）
+- `[x]` **P6.7（HUD 零卡死架构修复 + P0 信任与验证加固包，见 `BP-D-010`）**：
+  - `ui/hud_window.py` + `ui/static/hud.html`：移除 `GetPixel` 阻塞采样与 `setInterval`/`mouseenter`/`focus` 亮度探测风暴，改用 `mss` 16×16 后台缓存非阻塞探测、`BeginInvoke` 安全属性写入、450ms 防抖几何落盘，并移除跨线程 `PermissionRequested` 绑定与原生 `title` 悬浮框
+  - `host/safety.py` + `mcp_server/server.py`：`KillSwitch` 跨进程原子落盘同步；集中式 `_check_control_mode()` 全通道强制（封堵只看/指引写网页草稿与配方重放）；验证截图统一 `1600` 同尺度并新增目标 `48×48` ROI 像素差分（`roi_changed`）
+  - `perception/desktop_vision.py`：复用单例 `dxcam` 消除重复实例日志噪声
+  - `runtime/agent_loop.py`：新任务/空闲过期自动重置预算（严禁中途重置）、LLM 返回后二次取消校验、诚实完成契约（绝不把工具失败+空回复报为 `"已完成。"`）、单轮单写先观察后行动、连续 3 次无变化硬中止（`loop_halted`）及动态模式系统提示词
 
 ## 2. 立即体验
 

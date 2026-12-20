@@ -81,6 +81,132 @@ class SafetyAndLoopTests(unittest.TestCase):
         res = breaker.record(before_fp=fp_a, action_key="nav:b", after_fp=fp_b)
         self.assertEqual(res.status, LoopStatus.HALT_ABA_CYCLE)
 
+    def test_cross_process_kill_switch_shared_state(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        from bob_pilot.mcp_server.server import BobPilotMcpService
+
+        with tempfile.TemporaryDirectory() as td:
+            svc_a = BobPilotMcpService(state_root=Path(td))
+            svc_b = BobPilotMcpService(state_root=Path(td))
+            self.assertFalse(svc_b.kill_switch.is_triggered)
+
+            svc_a.kill_switch.trigger("ui_stop")
+            self.assertTrue(svc_b.kill_switch.is_triggered)
+            self.assertEqual(svc_b.kill_switch.reason, "ui_stop")
+            blocked = svc_b.desktop_list_windows()
+            self.assertFalse(blocked["ok"])
+            self.assertEqual(blocked["status"], "emergency_stopped")
+
+            svc_a.kill_switch.reset()
+            self.assertFalse(svc_b.kill_switch.is_triggered)
+
+    def test_control_mode_blocks_mutating_actions_across_channels(self) -> None:
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from bob_pilot.mcp_server.server import BobPilotMcpService
+
+        with tempfile.TemporaryDirectory() as td:
+            svc = BobPilotMcpService(state_root=Path(td))
+            for mode, expected_status in (("observe", "mode_observe_only"), ("tutor", "mode_tutor_only")):
+                svc.set_modes(control_mode=mode)
+                with (
+                    patch.object(svc.web_executor, "type_som", side_effect=AssertionError("must not write")) as _t,
+                    patch.object(svc.web_executor, "click_som", side_effect=AssertionError("must not click")) as _c,
+                    patch.object(svc.web_executor, "goto", side_effect=AssertionError("must not navigate")) as _g,
+                ):
+                    r1 = svc.browser_act(action="type_som", som_id=1, text="draft")
+                    r2 = svc.browser_act(action="click_som", som_id=1)
+                    r3 = svc.browser_act(action="goto", url="https://example.com")
+                self.assertEqual(r1["status"], expected_status)
+                self.assertEqual(r2["status"], expected_status)
+                self.assertEqual(r3["status"], expected_status)
+
+                r_rec = svc.recipe_replay(recipe_name="demo")
+                self.assertEqual(r_rec["status"], expected_status)
+                r_clip = svc.clipboard_stage_draft(text="hello")
+                self.assertEqual(r_clip["status"], expected_status)
+                r_scroll = svc.desktop_scroll(hwnd=123)
+                self.assertEqual(r_scroll["status"], expected_status)
+                r_esc = svc.desktop_press_escape(hwnd=123)
+                self.assertEqual(r_esc["status"], expected_status)
+
+                if mode == "observe":
+                    self.assertEqual(svc.desktop_focus_window(hwnd=123)["status"], "mode_observe_only")
+                    self.assertEqual(svc.browser_open(url="https://example.com")["status"], "mode_observe_only")
+
+    def test_compute_roi_changed_static_mark_and_banner(self) -> None:
+        import io
+
+        from PIL import Image, ImageDraw
+
+        from bob_pilot.mcp_server.server import _compute_roi_changed
+
+        def _png(img: Image.Image) -> bytes:
+            buf = io.BytesIO()
+            img.save(buf, format="PNG")
+            return buf.getvalue()
+
+        base = Image.new("RGB", (1000, 1000), (240, 240, 240))
+        base_png = _png(base)
+
+        # (a) Identical static screen -> False
+        self.assertFalse(_compute_roi_changed(base_png, base_png, 500, 500))
+
+        # (b) Small 10x10 mark flipped right at target (500, 500) -> True
+        marked = base.copy()
+        ImageDraw.Draw(marked).rectangle([495, 495, 505, 505], fill=(20, 20, 20))
+        self.assertTrue(_compute_roi_changed(base_png, _png(marked), 500, 500))
+
+        # (c) Unrelated banner flipped at top while target (500, 500) untouched -> False
+        banner = base.copy()
+        ImageDraw.Draw(banner).rectangle([0, 0, 999, 80], fill=(10, 10, 200))
+        self.assertFalse(_compute_roi_changed(base_png, _png(banner), 500, 500))
+
+    def test_idle_task_timeout_resets_only_when_idle(self) -> None:
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from bob_pilot.executor.web_executor import ExecutionResult
+        from bob_pilot.mcp_server.server import BobPilotMcpService
+        from bob_pilot.router.brain_store import BrainConfigStore
+        from bob_pilot.runtime.agent_loop import StandaloneAgentLoop
+
+        class _OkBrain:
+            def chat_with_tools(self, messages, tools=None, *, image_png_bytes=None):
+                return {"ok": True, "content": "已恢复。", "tool_calls": []}
+
+        with tempfile.TemporaryDirectory() as td:
+            svc = BobPilotMcpService(state_root=Path(td))
+            store = BrainConfigStore(Path(td) / "brain.json")
+            store.update_config(provider="openai", api_key="sk-fake1234567890")
+
+            # Idle > 180s with steps=0 resets on new agent_loop.run().
+            svc.web_executor.task_state.started_at = time.monotonic() - 200.0
+            svc.web_executor.task_state.steps = 0
+            res = StandaloneAgentLoop(svc, store, brain_client=_OkBrain()).run("新任务")
+            self.assertTrue(res["ok"])
+            self.assertLess(svc.web_executor.task_state.elapsed_seconds(), 10.0)
+
+            # Active mid-task (steps=3) must NOT reset on browser_open.
+            svc.web_executor.task_state.started_at = time.monotonic() - 200.0
+            svc.web_executor.task_state.steps = 3
+            with (
+                patch.object(svc.session, "open"),
+                patch.object(
+                    svc.web_executor,
+                    "goto",
+                    return_value=ExecutionResult(ok=False, status="denied", message="task time limit reached"),
+                ),
+            ):
+                svc.browser_open(url="https://example.com")
+            self.assertEqual(svc.web_executor.task_state.steps, 3)
+            self.assertGreaterEqual(svc.web_executor.task_state.elapsed_seconds(), 190.0)
+
 
 if __name__ == "__main__":
     unittest.main()

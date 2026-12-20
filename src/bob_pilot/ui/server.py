@@ -357,6 +357,12 @@ def create_http_server(
 
         def do_POST(self) -> None:  # noqa: N802
             if not self._check_auth():
+                try:
+                    raw_len = int(self.headers.get("Content-Length", "0") or 0)
+                    if 0 < raw_len <= 65536:
+                        self.rfile.read(raw_len)
+                except Exception:
+                    pass
                 return
             try:
                 max_len = 8 * 1024 * 1024 if self.path == "/api/voice/transcribe" else 2 * 1024 * 1024

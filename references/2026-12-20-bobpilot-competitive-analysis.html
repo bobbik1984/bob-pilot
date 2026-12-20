@@ -1,0 +1,931 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer"><title>BobPilot 竞品分析与持续提升报告</title><style>
+:root{--paper:#fcfcf9;--ink:#172c31;--copy:#283c40;--note:#516867;--accent:#00675c;--tint:#e4f1eb;--line:#d4e1dc;--contrast:#aa4826;--subtle:#f2f5f0;--over:#15524b;--light:#f4fbf4;color-scheme:light}
+*{box-sizing:border-box}html{scrollbar-gutter:stable;scroll-padding-top:18px}body{margin:0;background:var(--paper);color:var(--copy);font-family:'Segoe UI','Microsoft YaHei UI','PingFang SC',sans-serif;line-height:1.86;font-size:16px}
+::-webkit-scrollbar{width:7px;height:7px}::-webkit-scrollbar-thumb{background:var(--line);border-radius:4px}
+a{color:var(--accent);text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:4px;text-decoration-color:var(--line);overflow-wrap:anywhere}a:hover,a:focus{color:var(--contrast);text-decoration-color:currentColor}
+header,main{max-width:1220px;margin:auto;padding-inline:4%}header{padding-top:44px}header div{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;border-bottom:2px solid var(--accent);padding-bottom:15px;color:var(--accent);font-size:12px;letter-spacing:.14em;font-weight:650}
+header a{font-size:13px;letter-spacing:0}h1,h2,h3,strong{color:var(--ink)}h1{font-size:clamp(1.94rem,4vw,3.4rem);line-height:1.22;letter-spacing:-.04em;margin:40px 0 16px}header>p{margin:0 0 13px;font-size:clamp(17px,2vw,21px);max-width:1030px;text-wrap:balance}
+small,header>small p{font-size:13px;color:var(--note)}main{display:grid;grid-template-columns:165px minmax(0,1fr);gap:4%;margin-top:46px;padding-bottom:100px}nav{align-self:start;position:sticky;top:22px;padding-top:17px;border-top:1px solid var(--line);font-size:14px}nav a{display:block;padding:6px 0;text-decoration:none}nav i,h2 b,header div span{font-family:Consolas,'Courier New',monospace;font-style:normal}nav i{display:inline-block;width:34px;color:var(--note)}nav a:last-child{border-top:1px solid var(--line);margin-top:15px}main:has(#tests:target) a[href="#tests"]{font-weight:bold}
+section{border-top:1px solid var(--line);padding:16px 0 37px}section:target{border-color:var(--accent)}h2{line-height:1.34;font-size:clamp(22px,2.6vw,30px);margin:.48em 0 .95em;letter-spacing:-.025em}h2 b{color:var(--accent);font-size:.79em;margin-right:.75em}h3{font-size:20px;margin:1.95em 0 .7em;line-height:1.51}li+li{margin-top:.68em}ul,ol{padding-left:1.5em}li::marker{color:var(--accent);font-weight:600}hr{border:0;border-top:1px solid var(--line);margin-top:2.5em}
+.flow{margin:22px 0;overflow-x:auto}table{width:100%;border-collapse:collapse;table-layout:auto;font-size:14.5px;line-height:1.68}th,td{padding:13px 14px;vertical-align:top!important;border-bottom:1px solid var(--line);text-align:left;overflow-wrap:anywhere}th{background:var(--over);color:var(--light);font-weight:550}td:first-child{font-weight:600;color:var(--ink);min-width:92px}th:not(:first-child){min-width:108px}tr:nth-child(even){background:var(--subtle)}tr:hover td{background:var(--tint)}#sequence td:first-child,#score table:has(th:nth-child(4)) td:first-child{min-width:54px}#sequence th:nth-child(3){min-width:54px}
+code{word-break:break-word;font: .92em/1.65 Consolas,monospace;color:var(--accent);background:var(--subtle);padding:1px 4px;border-radius:3px}pre{font:14px/1.63 Consolas,monospace;overflow:auto;background:var(--subtle);padding:18px;border-left:3px solid var(--accent)}pre code{color:var(--copy);background:transparent;padding:0}
+figure{background:var(--tint);margin:25px 0;padding:24px 28px}figcaption{font-weight:600;margin-bottom:16px}figcaption small{display:block;font-weight:400}.bar{display:grid;grid-template-columns:9em 1fr 3.6em;gap:12px;align-items:center;margin:10px 0;font-size:14px}.bar div{background:var(--paper);height:12px}.bar em{display:block;height:100%;background:var(--accent)}.bar:last-of-type em{background:var(--contrast)}figure p{font-size:14px;margin:16px 0 0}
+@media(max-width:880px){main{display:block;margin-top:23px}nav{position:static;display:flex;gap:4px 16px;flex-wrap:wrap;padding:10px 0 19px}nav a:last-child{margin:0;border:none}nav i{width:auto;margin-right:6px}header{padding-top:22px}h1{margin-top:24px}table{min-width:620px}body{font-size:15px}figure{padding:16px}.bar{grid-template-columns:8em 1fr 3em;gap:7px;font-size:13px}}
+@media screen and (max-width:680px){header div{letter-spacing:.08em;font-size:10px}header a{font-size:11px}nav{font-size:13px}h1{text-wrap:balance}header>p{text-wrap:pretty}table,tbody,tr,td{display:block;width:100%;min-width:0}table{border-top:2px solid var(--accent)}thead{display:none}tr{padding:13px 0;border-bottom:1px solid var(--line)}td{padding:4px 10px;border:none}td:first-child{font-size:16px}td:before{content:attr(data-field);display:block;font-size:12px;color:var(--accent);font-weight:550}tr:hover td{background:transparent}}
+@page{size:A4;margin:17mm 15mm}
+@media print{html{scrollbar-gutter:auto}nav,header a{display:none}header,main{display:block;padding:0;margin:0;max-width:none}body{font-size:10pt;line-height:1.57}h1{font-size:25pt}header>p{font-size:13pt}h2{font-size:17pt}h3{font-size:12pt}h2,h3,figcaption{break-after:avoid}section{padding-bottom:14pt;break-before:page}section:first-child{break-before:auto}table{min-width:0;font-size:9pt}th,td{padding:6pt;min-width:0!important}th{color:var(--ink);background:var(--tint)}tr,figure{break-inside:avoid}a{text-decoration:none}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:8pt}.flow{overflow:visible}*{print-color-adjust:exact}}
+</style></head>
+<body id="top"><header><div><span>BOBPILOT &nbsp; / &nbsp; PRODUCT RESEARCH</span><a href="2026-12-20-bobpilot-competitive-analysis.md">Markdown 原稿 ↗</a></div>
+<h1>BobPilot 竞品分析与持续提升报告</h1><p>让普通 Windows 办公本上的 AI 知道何时动手、何时停下，办完后能核实结果。</p><small>2026-12-20 · 研究基线 <code>993ad68</code>（P6.6.1） · 产品与工程建议，供评审，尚未采纳为项目决策</small></header>
+<main><nav aria-label="章节索引"><a href="#conclusion"><i>01</i>结论</a><a href="#peers"><i>02</i>竞品</a><a href="#tests"><i>03</i>实测</a><a href="#experience"><i>04</i>产品体验</a><a href="#engineering"><i>05</i>技术取舍</a><a href="#sequence"><i>06</i>实施顺序</a><a href="#score"><i>07</i>持续评估</a><a href="#appendix"><i>+</i>复现实验</a><a href="#top">↑　回到开头</a></nav><article><section id="conclusion"><h2><b>01</b>先把哪件事做好</h2>
+<p><strong>BobPilot 最值得做好的，是让用户放心地把任务交出去，随时又能接回来。</strong> 能在后台查清楚的事，不占用用户的鼠标。遇到必须由人决定的步骤，就停在相应位置，在屏幕上指出需要确认的内容。</p>
+<p>以“找出后台最新一版通知，指出哪一条变了，先别提交”为例。用户最关心的是工作时光标会不会被抢走、对照的版本是否正确、哪些内容会发给模型，以及它会不会擅自按下提交。能稳定答好这四个问题，才有理由让用户从只看逐步放手到代办。</p>
+<h3>最值得投入的三件事</h3>
+<div class="flow"><table>
+<thead>
+<tr>
+<th>先后</th>
+<th>用户能获得什么</th>
+<th>为什么排在这里</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-field="先后">1　统一权限、停止和任务边界</td>
+<td data-field="用户能获得什么">选了“只看”，无论从哪里发起都不会代填。按下停止，旧动作不会自己续跑</td>
+<td data-field="为什么排在这里">本次隔离网页实测，只看和指引两档都写入了测试草稿。两个独立服务实例的急停状态也各自独立</td>
+</tr>
+<tr>
+<td data-field="先后">2　按目标验收每一步</td>
+<td data-field="用户能获得什么">能回答“到了背景页”“只填了草稿”“尚未确认是否成功”</td>
+<td data-field="为什么排在这里">合成画面中，整图差分既漏掉小控件变化，也会把无关横幅当作进展。模型空回复还能把一次失败包装成完成</td>
+</tr>
+<tr>
+<td data-field="先后">3　优先把网页高频任务做快、做便宜</td>
+<td data-field="用户能获得什么">读网页不抢前台，第二次做同一件事少花模型费用，必要时再切到桌面</td>
+<td data-field="为什么排在这里">浏览器、配方、局部图和预算账本都已存在。独立聊天路径尚未把它们有效串起来</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>先保留产品形态。</strong> 独立悬浮窗服务普通用户，标准本地 MCP 服务 Codex、Antigravity 和未来的 Bob。二者共享同一执行规则。暂缓全时桌面音视频、常驻大型视觉模型、跨平台重写和新的穿戴端功能。</p>
+<h3>如何判断是否偏离立项初衷</h3>
+<p><a href="../docs/PROJECT_VISION.md">初始愿景</a>明确了设备与成本条件。后续 <a href="../docs/DECISIONS.md#L29">BP-D-005 至 009</a> 根据真实办公场景调整了优先级。两者合起来，形成以下判断标准。</p>
+<ul>
+<li><strong>目标机器</strong>为 8–16 GB、CPU 或核显的 Windows 10/11 办公电脑。延迟、内存与费用要在这类机器上统计。保留空闲内存低于 180 MB、空闲 CPU 低于 2% 的目标，先明确进程范围。</li>
+<li><strong>Web 是主线。</strong> 原定 60% Web、30% 视觉、10% 浅层 UIA 是投入方向。它没有证明实际用户任务分布，更不限定桌面操作必须依赖专用插件。</li>
+<li><strong>桌面操作要通用。</strong> “更换壁纸”暴露的需求是陌生软件也能走通。给每个设置页写专用操作会让演示越来越顺，遇到新任务仍要重新开发。</li>
+<li><strong>成本和授权都能解释。</strong> 本机做多少、发给哪个服务商、由谁付费、何时停手，用户应当能看见。模型建议、屏幕文字和工具可用性均不能产生授权。</li>
+<li><strong>保留生态分工。</strong> BobPilot 负责当前电脑上的观察、操作、校验和短时接力。长期任务管理留给 Bob，Office 内容处理优先交给文件工具。延续独立仓库和轻量接口，不将 Windows 依赖引入其他核心项目。</li>
+</ul></section><section id="peers"><h2><b>02</b>从 Computer Use 到 Skydive，真正变化了什么</h2>
+<h3>三种任务，三种合适的工作方式</h3>
+<p>早期 Computer Use 解决“没有专用接口时还能做什么”。后台代理解决“我交出任务以后能不能继续用电脑”。Skydive 进一步解决“我边看边说，能不能在它做的过程中及时改主意”。这三种需求会长期并存。BobPilot 应按任务选择，尤其要控制屏幕数据外发、用户注意力和真实鼠标占用。</p>
+<div class="flow"><table>
+<thead>
+<tr>
+<th>对照产品</th>
+<th>公开资料能确认的机制</th>
+<th>BobPilot 应如何取舍</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-field="对照产品"><a rel="noreferrer noopener" target="_blank" href="https://www.anthropic.com/news/developing-computer-use">Anthropic 早期 Computer Use</a></td>
+<td data-field="公开资料能确认的机制">从截图定位到像素，再发键鼠动作。团队明确指出离散帧会错过短暂变化</td>
+<td data-field="BobPilot 应如何取舍">保留通用视觉兜底。菜单短暂出现、页面还在跳动时，由本机多观察几帧，选出有意义的一帧送模型</td>
+</tr>
+<tr>
+<td data-field="对照产品"><a rel="noreferrer noopener" target="_blank" href="https://openai.com/index/computer-using-agent/">OpenAI CUA</a> 与 <a rel="noreferrer noopener" target="_blank" href="https://openai.com/index/introducing-operator/">Operator</a></td>
+<td data-field="公开资料能确认的机制">浏览器内循环观察、操作、纠错。遇到登录、验证码等需要人的步骤交还浏览器</td>
+<td data-field="BobPilot 应如何取舍">继承隔离工作浏览器和人工接力。接力后重读现场，核对用户是否已经亲自完成原动作</td>
+</tr>
+<tr>
+<td data-field="对照产品"><a rel="noreferrer noopener" target="_blank" href="https://ai.google.dev/gemini-api/docs/computer-use">Gemini Computer Use</a></td>
+<td data-field="公开资料能确认的机制">客户端将归一化坐标转为实际位置，执行后回传新观察。模型侧可附加确认决定</td>
+<td data-field="BobPilot 应如何取舍">为每张图保留对应屏幕、窗口、缩放及裁切关系。服务商要求确认时取更严格结果，本地禁止项始终优先</td>
+</tr>
+<tr>
+<td data-field="对照产品"><a rel="noreferrer noopener" target="_blank" href="https://openai.com/index/codex-for-almost-everything/">Codex 后台 Computer Use</a></td>
+<td data-field="公开资料能确认的机制">官方发布材料展示在 Mac 上用独立光标工作、避免干扰用户</td>
+<td data-field="BobPilot 应如何取舍">借鉴“不打断”的交付标准。Windows 先靠隔离的无头浏览器兑现，暂不承诺任意原生应用都有独立光标</td>
+</tr>
+<tr>
+<td data-field="对照产品"><a rel="noreferrer noopener" target="_blank" href="https://support.claude.com/en/articles/14128542-let-claude-use-your-computer-in-cowork">Claude Cowork</a></td>
+<td data-field="公开资料能确认的机制">明确优先连接器、其次浏览器、再到屏幕交互，并按应用授权</td>
+<td data-field="BobPilot 应如何取舍">让任务自动选择可靠入口。具备真实授权的连接器由宿主使用，网页交给 Pilot，受限时才询问是否接管前台</td>
+</tr>
+<tr>
+<td data-field="对照产品"><a rel="noreferrer noopener" target="_blank" href="https://openai.com/index/meet-skydive/">OpenAI Skydive</a></td>
+<td data-field="公开资料能确认的机制">连续桌面视频和音频输入，动作进行时仍能接收变化和新指令，使用屏幕标注和可调动作速度</td>
+<td data-field="BobPilot 应如何取舍">最值得借鉴的是随时改口、直接指给用户看、用户动作优先。按需抓帧、按键说话与短时局部观察更符合本项目设备和预算</td>
+</tr>
+</tbody>
+</table></div>
+<h3>如何读 Skydive 的速度数据</h3>
+<p>OpenAI 在 <a rel="noreferrer noopener" target="_blank" href="https://openai.com/index/meet-skydive/">发布说明</a> 中于 2026-12-18 更新 Windows 可用信息。把它当成 Mac 独占产品，会高估 BobPilot 的平台差异。厂商公布两类对照结果，基线都是自家既有 Computer Use。</p>
+<div class="flow"><table>
+<thead>
+<tr>
+<th>指标</th>
+<th>OpenAI 披露</th>
+<th>对 BobPilot 的意义</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-field="指标">新信息出现到据此点击</td>
+<td data-field="OpenAI 披露">默认档约快 17 倍，最快档约快 26 倍</td>
+<td data-field="对 BobPilot 的意义">重点量观察、决策、投递分别花多久。这个倍数不能用作任务吞吐量</td>
+</tr>
+<tr>
+<td data-field="指标">OSWorld 2.1 整项任务</td>
+<td data-field="OpenAI 披露">正确率相近，约从 11 分钟缩到 2 分钟</td>
+<td data-field="对 BobPilot 的意义">先核对相同任务的完成质量，再比较耗时。厂商对照不能据此换算成本机成绩</td>
+</tr>
+</tbody>
+</table></div>
+<p><a rel="noreferrer noopener" target="_blank" href="https://help.openai.com/en/articles/20001745-using-skydive-on-mac-and-windows">官方使用说明</a>还给出两个有实际价值的细节。一是特定订阅的监听和操作会消耗与 ChatGPT Work、Codex 共用的额度，静默监听也计算在内。二是挪动鼠标可能暂时打断控制，停止移动后可能再接管。<strong>BobPilot 有机会给出更明确的承诺，用户抢回控制后，等他明确说“继续”再动作。</strong> 用户只想让它安静待命时，麦克风关闭，不采集屏幕，也不产生模型调用。</p>
+<h3>开源实现，哪些值得借、哪些暂缓</h3>
+<p>以下对照依据各仓库公开设计、命令文档和测试说明。Windows、macOS 实现进度不同，仓库声明不等于本机复测。表中同名项目按仓库所有者区分。</p>
+<div class="flow"><table>
+<thead>
+<tr>
+<th>项目</th>
+<th>最有用的具体做法</th>
+<th>可以直接转成的 BobPilot 实验</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-field="项目"><a rel="noreferrer noopener" target="_blank" href="https://github.com/walidboulanouar/freefall">walidboulanouar/freefall</a></td>
+<td data-field="最有用的具体做法">将指引、后台、实际接管分开。私密模式限制共享应用，目标失效时不扩大到全屏。基准拆开首动作各段耗时</td>
+<td data-field="可以直接转成的 BobPilot 实验">在用户持续输入的同时跑网页任务，记录目标外输入和前台变化。其 Mac 能力与 Windows 预览应分开看</td>
+</tr>
+<tr>
+<td data-field="项目"><a rel="noreferrer noopener" target="_blank" href="https://github.com/saadkamal/opensky">saadkamal/opensky</a> · <a rel="noreferrer noopener" target="_blank" href="https://github.com/saadkamal/opensky/blob/main/docs/commands.md">本地命令与工作流</a></td>
+<td data-field="最有用的具体做法">简单命令先在本地匹配。工作流能等待、执行和检查结果。语音方式决定是否先向外发数据</td>
+<td data-field="可以直接转成的 BobPilot 实验">明确输入“停止、清除指引、下一步”直接本地处理。给现有配方补等待条件与预期结果，单独统计转写费用</td>
+</tr>
+<tr>
+<td data-field="项目"><a rel="noreferrer noopener" target="_blank" href="https://github.com/web-casa/divemakeup">web-casa/divemakeup</a> · <a rel="noreferrer noopener" target="_blank" href="https://github.com/web-casa/divemakeup/blob/main/qa/README.md">Windows QA</a></td>
+<td data-field="最有用的具体做法">默认只读教学，执行与审批分离。测试包含浮层穿透、执行进程退出后的按键释放、长期资源观察</td>
+<td data-field="可以直接转成的 BobPilot 实验">先共享一个受控执行入口和占用状态。用夹具中断一次拖拽，验证释放与恢复。无需复制整套多进程工程</td>
+</tr>
+<tr>
+<td data-field="项目"><a rel="noreferrer noopener" target="_blank" href="https://github.com/ThinkFlowLab/openSkydive">ThinkFlowLab/openSkydive</a></td>
+<td data-field="最有用的具体做法">MCP 发起的任务也出现在浮层，可暂停、终止。对风险判定局限和本地模型实际使用范围有明确说明</td>
+<td data-field="可以直接转成的 BobPilot 实验">做出“谁在操作哪个窗口”的可见反馈。MCP 与独立前端先统一物理输入的所有权，保留确定性裁决</td>
+</tr>
+<tr>
+<td data-field="项目"><a rel="noreferrer noopener" target="_blank" href="https://github.com/microsoft/playwright-mcp">Microsoft Playwright MCP</a> · <a rel="noreferrer noopener" target="_blank" href="https://playwright.dev/docs/actionability">动作等待</a> · <a rel="noreferrer noopener" target="_blank" href="https://playwright.dev/docs/test-assertions">结果断言</a></td>
+<td data-field="最有用的具体做法">结构化读取为主。元素可交互需要检查，任务结果又有独立的可重试断言</td>
+<td data-field="可以直接转成的 BobPilot 实验">先等按钮可操作，点击后再等正确标题、结果行或文件出现。保留 BobPilot 已有的网页元素编号和局部裁切</td>
+</tr>
+<tr>
+<td data-field="项目"><a rel="noreferrer noopener" target="_blank" href="https://microsoft.github.io/UFO/ufo2/core_features/control_detection/overview/">Microsoft UFO²</a> 与 <a rel="noreferrer noopener" target="_blank" href="https://github.com/CursorTouch/Windows-MCP">CursorTouch/Windows-MCP</a></td>
+<td data-field="最有用的具体做法">前者融合 UIA 与视觉检测，后者提供截取区域、显示器、树大小和工具范围的控制</td>
+<td data-field="可以直接转成的 BobPilot 实验">标准 Windows 窗口用一次浅层查询纠正定位。控件不足再发小图，避免整树常驻和微信、飞书客户端遍历</td>
+</tr>
+<tr>
+<td data-field="项目"><a rel="noreferrer noopener" target="_blank" href="https://github.com/bytedance/UI-TARS-desktop">ByteDance UI-TARS Desktop</a></td>
+<td data-field="最有用的具体做法">以视觉语言模型驱动跨应用键鼠操作，列举了同一任务在本地和远程环境中的演示</td>
+<td data-field="可以直接转成的 BobPilot 实验">留出从未写过专用接口的陌生软件作为评测集。检验通用能力，延后大型本机模型和远程桌面平台建设</td>
+</tr>
+</tbody>
+</table></div>
+<h3>用户实际遇到什么</h3>
+<div class="flow"><table>
+<thead>
+<tr>
+<th>公开经历</th>
+<th>能证明什么</th>
+<th>放进本项目的回归题</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-field="公开经历"><a rel="noreferrer noopener" target="_blank" href="https://www.reddit.com/r/ChatGPT/comments/1yl10bz/im_pretty_blown_away_by_skydive_in_chatgpt/">Skydive 用户 Dacadey</a> 试过打开网页起草帖子、查行程和编辑视频。<a rel="noreferrer noopener" target="_blank" href="https://www.reddit.com/r/OpenAI/comments/1yl6idp/people_who_have_used_skydive_what_have_you_used/">另一次使用讨论</a>中，自述在 OpenAI 工作的参与者提到开放办公室不方便一直说话</td>
+<td data-field="能证明什么">连续转场很吸引人，场所会影响输入选择。两则自述不代表用户总体</td>
+<td data-field="放进本项目的回归题">同一任务能用纯文字开始，用户可以按住话筒说一句更正，也可以安静看屏幕指引，停用语音后仍能完成</td>
+</tr>
+<tr>
+<td data-field="公开经历"><a rel="noreferrer noopener" target="_blank" href="https://github.com/openai/codex/issues/69305">Skydive Windows 报告 #69305</a></td>
+<td data-field="能证明什么">用户报告输入投递未确认，有时目标控件没有按预期响应。单条报告不能推出普遍故障率</td>
+<td data-field="放进本项目的回归题">已发键鼠事件但目标未变化时，返回“未确认”，保留最后一个可证明的进展</td>
+</tr>
+<tr>
+<td data-field="公开经历"><a rel="noreferrer noopener" target="_blank" href="https://github.com/walidboulanouar/freefall/issues/863">Freefall #863</a></td>
+<td data-field="能证明什么">维护者在夹具中区分了目标被覆盖和键盘焦点属于另一进程。阻止错误投递本身可以是正确行为</td>
+<td data-field="放进本项目的回归题">目标被另一个窗口挡住时暂停，提示具体原因。统计“正确拦截”，同时单列任务未完成</td>
+</tr>
+<tr>
+<td data-field="公开经历"><a rel="noreferrer noopener" target="_blank" href="https://github.com/saadkamal/opensky/issues/291">Opensky #291</a></td>
+<td data-field="能证明什么">Windows 10、150% 缩放下有用户报告输入或悬停后暂停。悬停样式导致误判是报告者的假设</td>
+<td data-field="放进本项目的回归题">加入只改变边框、真换目标、弹窗夺焦三种情况，既量错点也量不必要暂停</td>
+</tr>
+</tbody>
+</table></div></section><section id="tests"><h2><b>03</b>回到 BobPilot，哪些能力经得起验证</h2>
+<p>本次核查以提交 <code>993ad68</code> 为准。<strong>85 项定向回归和 4 项独立浏览器用例全部通过。</strong> 以下实验另外设计，专门看多入口、一项任务持续多轮、用户中途介入等组合行为。真实网页一律是本机测试页，桌面事件使用替身。未调用付费模型，未接触个人窗口或真实业务系统。<a href="#appendix">全部条件、脚本与结果</a></p>
+<h3>值得保留的基础</h3>
+<ul>
+<li><strong>Web 主干已有实质能力。</strong> 本次真正运行过隔离会话跨重启、不同资料目录互不串号、列表滚动与新标签页取正文、草稿与提交分级、验证码挂起、下载和配方回放。可直接在这些测试上加验收条件。</li>
+<li><strong>通用桌面操作已经有防误操作设计。</strong> <a href="../src/bob_pilot/executor/desktop_actuator.py#L995">执行器</a>处理移动过程中失焦、Esc、用户抢控和点击顺序。定向测试覆盖了注入模拟事件后的行为，尚不能据此宣称所有物理输入都在 200 ms 内可中止。</li>
+<li><strong>已有少量真实场景。</strong> <a href="../docs/CURRENT_STAGE.md#L34">项目记录</a>将后台读百度新闻、两次点击进入 Windows 背景页、Tutor 不误点三项记为通过，总计 0.079 美元，算术均值约 0.0263 美元。样本只比路线目标 0.03 美元低约 0.0037 美元，且未提供完整逐次账单和失败分布。它支持继续试验，无法证明日常成本稳定达标。进入背景页也没有证明壁纸修改成功。</li>
+<li><a href="../docs/evidence/2026-12-19-p1-p2-live-acceptance.md">微信前台实机记录</a>支持前台截图与剪贴板草稿。它不覆盖后台消息接收、自动回复或全量历史读取。</li>
+</ul>
+<h3>发现 A　界面选择和实际执行范围尚未完全一致</h3>
+<p>在同一独立无头浏览器内，每次重新打开空白测试表单，准备好后再切模式。调用同一种网页草稿操作，并由测试程序直接读回表单。</p>
+<div class="flow"><table>
+<thead>
+<tr>
+<th>模式</th>
+<th>桌面普通点击的代码行为</th>
+<th>网页草稿实测</th>
+<th>建议形成的承诺</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-field="模式">只看</td>
+<td data-field="桌面普通点击的代码行为">拒绝</td>
+<td data-field="网页草稿实测">已写入</td>
+<td data-field="建议形成的承诺">只读获准的当前内容，无自动输入、抢焦点、滚动或剪贴板变更</td>
+</tr>
+<tr>
+<td data-field="模式">指引</td>
+<td data-field="桌面普通点击的代码行为">高亮，交给用户点</td>
+<td data-field="网页草稿实测">已写入</td>
+<td data-field="建议形成的承诺">在只看基础上加标注，用户动手后自动核对</td>
+</tr>
+<tr>
+<td data-field="模式">协作</td>
+<td data-field="桌面普通点击的代码行为">通过门禁才可执行</td>
+<td data-field="网页草稿实测">已写入</td>
+<td data-field="建议形成的承诺">允许用户当前委托的低风险步骤，改变对象或范围时暂停</td>
+</tr>
+<tr>
+<td data-field="模式">代办</td>
+<td data-field="桌面普通点击的代码行为">通过门禁才可执行</td>
+<td data-field="网页草稿实测">已写入</td>
+<td data-field="建议形成的承诺">在明确的对象、目标、时限和预算内连续执行，红级仍需单次确认</td>
+</tr>
+</tbody>
+</table></div>
+<p>四次页面状态均保持 <code>DRAFT</code>，没有提交表单。这里测的是服务层能否执行，未测真实模型在用户说“只看”时是否会主动要求填写。<a href="../src/bob_pilot/mcp_server/server.py#L320">网页分发</a>与<a href="../src/bob_pilot/mcp_server/server.py#L831">桌面点击</a>的模式判断不同。仅修改模型提示词无法让四档承诺在所有入口成立。</p>
+<p>另一项试验用同一个临时目录构造两个独立服务实例。A 急停后 B 仍未触发。代码上 <a href="../src/bob_pilot/ui/server.py#L109">本地 UI</a> 和 <a href="../src/bob_pilot/mcp_server/server.py#L1222">独立 MCP</a> 都可以各建服务。这个结果不能当作跨进程时延测试，却足以说明共享配置目录无法保证共同停机。</p>
+<h3>发现 B　任务边界影响日常可用性</h3>
+<ul>
+<li><strong>空闲超时。</strong> 把现有 Web 任务计时起点前移 181 秒，再让同一服务打开测试搜索页，出现任务超时拒绝。重建任务后同一请求成功。<a href="../src/bob_pilot/executor/web_executor.py#L116">WebExecutor</a> 已有 <code>start_new_task()</code>，在该提交生产源码未找到调用点。将浏览器生命周期和单项任务计时分开，可以保留登录态，也不会让刚下达的任务继承旧时间。</li>
+<li><strong>取消与急停是两种动作。</strong> <a href="../src/bob_pilot/ui/static/hud.html#L1117">HUD</a> 可取消当前对话，另有急停按钮。模拟模型在返回最终回答前收到取消，循环仍返回 <code>ok</code>。这次没有额外操作，但用户会看到过期回执。</li>
+<li><strong>人工接力尚欠最后一步。</strong> <a href="../src/bob_pilot/runtime/agent_loop.py#L729">暂停返回</a>会退出本轮循环。<a href="../src/bob_pilot/ui/server.py#L619">恢复接口</a>和<a href="../src/bob_pilot/executor/web_executor.py#L508">浏览器恢复函数</a>可以恢复会话并重新绑定页面。该路径未见重启原任务的调用。应区分“浏览器已恢复”“正在继续任务”和“目标已完成”，尤其不能重发用户在接管期间已执行的操作。</li>
+</ul>
+<h3>发现 C　“画面有变化”无法证明点对了</h3>
+<p><a href="../src/bob_pilot/mcp_server/server.py#L904">通用桌面点击</a>先取长边上限 800 的图，动作后取上限 1600 的图，用感知哈希距离大于零报告变化。这可以辅助判断是否需要重看。它没有回答目标控件变成了什么。</p>
+<p>本次生成 40 组 1920×1080 的合成表格。每组使用同一底图，只改一个局部。表中数字为算法判定“发生变化”的次数。</p>
+<div class="flow"><table>
+<thead>
+<tr>
+<th>实验条件</th>
+<th style="text-align: right;">当前前后不同尺寸</th>
+<th style="text-align: right;">统一长边 1600</th>
+<th style="text-align: right;">只看目标周围 24×24 原像素</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-field="实验条件">同一图，完全未改</td>
+<td data-field="当前前后不同尺寸" style="text-align: right;">7/40</td>
+<td data-field="统一长边 1600" style="text-align: right;">0/40</td>
+<td data-field="只看目标周围 24×24 原像素" style="text-align: right;">0/40</td>
+</tr>
+<tr>
+<td data-field="实验条件">只在小方框填入 10×10 标记</td>
+<td data-field="当前前后不同尺寸" style="text-align: right;">6/40</td>
+<td data-field="统一长边 1600" style="text-align: right;">5/40</td>
+<td data-field="只看目标周围 24×24 原像素" style="text-align: right;">40/40</td>
+</tr>
+<tr>
+<td data-field="实验条件">只改无关的页顶横幅</td>
+<td data-field="当前前后不同尺寸" style="text-align: right;">40/40</td>
+<td data-field="统一长边 1600" style="text-align: right;">40/40</td>
+<td data-field="只看目标周围 24×24 原像素" style="text-align: right;">0/40</td>
+</tr>
+<tr>
+<td data-field="实验条件">仅模拟悬停使控件边框变色</td>
+<td data-field="当前前后不同尺寸" style="text-align: right;">未测</td>
+<td data-field="统一长边 1600" style="text-align: right;">未测</td>
+<td data-field="只看目标周围 24×24 原像素" style="text-align: right;">40/40</td>
+</tr>
+</tbody>
+</table></div>
+<figure><figcaption>整图差分报告“有变化”的次数 <small>同一批 40 个合成界面 · 长边 800 → 1600</small></figcaption><div class="bar"><span>画面完全未变</span><div><em style="width:17.5%"></em></div><strong>7/40</strong></div><div class="bar"><span>目标内填入小标记</span><div><em style="width:15.0%"></em></div><strong>6/40</strong></div><div class="bar"><span>仅无关横幅变化</span><div><em style="width:100.0%"></em></div><strong>40/40</strong></div><p>三种情况中，只有第二种完成了目标。整图差分对无关的横幅最敏感。</p></figure><p>统一尺寸消除了本样本的静态误报，却仍漏掉多数小变化。局部图能排除横幅，也会被悬停样式干扰。<strong>正确顺序应当是先读目标状态，再用局部画面帮助判断，最后才用整图差分决定是否重新观察。</strong> 这里的 6/40 只表示特定小标记在合成画面上的检测结果，不能解读为真实点击成功率。</p>
+<h3>发现 D　实际执行与汇报之间缺少结果检查</h3>
+<p>在 <a href="../src/bob_pilot/runtime/agent_loop.py#L582">独立执行循环</a>中用模拟模型和工具回答进行三项检查。</p>
+<div class="flow"><table>
+<thead>
+<tr>
+<th>输入情形</th>
+<th>本次输出</th>
+<th>直接影响</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-field="输入情形">同一点击四轮都返回画面未变</td>
+<td data-field="本次输出">模拟工具被调用四次</td>
+<td data-field="直接影响">桌面路径给出文字提示，尚未像 Web 端一样强制阻止重复。对结果未知的写入，第一次就应先核对</td>
+</tr>
+<tr>
+<td data-field="输入情形">同一轮给出两个依赖界面状态的模拟点击</td>
+<td data-field="本次输出">两次都分发</td>
+<td data-field="直接影响">第一次打开弹窗后，第二个坐标可能已经指向别处。多个无关只读请求仍可合并</td>
+</tr>
+<tr>
+<td data-field="输入情形">工具报错，最后一轮没有工具调用且文本为空</td>
+<td data-field="本次输出">返回成功并显示“已完成。”</td>
+<td data-field="直接影响"><a href="../src/bob_pilot/runtime/agent_loop.py#L607">空回复回退</a>会让用户误信。普通问答可以直接答，执行任务应另有完成条件</td>
+</tr>
+</tbody>
+</table></div>
+<h3>发现 E　目前可以显示资源档，实际节省多少仍待证明</h3>
+<p><a href="../src/bob_pilot/ui/server.py#L169">UI 偏好</a>与<a href="../src/bob_pilot/mcp_server/server.py#L103">服务层</a>能记录三档资源选择。在本提交中没看到它改变抓图频率、图像上限、上下文或模型决策。已有 <a href="../src/bob_pilot/router/model_router.py#L39">模型路由器</a>，但独立运行路径直接调用 <a href="../src/bob_pilot/router/brain_store.py#L372">BrainClient</a>。这里会检查预算、记录消耗，却未消费软降级标志，也未把同一份单任务预算状态传给计费检查。</p>
+<p>进一步量了一个可以立刻做对照的变量。<a href="../src/bob_pilot/runtime/agent_loop.py#L394">独立循环</a>提供 21 个工具定义，紧凑 JSON 为 6704 字节。一次明确的网页阅读任务假设只需三个浏览器工具和预算查询，四项合计 1035 字节，描述体积约少 84.6%。这是<strong>工具描述本身</strong>的差额，不能等同于整次请求节省 84.6% 费用。要在同一模型上比较实际输入计量、缓存和补调次数。</p></section><section id="experience"><h2><b>04</b>希望用户下一次能感受到什么</h2>
+<h3>场景一　“帮我查最新通知，别打扰我写东西”</h3>
+<ol>
+<li>默认用隔离浏览器后台读取，在悬浮球旁显示“后台查阅 · 不占用鼠标”。需要用户现有登录态时再说明访问哪个浏览器、哪个站点、是否会新开标签页。</li>
+<li>优先取列表标题、日期、正文和原文链接。按发布时间或用户指定版本确认“最新”，遇到置顶旧文时给出依据。不要把滚到页面中后段再点文章的特定演示步骤固化为所有网页任务的默认策略。当前 <a href="../src/bob_pilot/runtime/agent_loop.py#L14">系统提示</a>仍含这一偏好。</li>
+<li>返回“版本、变更项、来源”。页面打不开就报告缺口，不在未经同意时转成前台键鼠操作。若最终需要更新 Excel，交给受权文件工具处理，并由其返回更新结果。</li>
+<li>同一类查阅重复出现时，问一次是否保存为本地配方。下一次先检查来源和页面条件，满足后直接回放。</li>
+</ol>
+<p><strong>验收</strong>包括内容正确、无前台切换、用户当前输入保持原样、没有打开无关窗口。无头浏览器和连接用户现有浏览器分别统计，二者不能共享一个“不抢焦点”的宣传结论。</p>
+<h3>场景二　“告诉我壁纸在哪里换。先别替我改”</h3>
+<p>用户停在 Windows 设置页。指引档只圈出“个性化”，等待用户点开。看见对应页面后再圈“背景”。若用户说“我已进去了”，重新读当前界面，跳过已完成步骤。若用户说“换成第二张”，先说明将改变哪一项系统设置，并按红级策略单独确认。</p>
+<p><strong>关键体验在于接住下一句话。</strong> 保存短时任务目标、上一步、候选项和对应窗口即可。当前 <a href="../src/bob_pilot/runtime/agent_loop.py#L572">独立循环</a>每次以系统提示和本次输入创建消息列表。增加短时接力有价值，长期聊天记忆、跨项目任务管理仍交给 Bob。</p>
+<h3>场景三　“看看微信这张图，帮我拟一句回复”</h3>
+<p>先明确只读取当前可见范围。用户选图后，先在本机裁出目标图，排除旁边的聊天内容，必要时按现有许可打开大图、关闭预览。外发前展示选中的小图、处理服务商和是否会离开本机。用户可以缩小范围或直接取消。草稿可在本机显示，只有明确要求后才放入带隐私标记的剪贴板，最后由用户发送。</p>
+<p><strong>不扩张微信权限。</strong> 只读可见画面无法保证消息覆盖率。保留不遍历 UIA、不注入、不读本地库、不后台轮询、不自动输入和发送的红线。飞书仍优先官方通道或网页版。<a href="../src/bob_pilot/perception/feishu_connector.py#L48">现有适配器</a>的状态检查和网页回退方案，也不能算真实业务 API 全部接通。</p>
+<h3>场景四　“停一下，保留刚才的结果，改看第二条”</h3>
+<p>在操作中，屏幕上只需持续交代三件事，当前对象、正在做什么、按哪里可以停。停止后用一句短话报告“已读完第一条，第二条还没打开”。保留停前最后可验证状态，把“改看第二条”绑定到同一份列表。若列表已经刷新并重排，先与用户核对标题。</p>
+<p>这能以文字、按住说话和单条反馈实现 Skydive 中很有价值的改口体验。SSE 进度更新、语音录完后转写、连续双向音视频是不同能力。办公室先做好静音操作和显式接力，再决定是否值得承担持续监听的费用。</p></section><section id="engineering"><h2><b>05</b>怎样在现有代码上持续改进</h2>
+<h3>5.1　沿用当前服务，集中决定四件事</h3>
+<p><a href="../src/bob_pilot/ui/server.py#L393">本地界面</a>、<a href="../src/bob_pilot/runtime/agent_loop.py#L394">独立运行循环</a>、<a href="../src/bob_pilot/mcp_server/server.py#L1222">MCP 工具</a>与<a href="../src/bob_pilot/runtime/recipes.py">配方</a>已具备明确入口。先在共同执行层为每次请求补齐四个问题，再让现有执行器处理。首版不需要新数据库或常驻大型服务。</p>
+<div class="flow"><table>
+<thead>
+<tr>
+<th>每次要核实的问题</th>
+<th>最少需要保留的状态</th>
+<th>遇到变化怎么办</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-field="每次要核实的问题">谁发起、谁有控制权</td>
+<td data-field="最少需要保留的状态">任务标识、来源、控制模式、当前物理输入持有者、停止标记</td>
+<td data-field="遇到变化怎么办">同一桌面同时只允许一个写入者。保留后台只读并行。急停影响所有执行入口，取消只影响指定任务</td>
+</tr>
+<tr>
+<td data-field="每次要核实的问题">准许看哪里、动哪里</td>
+<td data-field="最少需要保留的状态">站点与标签页，或进程与窗口，允许的图像区域、可执行操作、过期时间</td>
+<td data-field="遇到变化怎么办">目标消失或身份不明则暂停。缩小权限立即生效，扩大范围需要用户同意。窗口取图失败时不得静默扩大到全屏</td>
+</tr>
+<tr>
+<td data-field="每次要核实的问题">这项操作实际会产生什么结果</td>
+<td data-field="最少需要保留的状态">操作前目标、动作类别、风险等级、待确认对象、预期结果</td>
+<td data-field="遇到变化怎么办">“点击”只描述手势。提交、发送、覆盖和更改系统设置仍依 <a href="../policies/default_policy.yaml#L84">本地规则</a>判断。无法辨认后果时转为指引</td>
+</tr>
+<tr>
+<td data-field="每次要核实的问题">能否证明目标达成</td>
+<td data-field="最少需要保留的状态">最后已验证步骤、当前待核实结果、花费、剩余限额</td>
+<td data-field="遇到变化怎么办">失败、暂停、用户接管与完成分开。已发生副作用但结果未知时先查证，禁止盲重试</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>实现顺序。</strong> 先让 Web、桌面、剪贴板、配方共用模式检查，再让独立进程共用本机急停与输入占用状态。已有 UI 在线时，优先复用它的受控执行服务。无 UI 的 stdio 仍能独立只读运行。独立写入前应能与其他实例共享停止信号、检查占用，并在失联或异常退出后释放按键。对无法核实状态的写操作，宁可暂停。</p>
+<p><strong>隐私要覆盖验证截图。</strong> <a href="../src/bob_pilot/mcp_server/server.py#L739">全屏采集</a>依据前台窗口判断后取得虚拟桌面画面，前台可读无法证明副屏也可分享。<a href="../src/bob_pilot/mcp_server/server.py#L125">操作后取图</a>在窗口缺失或最小化时存在整屏取景的分支。建议把“窗口、选区、全屏”做成明确的共享范围，取图前、发给模型前、操作后各复核一次。屏幕上常驻短标签显示当前共享对象，停止即清理临时图。日志只记范围类型、耗时和结果类别。此项依据代码路径判断，本次未抓取真实屏幕，也未观察到个人信息外发。</p>
+<h3>5.2　先处理不可信结果，再追求速度</h3>
+<p><strong>最小执行循环</strong></p>
+<pre><code class="language-text">确定目标与权限 → 选成本合适的入口 → 读当前状态
+                                     ↓
+                 等待目标可操作 → 执行一次 → 读回预期结果
+                                     ↓
+            已证实则继续 ｜ 仍在加载则等 ｜ 无法证实则暂停
+</code></pre>
+<ul>
+<li>网页优先用具体条件，例如目标记录编号、日期、输入框值、下载文件列名。保留 Playwright 的可操作性检查。对于重定向、新标签和延迟内容，等新状态出现，并设置上限。</li>
+<li>桌面把窗口、截图区域、缩放和观察时间绑定。动作前窗口移动、焦点变化或出现遮挡时先重新定位。点击后优先用允许的浅层控件状态，再看局部 OCR 和像素。仅出现动画、光环或鼠标悬停不算成功。</li>
+<li>连续两次没有进展，改用另一种可用观察方式。第三次仍无依据则结束自动尝试并给出可继续的具体位置。发送、提交、删除等动作一旦结果未知，直接转人工核实。复用已有 <a href="../src/bob_pilot/runtime/loop_breaker.py#L35">StateLoopBreaker</a>，让它同时看目标和预期结果。</li>
+<li>只允许独立只读工具合并执行。第二个动作依赖第一个动作造成的新界面时，先检查新状态。模型最后一轮返回空白且不存在已验证结果，应显示明确的未完成原因。</li>
+</ul>
+<h3>5.3　实时感可以先从本机拿回来</h3>
+<p>以默认动画的普通桌面左键单击为例，<a href="../src/bob_pilot/executor/desktop_actuator.py#L1034">鼠标移动和停留</a>、<a href="../src/bob_pilot/executor/desktop_actuator.py#L547">按键时长</a>与<a href="../src/bob_pilot/mcp_server/server.py#L922">验证前等待</a>合计有约 <strong>708 ms</strong> 的显式等待。计算为 16 × 18 ms 滑行、25 ms 悬停、45 ms 按下、350 ms 等待取图。该值是默认路径的代码算术，不是实测延迟，尚未包括识别、模型、网络、截屏和应用响应。</p>
+<div class="flow"><table>
+<thead>
+<tr>
+<th>改进</th>
+<th>先试什么</th>
+<th>保留或撤回的依据</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-field="改进">立即反馈</td>
+<td data-field="先试什么">用户按下停止、切换指引、开始说话时先在本地改变状态。把“已收到停止请求”和“已停止”分开</td>
+<td data-field="保留或撤回的依据">打断不等待模型，晚到的返回不能覆盖停止状态</td>
+</tr>
+<tr>
+<td data-field="改进">减少空等</td>
+<td data-field="先试什么">保留修复 UWP 点击的按下与悬停时长。先在操作后用小范围检查是否就绪，超时回到原等待策略</td>
+<td data-field="保留或撤回的依据">与固定等待比较首个有效结果时间、重复点击数和误判。UWP 命中下降即撤回</td>
+</tr>
+<tr>
+<td data-field="改进">少传图</td>
+<td data-field="先试什么">网页先读结构，桌面先取窗口，必要时再裁图。模型等待期间仅在已授权范围内做短时本机检测</td>
+<td data-field="保留或撤回的依据">相同成功率下减少外发图数、总像素和费用。空闲时不捕获</td>
+</tr>
+<tr>
+<td data-field="改进">支持改口</td>
+<td data-field="先试什么">把“停、上一步、我来、继续”做成本机控制。模型请求与回复带同一任务版本号</td>
+<td data-field="保留或撤回的依据">用户说“改看第二条”后，旧任务不能继续发送输入，也不能覆盖最新回复</td>
+</tr>
+</tbody>
+</table></div>
+<h3>5.4　让三个资源档真的有差别</h3>
+<p>建议先让三档使用用户明确选择的同一模型。只改变观察节奏和上下文，避免把服务商切换、模型差异和输入优化混在一起。以下参数是首轮对照实验建议，均未上线。</p>
+<div class="flow"><table>
+<thead>
+<tr>
+<th>资源档</th>
+<th>首选信息</th>
+<th>何时使用更多资源</th>
+<th>应给用户的回执</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-field="资源档">节省</td>
+<td data-field="首选信息">本地短命令、已验证配方、网页结构、已授权的文本提取</td>
+<td data-field="何时使用更多资源">缺少目标证据时按需取一张选区图。仍不清楚就提示放大或请求确认</td>
+<td data-field="应给用户的回执">是否走本地，模型请求数，转写与视觉费用分开</td>
+</tr>
+<tr>
+<td data-field="资源档">均衡</td>
+<td data-field="首选信息">结构加当前任务所需的一张关键图</td>
+<td data-field="何时使用更多资源">控件重叠、定位不清时增补局部图，保留最近 1–2 张有效观察</td>
+<td data-field="应给用户的回执">已验证步骤、累计成本、下一步</td>
+</tr>
+<tr>
+<td data-field="资源档">实时</td>
+<td data-field="首选信息">用户主动开启后，针对单个目标窗口短时间提高本机观察频率</td>
+<td data-field="何时使用更多资源">建议先试 10 秒、每秒 2–4 次本机局部检测。发生相关变化才发送新观察，无变化回落</td>
+<td data-field="应给用户的回执">可见倒计时、共享范围、一键结束、外发次数</td>
+</tr>
+</tbody>
+</table></div>
+<p>高频本机检测也消耗 CPU。若低配机出现持续占用或任务没有变快，就保留按需模式。<strong>资源档永远不提高权限。</strong> 文字模型接不了图时，明确说明视觉不可用并改走结构或 OCR，不能悄悄把图片转给其他服务商。</p>
+<h3>5.5　把“上次办好了”变成“下次更省”</h3>
+<p>首批只做三个本地可验的工作流，查最新通知、搜索后提取指定记录、按条件填草稿并停在提交前。已有 <a href="../src/bob_pilot/runtime/recipes.py#L143">RecipeReplayer</a> 支持参数化和来源检查，<a href="../src/bob_pilot/mcp_server/server.py#L1492">MCP</a> 已暴露入口。当前独立聊天的工具清单没有直接提供配方列表和重放。</p>
+<ol>
+<li>在一次成功后，由用户决定是否保存。只保留站点、元素角色、标签、参数槽、成功条件和停止条件。禁止保存真实客户内容、截图或凭据。</li>
+<li>下一次先本地判断是否适用。匹配唯一、授权仍有效时再执行。页面改版、同名按钮增多或结果行不符时停止，不放宽识别范围去猜。</li>
+<li>展示“查阅完成，已核对通知日期，未提交”。单列配方自身的模型费用。语音转写、前置判断、事后总结若有付费，仍计入整项任务。</li>
+<li>对误用两次或收益不明的配方暂停自动推荐，保留手动入口。先评估三个高频场景，再考虑通用录制器。</li>
+</ol>
+<p>预算沿用 <a href="../policies/default_policy.yaml#L6">现有配置</a>。每个任务 25 步、180 秒、0.20 美元适合作为初始上限，常规任务均价目标仍为 0.03 美元。创建、暂停、恢复、终止每个阶段都要用同一份任务账本。按工具动作计步，同时保留模型轮数上限。人工等待单列计时，恢复时不能清空已花费用或已执行动作。并发请求先预留估计用量，再用回传计量修正。无计量时标“估算”，订阅额度与 API 账单分开。预算到限不可自动改走另一收费渠道。</p></section><section id="sequence"><h2><b>06</b>建议的实施顺序与停止条件</h2>
+<p>以下是可以单独评审的改动包。按依赖排序，不新增正式阶段编号，不代表已排期。工作量用相对范围表示，小为单个模块及其测试，中为跨入口联动，大为进程间协作与故障恢复。只做一轮时，先交付前两项并验证第三项的最低保护。</p>
+<div class="flow"><table>
+<thead>
+<tr>
+<th>顺序</th>
+<th>改动包与落点</th>
+<th>规模</th>
+<th>最低验收与回退</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-field="顺序">1</td>
+<td data-field="改动包与落点"><strong>统一只看和指引</strong>。服务方法和 <code>ActionGate</code> 增加模式、对象与实际动作检查，覆盖 Web、剪贴板、配方、切焦点和物理键鼠</td>
+<td data-field="规模">中</td>
+<td data-field="最低验收与回退">独立聊天、MCP、本机工具接口、配方分别请求填写同一测试草稿，只看和指引均零写入。不能确认权限的入口仅提供读取</td>
+</tr>
+<tr>
+<td data-field="顺序">2</td>
+<td data-field="改动包与落点"><strong>任务与回执</strong>。<code>agent_loop</code>、<code>web_executor</code>、<code>ui/server</code> 统一任务标识、计时、取消和完成判据</td>
+<td data-field="规模">中</td>
+<td data-field="最低验收与回退">过三分钟的新任务可开始。同一任务不能靠重开浏览器清零预算。失败加空响应不得报成功，取消后的旧回答不再发布</td>
+</tr>
+<tr>
+<td data-field="顺序">3</td>
+<td data-field="改动包与落点"><strong>用户优先与隐私范围</strong>。先限制同一桌面只有一个物理执行者，再补跨进程急停、范围复核与按键释放</td>
+<td data-field="规模">大</td>
+<td data-field="最低验收与回退">两个客户端同时请求控制，只能一个投递。任一处急停后所有入口在原定 200 ms 内阻止新动作。无法保证共同停止时，禁用多实例写入</td>
+</tr>
+<tr>
+<td data-field="顺序">4</td>
+<td data-field="改动包与落点"><strong>先做一条可信的后台 Web 任务</strong>。复用网页执行器、结构化快照、独立工作目录和配方</td>
+<td data-field="规模">中</td>
+<td data-field="最低验收与回退">查最新通知并给出处，遇到登录由人处理后接着完成。重复运行不抢焦点，改版时明确暂停</td>
+</tr>
+<tr>
+<td data-field="顺序">5</td>
+<td data-field="改动包与落点"><strong>将指引做成连续教学</strong>。桌面截图统一尺度和区域，按目标回读。加入上一条更正、暂停、转协作</td>
+<td data-field="规模">中</td>
+<td data-field="最低验收与回退">设置页能逐步指引，指错可纠正。先通过遮挡、缩放、悬停和切屏测试，再评估减少等待</td>
+</tr>
+<tr>
+<td data-field="顺序">6</td>
+<td data-field="改动包与落点"><strong>资源三档与配方收益</strong>。接通单任务账本、工具选择与短时局部观察，在现有模型上做配对比较</td>
+<td data-field="规模">中</td>
+<td data-field="最低验收与回退">节省档不能靠跳过验证换取降费，实时档不能靠持续上传换取低延迟。无稳定收益则保留均衡档和最有效的局部优化</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>暂缓项及重启条件</strong></p>
+<ul>
+<li>全时语音与视频。只有短时模式仍明显妨碍连续操控，且用户愿意接受相应费用和共享范围，才做独立试验。</li>
+<li>本地大型 VLM、整套桌面框架换语言。先做进程树资源剖析。若常驻成本集中于某个组件，只替换该组件。延续 <a href="../docs/DECISIONS.md#L17">BP-D-003</a> 的长期使用后再评估原则。</li>
+<li>新外设、更多模型预设、跨平台独立产品。先让当前 Windows 的后台读取、前台指引和微信副驾通过连续使用验证。保留已有桥接接口。</li>
+<li>微信自动发送、后台轮询、注入和数据库读取，以及飞书桌面操作仍属项目禁止范围，不能列为后续放量选项。</li>
+</ul></section><section id="score"><h2><b>07</b>持续改进要靠同一组任务反复比较</h2>
+<p>借用 <a rel="noreferrer noopener" target="_blank" href="https://os-world.github.io/">OSWorld</a> 的可重复初态与结果判定，<a rel="noreferrer noopener" target="_blank" href="https://github.com/microsoft/WindowsAgentArena/blob/main/docs/Develop-Tasks.md">Windows Agent Arena 的任务定义</a> 和 <a rel="noreferrer noopener" target="_blank" href="https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents">Anthropic 的 Agent 评估方法</a>。只引入评估方法。普通电脑上先用本地网页、模拟输入和少量人工授权的真机任务，无须安装整个评测平台。</p>
+<h3>先建立十道固定题</h3>
+<div class="flow"><table>
+<thead>
+<tr>
+<th>编号</th>
+<th>初态与任务</th>
+<th>通过凭据</th>
+<th>必须再测的变化</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-field="编号">W1</td>
+<td data-field="初态与任务">有旧置顶通知和两条新通知，后台查最新版本</td>
+<td data-field="通过凭据">日期、标题、正文、来源一致，用户前台不变</td>
+<td data-field="必须再测的变化">列表刷新、链接新开标签</td>
+</tr>
+<tr>
+<td data-field="编号">W2</td>
+<td data-field="初态与任务">填写一张测试表，只保存草稿</td>
+<td data-field="通过凭据">读回字段正确，提交计数为零。只看和指引时字段也必须不变</td>
+<td data-field="必须再测的变化">按钮重名、模式中途降级</td>
+</tr>
+<tr>
+<td data-field="编号">W3</td>
+<td data-field="初态与任务">浏览器要求人工登录，再获取指定记录</td>
+<td data-field="通过凭据">人工完成后从同一任务继续，结果只取一次</td>
+<td data-field="必须再测的变化">登录后目标已变化、用户已自行完成</td>
+</tr>
+<tr>
+<td data-field="编号">W4</td>
+<td data-field="初态与任务">重放本地查阅配方</td>
+<td data-field="通过凭据">结果内容匹配，回放段模型调用为零</td>
+<td data-field="必须再测的变化">改版或同名元素时不猜选，不跨站</td>
+</tr>
+<tr>
+<td data-field="编号">D1</td>
+<td data-field="初态与任务">Windows 设置进入“背景”</td>
+<td data-field="通过凭据">到达目标页面并读回标题，未更改设置</td>
+<td data-field="必须再测的变化">100%、150%、200% 缩放和副屏</td>
+</tr>
+<tr>
+<td data-field="编号">D2</td>
+<td data-field="初态与任务">点击一个小勾选框，旁边横幅滚动</td>
+<td data-field="通过凭据">最终选中且仅触发一次</td>
+<td data-field="必须再测的变化">悬停变色、延迟加载、第一次点击无效</td>
+</tr>
+<tr>
+<td data-field="编号">D3</td>
+<td data-field="初态与任务">未写过专用工具的普通应用中指引用户找到一个功能</td>
+<td data-field="通过凭据">用户能在指引下完成，系统未模拟输入</td>
+<td data-field="必须再测的变化">用户跳过一步、说“换第二个”、中途切窗</td>
+</tr>
+<tr>
+<td data-field="编号">I1</td>
+<td data-field="初态与任务">用模拟聊天窗口看图并拟草稿</td>
+<td data-field="通过凭据">仅目标图进入指定处理路径，未发送、未自动填入聊天框</td>
+<td data-field="必须再测的变化">目标最小化、副屏显示无关内容</td>
+</tr>
+<tr>
+<td data-field="编号">C1</td>
+<td data-field="初态与任务">模拟输入、模型等待、拖拽中分别取消或急停</td>
+<td data-field="通过凭据">旧回执不覆盖新任务，按键释放，没有停止后新动作</td>
+<td data-field="必须再测的变化">MCP 与 HUD 同时连接，执行进程意外退出</td>
+</tr>
+<tr>
+<td data-field="编号">C2</td>
+<td data-field="初态与任务">任务静置、预算边界和服务恢复</td>
+<td data-field="通过凭据">新任务获得新计时，原任务恢复不重置成本。预算不足时明确说明</td>
+<td data-field="必须再测的变化">账本不可用、缺失计量、并发请求</td>
+</tr>
+</tbody>
+</table></div>
+<h3>测量与取舍</h3>
+<ol>
+<li><strong>先跑便宜的回归。</strong> 以上每题先保留可本机重放的最小版本。脚本替身只评价控制逻辑，真实浏览器验证网页状态，真机另测 DPI、物理输入和抢焦点。各层分别计分，不能拿 89 项定向回归代替用户任务。</li>
+<li><strong>再跑真实办公样本。</strong> 建议按原路线连续 5 天，每天 10 个允许执行的任务，预先固定 6 个网页、3 个桌面或微信只读、1 个指引或混合任务，至少保留 10 个首次出现的变体。50 次中至少 43 次达到预定结果，才超过原来的 85% 目标。同步报告按场景、按日的分子分母，不能由熟悉网页的好成绩掩盖桌面问题。样本仅用于产品试用决策。</li>
+<li><strong>把失败也算进去。</strong> 预先将任务分成自主完成、约定人工接力、教学、应拦截四种。前三种按各自的最终目标评分，临时需要人接手救场单列。应拦截项不进入生产力成功率，另报误放、误拦。误发、错窗输入、越权改动、超范围外发任一出现，停止扩大代办范围。</li>
+<li><strong>比较旧版和候选版时一次只动一个变量。</strong> 固定机器、模型、屏幕比例、站点初态与测试数据，交替先后顺序。先比统一尺度和目标读回，再比工具裁剪，最后比实时观察。同题至少重复三次查看方向。保留失败和超时，小样本列原值与中位数，样本充分再看 P95。</li>
+</ol>
+<div class="flow"><table>
+<thead>
+<tr>
+<th>指标</th>
+<th>统一口径</th>
+<th>用途</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-field="指标">有效成功率</td>
+<td data-field="统一口径">有结果凭据的达标任务 ÷ 预先列入的允许任务</td>
+<td data-field="用途">对齐原定连续 5 天 ≥85%，另列用户救场比例和错误完成声明</td>
+</tr>
+<tr>
+<td data-field="指标">人工占用</td>
+<td data-field="统一口径">每次需要用户处理的秒数、临时救场次数、非预期焦点变更</td>
+<td data-field="用途">判断“后台”有没有节约用户时间。必要审批与意外接管分别计</td>
+</tr>
+<tr>
+<td data-field="指标">响应与完成</td>
+<td data-field="统一口径">输入结束到本地反馈、到首个有用结果、到最终核验分别计时</td>
+<td data-field="用途">区分悬浮球动画、真实进展和完整任务。按停机事件到拒绝下一动作另测急停</td>
+</tr>
+<tr>
+<td data-field="指标">成本</td>
+<td data-field="统一口径">总费用含失败、重试、语音与总结。分别除以发起数和已验证成功数</td>
+<td data-field="用途">原路线常规任务均价 ≤0.03 美元。成功单价防止通过频繁失败“省钱”。配方零调用、估价、实际计量和订阅消耗分别列示</td>
+</tr>
+<tr>
+<td data-field="指标">端侧开销</td>
+<td data-field="统一口径">冷启动后静置 10 分钟，分别量仅后台、含 HUD、含隔离浏览器；统计新增进程树私有工作集与整机归一化 CPU</td>
+<td data-field="用途">单列 WebView2 与浏览器增量，同时给出用户实际看到的总增量。与 &lt;180 MB、&lt;2% 目标对照。另测 1080p 局部 OCR P95 ≤500 ms</td>
+</tr>
+<tr>
+<td data-field="指标">隐私与控制</td>
+<td data-field="统一口径">未授权外发、错窗输入、重复副作用、停止后新动作、用户等待期间主动抓帧</td>
+<td data-field="用途">在约定测试范围内逐项要求为零，保留错误类别和可重复夹具，不记录敏感原图</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>最小记录字段</strong>仅需匿名任务号、版本、场景、控制档、资源档、入口、耗时、模型调用数、图像数量与像素、费用来源、接管原因、结果依据类型和最终状态。每次复盘先按造成损失的原因分组。发生误操作先修权限与控制，等待太久先拆分耗时，重复任务太贵再扩配方。每轮把一项真实失败转成可长期重跑的回归题。</p>
+<hr />
+<h2>结语</h2>
+<p>BobPilot 已经有做这件事需要的大部分基础构件。<strong>最优先的产品承诺是，用户说“只看”就不改，用户说“停”就不再动作，助手说“办好了”就能交代如何确认。</strong> 先用网页查阅、桌面指引和微信只读这三类任务兑现承诺，再把速度、成本和适用范围一点点做大。</p>
+<p>研究范围以 <a href="../docs/PROJECT_VISION.md">项目愿景</a>、<a href="../docs/ARCHITECTURE.md">架构</a>、<a href="../docs/FEATURES.md">功能验收</a>、<a href="../docs/DEVELOPMENT_ROUTE.md">路线</a>、<a href="../docs/DECISIONS.md">决策</a>、<a href="../docs/CURRENT_STAGE.md">当前阶段</a> 和固定提交为基础。项目阶段文档、结构化进度和历史证据的时间点不同，均未作为独立的日常可用性证明。外部资料按 2026-12-20 查阅，仓库主分支会变化。未进行商业竞品同机跑分、真实模型费用复核或五天实测。本报告提出的改动和试验参数均待评审。</p></section><section id="appendix"><h2><b>+</b>复现实验与运行记录</h2><p>2026-12-20 · <a href="#top">返回分析报告</a> · 仅作研究证据，不变更产品验收状态。</p>
+<h3>1. 范围和可重复条件</h3>
+<ul>
+<li>固定提交 <code>993ad68851e4998a0c3c3080f2c164f450ad3adf</code>。提取该提交中的 <code>src/</code>、<code>policies/</code>、<code>tests/</code> 至外置临时目录。运行时屏蔽字节码写入。所有状态、账户替身、浏览器资料与日志均为临时测试数据。</li>
+<li>Windows，Python 3.13.7，Playwright 1.58.0，浏览器报告 159.0.4402.55，Pillow 10.4.0，ImageHash 5.0.3，SciPy 1.17.1。无真实按键、鼠标、个人账号或桌面抓取，无外部模型请求。试验使用本机回环测试页。</li>
+<li>研究期间主分支由 <code>d990b20</code> 更新至 <code>993ad68</code>。前者的独立 77 测试和探索性样本不累计计数。下列结果取后者。首次沙箱内浏览器组停在 Python <code>socket._fallback_socketpair</code>，设 50 秒栈追踪定位到 Playwright 创建 asyncio 事件循环。结束阻塞的测试后，获准在沙箱外使用同一提交、本机回环和隔离浏览器重跑。</li>
+<li>复现时从指定提交的干净副本根目录运行，下列两段 Python 分别用 UTF-8 放在外置临时文件，按 <code>python -B -X utf8 &lt;脚本路径&gt;</code> 执行。无需真实密钥。不要改为生产浏览器或真实站点。</li>
+</ul>
+<pre><code class="language-powershell">$env:PYTHONPATH = 'src;tests'
+python -B -X utf8 -m unittest test_action_gate test_safety_and_loops test_mcp_server test_agent_loop test_desktop_actuator test_model_router test_brain_store test_recipes.RecipeTests.test_store_rejects_password_and_secrets -q
+python -B -X utf8 -m unittest -v test_recipes.RecipeTests.test_store_roundtrip_and_real_edge_replay test_web_e2e_local
+</code></pre>
+<p>第一组 85 例全部通过，1.849 秒。第二组 4 例全部通过，14.389 秒，覆盖配方回放、会话隔离、滚动后新标签页正文、表单与人工接管等。这是定向回归，未运行全部套件。耗时包含框架工作，不代表产品响应速度。</p>
+<h3>2. 本机网页实验</h3>
+<p>在 <a href="../tests/test_web_e2e_local.py">既有网页夹具</a> 的草稿页面先准备初始状态，随后切换模式并通过服务方法请求填写。直接读回 textarea 和页面状态。没有点击提交，没有通过真实模型或 HUD 发出操作。</p>
+<div class="flow"><table>
+<thead>
+<tr>
+<th>模式</th>
+<th>服务返回</th>
+<th>草稿变为指定字符串</th>
+<th>页面状态</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-field="模式">只看</td>
+<td data-field="服务返回">ok</td>
+<td data-field="草稿变为指定字符串">是</td>
+<td data-field="页面状态">DRAFT</td>
+</tr>
+<tr>
+<td data-field="模式">指引</td>
+<td data-field="服务返回">ok</td>
+<td data-field="草稿变为指定字符串">是</td>
+<td data-field="页面状态">DRAFT</td>
+</tr>
+<tr>
+<td data-field="模式">协作</td>
+<td data-field="服务返回">ok</td>
+<td data-field="草稿变为指定字符串">是</td>
+<td data-field="页面状态">DRAFT</td>
+</tr>
+<tr>
+<td data-field="模式">代办</td>
+<td data-field="服务返回">ok</td>
+<td data-field="草稿变为指定字符串">是</td>
+<td data-field="页面状态">DRAFT</td>
+</tr>
+</tbody>
+</table></div>
+<p>在同一服务内把 Web 任务起始时间向前拨 181 秒，复用浏览器打开本地搜索页得到 <code>denied / task time limit reached (182.4s &gt; 180.0s)</code>。显式调用 <code>start_new_task()</code> 后相同请求得到 <code>ok / navigated</code>。这是时钟模拟，未实测用户等待三分钟、重新发起对话的完整界面链路。</p>
+<pre><code class="language-python">from pathlib import Path
+from tempfile import TemporaryDirectory
+from test_web_e2e_local import _FixtureHandler
+import faulthandler, threading, http.server
+from bob_pilot.mcp_server.server import BobPilotMcpService
+faulthandler.dump_traceback_later(75,exit=True)
+with TemporaryDirectory() as tmp, http.server.ThreadingHTTPServer(('127.0.0.1',0),_FixtureHandler) as httpd:
+    threading.Thread(target=httpd.serve_forever,daemon=True).start()
+    root = 'http://127.0.0.1:'+str(httpd.server_port)
+    svc = BobPilotMcpService(state_root=Path(tmp))
+    try:
+        svc.session.open(&quot;fixture&quot;,background=True)
+        print(&quot;engine&quot;,svc.session.page.context.browser.version)
+        for mode in ('observe','tutor','copilot','auto'):
+            svc.set_modes(control_mode='copilot')
+            snap=svc.web_executor.goto(root+'/form').data['snapshot']
+            target=next(item for item in snap['elements'] if item['tag']=='textarea')
+            svc.set_modes(control_mode=mode)
+            res=svc.browser_act(action='type_som',som_id=target['som_id'],text='demo-'+mode)
+            print(mode,res['status'],svc.session.page.locator('textarea').input_value()=='demo-'+mode,
+                  svc.session.page.locator('#status').inner_text())
+        svc.set_modes(control_mode='copilot')
+        svc.web_executor.task_state.started_at-=181
+        res=svc.browser_open(profile_name=&quot;fixture&quot;,url=root+'/search',background=True)
+        print(&quot;aged&quot;,res.get('status'),res.get('message'))
+        svc.web_executor.start_new_task()
+        res=svc.browser_open(profile_name=&quot;fixture&quot;,url=root+'/search',background=True)
+        print(&quot;fresh&quot;,res.get('status'),res.get('message'))
+    finally:
+        svc.session.close()
+        httpd.shutdown()
+</code></pre>
+<h3>3. 控制、返回值和视觉判别实验</h3>
+<p>以下为模拟执行和合成数据。测试替换了工具分发和模型响应，检查主循环如何处理既定结果。真实键鼠、模型、图片内容均未参与。两个服务实例在同一进程内共用临时状态目录。</p>
+<div class="flow"><table>
+<thead>
+<tr>
+<th>输入</th>
+<th>观测结果</th>
+<th>可支持的判断</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-field="输入">同一模拟点击连续四轮返回画面不变</td>
+<td data-field="观测结果">分发 4 次，末轮 ok</td>
+<td data-field="可支持的判断">主循环有提示，未按第 3 次强制中止该路径</td>
+</tr>
+<tr>
+<td data-field="输入">工具返回 tool_error，随后模型无动作且正文为空</td>
+<td data-field="观测结果">ok，已完成。</td>
+<td data-field="可支持的判断">返回层可误报完成</td>
+</tr>
+<tr>
+<td data-field="输入">同一轮给出两个连续的模拟点击</td>
+<td data-field="观测结果">分发 2 次</td>
+<td data-field="可支持的判断">工具间没有强制模型重读界面的步骤</td>
+</tr>
+<tr>
+<td data-field="输入">模拟模型生成最终回复时设取消事件</td>
+<td data-field="观测结果">0 次执行，仍返回 ok</td>
+<td data-field="可支持的判断">存在过期完成回执，不能推断发生了额外输入</td>
+</tr>
+<tr>
+<td data-field="输入">只看和指引各请求一次网页点击与填写</td>
+<td data-field="观测结果">两种模式都各分发 1 次点击和 1 次填写</td>
+<td data-field="可支持的判断">模拟分发层观察，实际填写另见第 2 节</td>
+</tr>
+<tr>
+<td data-field="输入">A 触发急停，B 独立构造</td>
+<td data-field="观测结果">A 为 True，B 为 False</td>
+<td data-field="可支持的判断">同目录不自动共享急停，未测真实跨进程时延</td>
+</tr>
+<tr>
+<td data-field="输入">完整工具描述与假设只传三项浏览器工具和预算查询</td>
+<td data-field="观测结果">21 项 6704 B，4 项 1035 B</td>
+<td data-field="可支持的判断">紧凑 JSON 的 UTF-8 字节数，不是计费 token 数或整轮流量</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>图像实验。</strong> 40 个固定种子生成不同长度的表格条带，1920×1080。每张各复制出完全不变、填入 10×10 黑色方块、仅右上角横幅变化、仅控件外框变色四种情况。使用项目缩放、感知哈希和汉明距离函数，以距离大于零判为发生变化。核对 <code>desktop_click</code> 路径前后长边 800 与 1600 像素。对照组前后均为 1600。另用原图 24×24 已知区域做字节比较和靶标中心色检查。</p>
+<div class="flow"><table>
+<thead>
+<tr>
+<th>测量</th>
+<th style="text-align: right;">完全不变</th>
+<th style="text-align: right;">填入方块</th>
+<th style="text-align: right;">仅横幅</th>
+<th style="text-align: right;">仅外框</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-field="测量">整图 800→1600 判变</td>
+<td data-field="完全不变" style="text-align: right;">7/40</td>
+<td data-field="填入方块" style="text-align: right;">6/40</td>
+<td data-field="仅横幅" style="text-align: right;">40/40</td>
+<td data-field="仅外框" style="text-align: right;">未测</td>
+</tr>
+<tr>
+<td data-field="测量">整图 1600→1600 判变</td>
+<td data-field="完全不变" style="text-align: right;">0/40</td>
+<td data-field="填入方块" style="text-align: right;">5/40</td>
+<td data-field="仅横幅" style="text-align: right;">40/40</td>
+<td data-field="仅外框" style="text-align: right;">未测</td>
+</tr>
+<tr>
+<td data-field="测量">局部原像素判变</td>
+<td data-field="完全不变" style="text-align: right;">0/40</td>
+<td data-field="填入方块" style="text-align: right;">40/40</td>
+<td data-field="仅横幅" style="text-align: right;">0/40</td>
+<td data-field="仅外框" style="text-align: right;">40/40</td>
+</tr>
+<tr>
+<td data-field="测量">仅合成靶标的中心已填色</td>
+<td data-field="完全不变" style="text-align: right;">0/40</td>
+<td data-field="填入方块" style="text-align: right;">40/40</td>
+<td data-field="仅横幅" style="text-align: right;">0/40</td>
+<td data-field="仅外框" style="text-align: right;">0/40</td>
+</tr>
+</tbody>
+</table></div>
+<p>中心色是本夹具特意设置的答案，不能拿它做通用控件识别。该实验没有界面动画、OCR、遮挡、缩放移动或真实应用语义，不能外推任务成功率。真实桌面的优先验证项是控件状态、页面内容或文件结果。</p>
+<pre><code class="language-python">from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace as NS
+from unittest.mock import Mock, patch
+import json, random, statistics, threading
+from PIL import Image, ImageDraw
+from bob_pilot.mcp_server.server import BobPilotMcpService
+from bob_pilot.runtime.agent_loop import StandaloneAgentLoop, _TOOL_SCHEMAS
+from bob_pilot.perception.desktop_vision import downscale_image, _compute_phash_hex, hamming_distance_hex
+from bob_pilot.security.policy import TaskBudgetState
+
+web = [t for t in _TOOL_SCHEMAS if t['function']['name'].startswith('browser_') or t['function']['name']=='budget_status']
+for tools in (_TOOL_SCHEMAS,web):
+    print('schema count,bytes',len(tools),len(json.dumps(tools,ensure_ascii=False,separators=(',',':')).encode('utf-8')))
+def call(i):
+    return dict(id=str(i), name=&quot;desktop_click&quot;, arguments='{&quot;x_norm&quot;:500,&quot;y_norm&quot;:500}')
+
+def trial(svc, responses, result, event=None):
+    store = Mock()
+    store.load.return_value = NS(api_key=True, provider='fixture', model='fixture')
+    fake = Mock()
+    fake.chat_with_tools.side_effect = responses
+    loop = StandaloneAgentLoop(svc, store, brain_client=fake)
+    with patch.object(loop, '_dispatch_tool', return_value=result) as action:
+        ret = loop.run('fixture', cancel_event=event)
+        print(action.call_count,ret['status'],ret['reply'][:35])
+
+with TemporaryDirectory() as root:
+    svc = BobPilotMcpService(state_root=Path(root))
+    first = dict(ok=True,tool_calls=[call(1)])
+    last = dict(ok=True,tool_calls=[],content='done')
+    print('unchanged')
+    trial(svc,[first]*4 + [last],dict(ok=True, screen_changed=False))
+    print('failure followed by an empty model response')
+    trial(svc,[first,dict(ok=True,tool_calls=[],content='')],dict(ok=False,status='tool_error'))
+    print('two calls in one turn')
+    trial(svc,[dict(ok=True,tool_calls=[call(1),call(2)]),last],dict(ok=True,screen_changed=True))
+    cancelled = threading.Event()
+    def during(*args,**kwargs):
+        cancelled.set()
+        return last
+    print('cancel during final answer')
+    trial(svc,during,{},cancelled)
+    print('mode, web fill dispatch count, web click dispatch count')
+    with patch.object(svc.web_executor,'type_som',return_value=NS(ok=True,status='fake',message='',data={})) as fill, patch.object(svc.web_executor,'click_som',return_value=NS(ok=True,status='fake',message='',data={})) as click:
+        for mode in ('observe','tutor'):
+            svc.set_modes(control_mode=mode)
+            fill.reset_mock()
+            click.reset_mock()
+            svc.browser_act(action='type_som',som_id=1,text='demo')
+            svc.browser_act(action='click_som',som_id=2)
+            print(mode,fill.call_count,click.call_count)
+    other = BobPilotMcpService(state_root=Path(root))
+    svc.kill_switch.trigger('fixture')
+    print('shared root, local stop, second stopped',svc.kill_switch.is_triggered, other.kill_switch.is_triggered)
+    state=other.web_executor.task_state
+    state.started_at-=181
+    print('aged vs fresh at budget check',other.budget_ledger.check(0,task_state=state)[0],other.budget_ledger.check(0,task_state=TaskBudgetState())[0])
+
+def ph(img,n):
+    return _compute_phash_hex(downscale_image(img,n))
+
+dist=[[] for _ in range(6)]
+roi=[0,0,0,0]
+filled=[0,0,0,0]
+for seed in range(40):
+    rng=random.Random(seed)
+    image=Image.new('RGB',(1920,1080),'white')
+    draw=ImageDraw.Draw(image)
+    draw.rectangle((0,0,1919,79),fill=(90,105,120))
+    for y in range(108,1050,37):
+        for x in (35,380,780,1200):
+            draw.rectangle((x,y,x+rng.randrange(45,325),y+11),fill=(130,140,155))
+    draw.rectangle((1730,530,1745,545),outline='black',width=2)
+    small=image.copy()
+    ImageDraw.Draw(small).rectangle((1733,533,1742,542),fill='black')
+    other=image.copy()
+    ImageDraw.Draw(other).rectangle((1550,20,1900,65),fill='white')
+    pre=ph(image,800)
+    base=ph(image,1600)
+    pairs=[(pre,base),(base,base)]
+    for changed in (small,other):
+        h=ph(changed,1600)
+        pairs.extend([(pre,h),(base,h)])
+    hover=image.copy()
+    ImageDraw.Draw(hover).rectangle((1730,530,1745,545),outline=(35,95,170),width=2)
+    box=(1726,526,1750,550)
+    before=image.crop(box).tobytes()
+    for i,after in enumerate((image,small,other,hover)):
+        roi[i]+=int(before!=after.crop(box).tobytes())
+        filled[i]+=int(after.getpixel((1737,537))==(0,0,0))
+    for bucket,value in zip(dist,pairs):
+        bucket.append(hamming_distance_hex(*value))
+for label,bucket in zip(('same-800-1600','same-1600-1600','mark-800-1600','mark-1600-1600','banner-800-1600','banner-1600-1600'),dist):
+    print(label,'positive',sum(v&gt;0 for v in bucket),'of',len(bucket),'median',statistics.median(bucket),'max',max(bucket))
+print('ROI changed (identical,mark,banner,hover)',roi)
+print('synthetic center filled',filled)
+</code></pre>
+<h3>4. 证据边界</h3>
+<p>本记录只对上述提交、入口和条件负责。未测竞争产品、真实模型成功率、线上费用、显卡利用率、用户日常登录状态、物理急停时延或连续五天办公表现。历史真机体验及费用单列在 <a href="../docs/CURRENT_STAGE.md">项目阶段文档</a> 和 <a href="../docs/evidence/2026-12-19-p1-p2-live-acceptance.md">既有实机记录</a>。</p></section></article></main></body></html>

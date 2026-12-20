@@ -53,6 +53,83 @@ from bob_pilot.security.policy import ActionGate, ActionRequest, BudgetLedger, l
 from bob_pilot.ui.hud_window import stealth_hud_for_capture
 
 
+_OBSERVE_BLOCKED_ACTIONS = frozenset({
+    "browser_open",
+    "browser_goto",
+    "browser_click_som",
+    "browser_type_som",
+    "browser_scroll",
+    "recipe_replay",
+    "clipboard_stage_draft",
+    "desktop_focus_window",
+    "desktop_scroll",
+    "desktop_press_escape",
+    "desktop_click",
+    "desktop_view_click",
+    "desktop_drag",
+    "desktop_type",
+    "desktop_hotkey",
+})
+
+_TUTOR_BLOCKED_ACTIONS = frozenset({
+    "browser_goto",
+    "browser_click_som",
+    "browser_type_som",
+    "browser_scroll",
+    "recipe_replay",
+    "clipboard_stage_draft",
+    "desktop_scroll",
+    "desktop_press_escape",
+    "desktop_drag",
+    "desktop_type",
+    "desktop_hotkey",
+})
+
+
+def _compute_roi_changed(
+    pre_png: bytes,
+    post_png: bytes,
+    x_norm: float,
+    y_norm: float,
+    *,
+    radius_px: int = 24,
+) -> bool | None:
+    """Compare a local ROI box around (x_norm, y_norm) between same-scale pre/post PNG captures."""
+    if not pre_png or not post_png:
+        return None
+    try:
+        import io
+
+        from PIL import Image, ImageChops
+
+        pre_img = Image.open(io.BytesIO(pre_png)).convert("RGB")
+        post_img = Image.open(io.BytesIO(post_png)).convert("RGB")
+        if pre_img.size != post_img.size:
+            return True
+        w, h = pre_img.size
+        cx = max(0, min(w - 1, int(round((max(0.0, min(1000.0, float(x_norm))) / 1000.0) * w))))
+        cy = max(0, min(h - 1, int(round((max(0.0, min(1000.0, float(y_norm))) / 1000.0) * h))))
+        r = max(4, int(radius_px))
+        box = (max(0, cx - r), max(0, cy - r), min(w, cx + r), min(h, cy + r))
+        if box[2] <= box[0] or box[3] <= box[1]:
+            return None
+        diff = ImageChops.difference(pre_img.crop(box), post_img.crop(box))
+        pixels = list(diff.getdata())
+        if not pixels:
+            return False
+        changed_pixels = 0
+        channel_sum = 0
+        for red, green, blue in pixels:
+            max_ch = red if red >= green and red >= blue else (green if green >= blue else blue)
+            if max_ch >= 15:
+                changed_pixels += 1
+            channel_sum += red + green + blue
+        mean_diff = channel_sum / float(len(pixels) * 3)
+        return changed_pixels >= 12 or mean_diff >= 1.5
+    except Exception:
+        return None
+
+
 def _default_state_root() -> Path:
     env_root = os.environ.get("BOB_PILOT_STATE_DIR")
     if env_root:
@@ -80,7 +157,7 @@ class BobPilotMcpService:
             state_path=self.state_root / "budget_ledger.json",
         )
         self.action_gate = ActionGate(policy=policy_data, budget_ledger=self.budget_ledger)
-        self.kill_switch = KillSwitch()
+        self.kill_switch = KillSwitch(state_path=self.state_root / "kill_switch.json")
         self.audit_logger = AuditLogger(self.state_root / "logs" / "audit.jsonl")
         self.session = BrowserSessionManager(self.state_root)
         self.web_executor = WebExecutor(
@@ -121,6 +198,28 @@ class BobPilotMcpService:
             if rm in {"eco", "balanced", "live"}:
                 self.resource_mode = rm
         return self.get_modes()
+
+    def start_new_task(self) -> None:
+        """Reset per-task step/time/cost bounds without closing the browser or clearing cookies."""
+        self.web_executor.start_new_task()
+
+    def _check_control_mode(self, action: str) -> dict[str, Any] | None:
+        """Enforce control_mode uniformly across web, desktop, clipboard, and recipe channels."""
+        if self.control_mode == "observe" and action in _OBSERVE_BLOCKED_ACTIONS:
+            self.audit_logger.record("control_mode_blocked", mode="observe", action=action)
+            return {
+                "ok": False,
+                "status": "mode_observe_only",
+                "message": "当前处于「只看」模式，已阻止执行操作。可切换至「指引」或「协作」模式。",
+            }
+        if self.control_mode == "tutor" and action in _TUTOR_BLOCKED_ACTIONS:
+            self.audit_logger.record("control_mode_blocked", mode="tutor", action=action)
+            return {
+                "ok": False,
+                "status": "mode_tutor_only",
+                "message": "当前处于「指引」模式，仅允许查看与屏幕高亮指引，未自动执行操作。",
+            }
+        return None
 
     def _capture_for_verify(
         self,
@@ -250,6 +349,9 @@ class BobPilotMcpService:
     ) -> dict[str, Any]:
         if self.kill_switch.is_triggered:
             return {"ok": False, "status": "emergency_stopped", "message": self.kill_switch.reason}
+        mode_err = self._check_control_mode("browser_open")
+        if mode_err is not None:
+            return mode_err
         if self.session.state == SessionState.PAUSED_FOR_HUMAN:
             return {
                 "ok": False,
@@ -294,6 +396,11 @@ class BobPilotMcpService:
                 )
 
         if target_url:
+            if (
+                self.web_executor.task_state.steps == 0
+                and self.web_executor.task_state.elapsed_seconds() >= self.budget_ledger.max_seconds_per_task
+            ):
+                self.web_executor.start_new_task()
             res = self.web_executor.goto(target_url, timeout_ms=timeout_ms)
             return {
                 "ok": res.ok,
@@ -327,6 +434,10 @@ class BobPilotMcpService:
         dy: int = 500,
         human_confirmed: bool = False,
     ) -> dict[str, Any]:
+        if action in {"goto", "click_som", "type_som", "scroll"}:
+            mode_err = self._check_control_mode(f"browser_{action}")
+            if mode_err is not None:
+                return mode_err
         if action == "goto":
             res = self.web_executor.goto(url)
         elif action == "click_som" and som_id is not None:
@@ -461,6 +572,9 @@ class BobPilotMcpService:
     def clipboard_stage_draft(self, *, text: str) -> dict[str, Any]:
         if self.kill_switch.is_triggered:
             return {"ok": False, "status": "emergency_stopped", "message": self.kill_switch.reason}
+        mode_err = self._check_control_mode("clipboard_stage_draft")
+        if mode_err is not None:
+            return mode_err
         decision = self.action_gate.evaluate(
             ActionRequest(channel="clipboard", action="clipboard_stage_draft")
         )
@@ -538,6 +652,9 @@ class BobPilotMcpService:
         """Restore and bring a target window to the foreground (gated by ActionGate)."""
         if self.kill_switch.is_triggered:
             return {"ok": False, "status": "emergency_stopped", "message": self.kill_switch.reason}
+        mode_err = self._check_control_mode("desktop_focus_window")
+        if mode_err is not None:
+            return mode_err
         win = get_window_info(int(hwnd))
         if win is None:
             return {"ok": False, "status": "window_not_found", "message": f"Window {hwnd} not found"}
@@ -691,9 +808,10 @@ class BobPilotMcpService:
             if not fres.get("ok"):
                 return fres
             win = get_window_info(win.hwnd) or win
+        pre_png: bytes = b""
         pre_hash = ""
         try:
-            _, pre_hash, _, _ = self._capture_for_verify(win.hwnd, max_long_edge=800)
+            pre_png, pre_hash, _, _ = self._capture_for_verify(win.hwnd, max_long_edge=1600)
         except Exception:
             pass
         res = self.desktop_actuator.move_and_click(
@@ -705,6 +823,7 @@ class BobPilotMcpService:
         )
         new_fg: DesktopWindowInfo | None = None
         diff_dist: int | None = None
+        roi_changed: bool | None = None
         if res.get("ok"):
             time.sleep(0.35)
             new_fg = get_window_info(None)
@@ -717,6 +836,8 @@ class BobPilotMcpService:
                     self._last_desktop_capture = (post_win, post_png)
                 if pre_hash:
                     diff_dist = hamming_distance_hex(pre_hash, post_hash)
+                if pre_png:
+                    roi_changed = _compute_roi_changed(pre_png, post_png, x_norm, y_norm)
             except Exception:
                 pass
         self.audit_logger.record(
@@ -728,11 +849,13 @@ class BobPilotMcpService:
             ok=res.get("ok"),
             status=res.get("status"),
             diff_distance=diff_dist,
+            roi_changed=roi_changed,
         )
         out_res = {**res, "new_foreground": new_fg.to_dict() if new_fg else None}
         if diff_dist is not None:
             out_res["diff_distance"] = diff_dist
             out_res["screen_changed"] = diff_dist > 0
+            out_res["roi_changed"] = roi_changed
             out_res["post_capture_attached"] = self._last_action_capture_png is not None
         return out_res
 
@@ -902,9 +1025,10 @@ class BobPilotMcpService:
             win = get_window_info(win.hwnd) or win
             rect = win.bbox
 
+        pre_png: bytes = b""
         pre_hash = ""
         try:
-            _, pre_hash, _, _ = self._capture_for_verify(target_hwnd if target_hwnd else None, max_long_edge=800)
+            pre_png, pre_hash, _, _ = self._capture_for_verify(target_hwnd if target_hwnd else None, max_long_edge=1600)
         except Exception:
             pass
 
@@ -918,6 +1042,7 @@ class BobPilotMcpService:
         )
         new_fg: DesktopWindowInfo | None = None
         diff_dist: int | None = None
+        roi_changed: bool | None = None
         if res.get("ok"):
             time.sleep(0.35)
             new_fg = get_window_info(None)
@@ -931,6 +1056,8 @@ class BobPilotMcpService:
                     self._last_screen_capture = (post_bbox, post_png, post_hash)
                 if pre_hash:
                     diff_dist = hamming_distance_hex(pre_hash, post_hash)
+                if pre_png:
+                    roi_changed = _compute_roi_changed(pre_png, post_png, x_norm, y_norm)
             except Exception:
                 pass
         self.audit_logger.record(
@@ -943,11 +1070,13 @@ class BobPilotMcpService:
             ok=res.get("ok"),
             status=res.get("status"),
             diff_distance=diff_dist,
+            roi_changed=roi_changed,
         )
         out_res = {**res, "new_foreground": new_fg.to_dict() if new_fg else None}
         if diff_dist is not None:
             out_res["diff_distance"] = diff_dist
             out_res["screen_changed"] = diff_dist > 0
+            out_res["roi_changed"] = roi_changed
             out_res["post_capture_attached"] = self._last_action_capture_png is not None
         return out_res
 
@@ -998,7 +1127,7 @@ class BobPilotMcpService:
 
         pre_hash = ""
         try:
-            _, pre_hash, _, _ = self._capture_for_verify(target_hwnd if target_hwnd else None, max_long_edge=800)
+            _, pre_hash, _, _ = self._capture_for_verify(target_hwnd if target_hwnd else None, max_long_edge=1600)
         except Exception:
             pass
         res = self.desktop_actuator.drag_between(target_hwnd, rect, x1_norm, y1_norm, x2_norm, y2_norm)
@@ -1058,7 +1187,7 @@ class BobPilotMcpService:
             win = get_window_info(win.hwnd) or win
         pre_hash = ""
         try:
-            _, pre_hash, _, _ = self._capture_for_verify(win.hwnd, max_long_edge=800)
+            _, pre_hash, _, _ = self._capture_for_verify(win.hwnd, max_long_edge=1600)
         except Exception:
             pass
         res = self.desktop_actuator.type_text(text, target_hwnd=win.hwnd, press_enter=press_enter)
@@ -1118,7 +1247,7 @@ class BobPilotMcpService:
                     return fres
         pre_hash = ""
         try:
-            _, pre_hash, _, _ = self._capture_for_verify(hwnd, max_long_edge=800)
+            _, pre_hash, _, _ = self._capture_for_verify(hwnd, max_long_edge=1600)
         except Exception:
             pass
         res = self.desktop_actuator.press_hotkey(keys, target_hwnd=int(hwnd) if hwnd is not None else None)
@@ -1151,6 +1280,9 @@ class BobPilotMcpService:
         """Smoothly scroll inside a desktop window at normalized coordinates."""
         if self.kill_switch.is_triggered:
             return {"ok": False, "status": "emergency_stopped", "message": self.kill_switch.reason}
+        mode_err = self._check_control_mode("desktop_scroll")
+        if mode_err is not None:
+            return mode_err
         win = get_window_info(int(hwnd))
         if win is None:
             return {"ok": False, "status": "window_not_found", "message": f"Window {hwnd} not found"}
@@ -1177,6 +1309,9 @@ class BobPilotMcpService:
         """Press strictly VK_ESCAPE to dismiss popup image viewers/overlays."""
         if self.kill_switch.is_triggered:
             return {"ok": False, "status": "emergency_stopped", "message": self.kill_switch.reason}
+        mode_err = self._check_control_mode("desktop_press_escape")
+        if mode_err is not None:
+            return mode_err
         win = get_window_info(int(hwnd) if hwnd is not None else None)
         decision = self.action_gate.evaluate(
             ActionRequest(
@@ -1201,6 +1336,9 @@ class BobPilotMcpService:
     def recipe_replay(self, *, recipe_name: str, params_json: str = "{}") -> dict[str, Any]:
         if self.kill_switch.is_triggered:
             return {"ok": False, "status": "emergency_stopped", "message": self.kill_switch.reason}
+        mode_err = self._check_control_mode("recipe_replay")
+        if mode_err is not None:
+            return mode_err
         if not self.session.is_open:
             return {"ok": False, "status": "browser_closed", "message": "Open a browser session before replaying a recipe"}
         try:

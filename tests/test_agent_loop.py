@@ -381,6 +381,111 @@ class AgentLoopTests(unittest.TestCase):
             self.assertFalse(res["ok"])
             self.assertEqual(res["status"], "cancelled")
 
+    def test_cancel_during_llm_call_returns_cancelled(self) -> None:
+        import threading
+
+        with tempfile.TemporaryDirectory() as td:
+            svc = BobPilotMcpService(state_root=Path(td))
+            store = BrainConfigStore(Path(td) / "brain.json")
+            store.update_config(provider="openai", api_key="sk-fake1234567890")
+            ev = threading.Event()
+
+            class _CancellingBrain:
+                def chat_with_tools(self, messages, tools=None, *, image_png_bytes=None):
+                    ev.set()
+                    return {"ok": True, "content": "stale reply", "tool_calls": []}
+
+            res = StandaloneAgentLoop(svc, store, brain_client=_CancellingBrain()).run("测试中断", cancel_event=ev)
+            self.assertFalse(res["ok"])
+            self.assertEqual(res["status"], "cancelled")
+
+    def test_tool_error_with_empty_reply_never_reports_success(self) -> None:
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as td:
+            svc = BobPilotMcpService(state_root=Path(td))
+            store = BrainConfigStore(Path(td) / "brain.json")
+            store.update_config(provider="openai", api_key="sk-fake1234567890")
+            fake = _FakeBrain(
+                [
+                    {"ok": True, "content": "", "tool_calls": [{"id": "e1", "name": "browser_snapshot", "arguments": "{}"}]},
+                    {"ok": True, "content": "", "tool_calls": []},
+                ]
+            )
+            with patch.object(svc, "browser_snapshot", side_effect=RuntimeError("boom")):
+                res = StandaloneAgentLoop(svc, store, brain_client=fake).run("读取网页")
+            self.assertFalse(res["ok"])
+            self.assertEqual(res["status"], "incomplete_after_tool_error")
+            self.assertNotIn("已完成。", res["reply"])
+
+    def test_single_mutating_tool_per_turn_skips_second_write(self) -> None:
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as td:
+            svc = BobPilotMcpService(state_root=Path(td))
+            store = BrainConfigStore(Path(td) / "brain.json")
+            store.update_config(provider="openai", api_key="sk-fake1234567890")
+            fake = _FakeBrain(
+                [
+                    {
+                        "ok": True,
+                        "content": "",
+                        "tool_calls": [
+                            {"id": "c1", "name": "desktop_click", "arguments": '{"x_norm": 100, "y_norm": 100}'},
+                            {"id": "c2", "name": "desktop_click", "arguments": '{"x_norm": 200, "y_norm": 200}'},
+                        ],
+                    },
+                    {"ok": True, "content": "已按单步重新观察。", "tool_calls": []},
+                ]
+            )
+            calls: list[tuple] = []
+
+            def _fake_click(**kw):
+                calls.append((kw["x_norm"], kw["y_norm"]))
+                return {"ok": True, "status": "ok", "screen_changed": True, "roi_changed": True}
+
+            with patch.object(svc, "desktop_click", side_effect=_fake_click):
+                res = StandaloneAgentLoop(svc, store, brain_client=fake).run("连续点击")
+            self.assertTrue(res["ok"])
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(res["tool_events"][1]["status"], "skipped_for_reobserve")
+
+    def test_three_unchanged_clicks_hard_halt(self) -> None:
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as td:
+            svc = BobPilotMcpService(state_root=Path(td))
+            store = BrainConfigStore(Path(td) / "brain.json")
+            store.update_config(provider="openai", api_key="sk-fake1234567890")
+            fake = _FakeBrain(
+                [
+                    {"ok": True, "content": "", "tool_calls": [{"id": "k1", "name": "desktop_click", "arguments": '{"x_norm": 500, "y_norm": 300}'}]},
+                    {"ok": True, "content": "", "tool_calls": [{"id": "k2", "name": "desktop_click", "arguments": '{"x_norm": 500, "y_norm": 300}'}]},
+                    {"ok": True, "content": "", "tool_calls": [{"id": "k3", "name": "desktop_click", "arguments": '{"x_norm": 500, "y_norm": 300}'}]},
+                ]
+            )
+            with patch.object(
+                svc,
+                "desktop_click",
+                return_value={"ok": True, "status": "ok", "screen_changed": False, "roi_changed": False},
+            ):
+                res = StandaloneAgentLoop(svc, store, brain_client=fake).run("点不动")
+            self.assertFalse(res["ok"])
+            self.assertEqual(res["status"], "loop_halted")
+
+    def test_dynamic_tutor_system_prompt(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            svc = BobPilotMcpService(state_root=Path(td))
+            svc.set_modes(control_mode="tutor")
+            store = BrainConfigStore(Path(td) / "brain.json")
+            store.update_config(provider="openai", api_key="sk-fake1234567890")
+            fake = _FakeBrain([{"ok": True, "content": "已标注。", "tool_calls": []}])
+            res = StandaloneAgentLoop(svc, store, brain_client=fake).run("教我点哪里")
+            self.assertTrue(res["ok"])
+            sys_msg = fake.calls[0]["messages"][0]["content"]
+            self.assertIn("control_mode=tutor", sys_msg)
+            self.assertIn("desktop_click", sys_msg)
+
 
 if __name__ == "__main__":
     unittest.main()

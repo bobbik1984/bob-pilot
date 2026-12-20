@@ -11,6 +11,21 @@ from bob_pilot.mcp_server.server import BobPilotMcpService
 from bob_pilot.router.brain_store import BrainClient, BrainConfigStore
 from bob_pilot.security.audit import sanitize_text
 
+_MUTATING_TOOLS = frozenset({
+    "browser_open",
+    "browser_act",
+    "desktop_click",
+    "desktop_view_click",
+    "desktop_drag",
+    "desktop_type",
+    "desktop_hotkey",
+    "desktop_scroll",
+    "desktop_press_escape",
+    "desktop_focus_window",
+    "clipboard_stage_draft",
+    "recipe_replay",
+})
+
 _SYSTEM_PROMPT = (
     "你是 BobPilot，一个通用视觉 Windows 桌面执行助理。"
     "你不是受限于预设接口的脚本机器人：面对换壁纸、调系统设置、整理窗口、操作普通桌面软件等任务时，"
@@ -20,16 +35,35 @@ _SYSTEM_PROMPT = (
     "1) 用 desktop_capture_screen() 看整个屏幕/桌面/任务栏/弹窗（0..1000 全屏归一化坐标），"
     "或先 desktop_list_windows() 再 desktop_capture_window(hwnd=...) 看单个窗口（0..1000 窗口归一化坐标）。"
     "2) 操作 Windows 设置、资源管理器、普通对话框等非微信/非飞书应用时，如果图标或文字位置容易点偏，可先调 desktop_inspect_ui(hwnd=...) 获取精准控件坐标。"
-    "3) desktop_click / desktop_drag / desktop_type / desktop_hotkey / desktop_view_click 执行后会自动附带操作后的最新截图与 screen_changed 标记。"
-    "如果 screen_changed=false，绝对不要原地盲目重复点同一坐标！请改用 desktop_inspect_ui、微调坐标、尝试双击/右键、或改用快捷键（例如 Win+I 打开设置、Tab/Enter 导航）。"
-    "4) 在「指引」(tutor) 模式下，desktop_click 只会在屏幕上画高亮框指引用户点击而不会真正点击，请直接向用户说明你标出了哪里。"
+    "3) desktop_click / desktop_drag / desktop_type / desktop_hotkey / desktop_view_click 执行后会自动附带操作后的最新截图，以及 roi_changed（目标区域是否变化）与 screen_changed（全屏是否变化）标记。"
+    "如果 roi_changed=false 且 screen_changed=false，绝对不要原地盲目重复点同一坐标（连续 3 次无变化会被硬中止）！请改用 desktop_inspect_ui、微调坐标、尝试双击/右键、或改用快捷键（例如 Win+I 打开设置、Tab/Enter 导航）。"
+    "4) 每次状态变更动作后请先重新观察最新画面，不要在同一轮批量发出多个点击或输入。"
     "5) 涉及微信 PC 4.0 时，绝对禁止扫 UIA、禁止 desktop_click/drag/type/key 自动输入或发消息（回复草稿一律用 clipboard_stage_draft）；但允许唤起到前台、只读截屏、局部放大、以及 desktop_view_click 点开缩略图查看大图后按 Esc 关闭。"
     "6) 飞书桌面客户端禁止任何 GUI 操作（请引导走网页版或官方 API）。"
     "7) 如果用户消息已附带清晰截图，直接分析；任务完成后如之前记录了 BobPilot 自身窗口 hwnd，平滑切回再汇报。"
-    "\n网页浏览任务：先 browser_open(url=...)，再 browser_act(action='scroll', dy=1800) 滚动到中后段，"
-    "从 ELEMENTS 里选真实文章链接 som_id 调 browser_act(action='click_som', som_id=...) 点开并汇报标题和主要内容。"
+    "\n网页浏览任务：先 browser_open(url=...)（如用户希望不打扰当前操作可传 background=true），按需 browser_snapshot / browser_act(scroll/click_som/type_som) 完成目标并汇报结果。"
     "请用排版清晰、简洁的中文 Markdown 回复用户。"
 )
+
+
+def _build_system_prompt(control_mode: str, resource_mode: str) -> str:
+    cm = str(control_mode or "copilot").lower()
+    rm = str(resource_mode or "balanced").lower()
+    if cm == "observe":
+        mode_note = (
+            "\n\n【当前运行模式】control_mode=observe（只看）, resource_mode="
+            f"{rm}。\n"
+            "当前处于「只看」(observe)模式：仅可只读观察屏幕、窗口或网页快照，严禁尝试点击、输入、滚动或切换窗口。"
+        )
+    elif cm == "tutor":
+        mode_note = (
+            "\n\n【当前运行模式】control_mode=tutor（指引）, resource_mode="
+            f"{rm}。\n"
+            "当前处于「指引」(tutor)模式：绝对不要只口头描述，必须先看清屏幕坐标后调用 desktop_click(..., target_label=...) 在目标位置画出屏幕高亮指引框，再向用户说明你标出了哪里。"
+        )
+    else:
+        mode_note = f"\n\n【当前运行模式】control_mode={cm}, resource_mode={rm}。"
+    return _SYSTEM_PROMPT + mode_note
 
 _TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
@@ -569,9 +603,14 @@ class StandaloneAgentLoop:
                 "tool_events": [],
             }
 
-        turn_budget = 24 if getattr(self.service, "control_mode", "copilot") == "auto" else self.max_turns
+        if hasattr(self.service, "start_new_task"):
+            self.service.start_new_task()
+
+        control_mode = str(getattr(self.service, "control_mode", "copilot") or "copilot")
+        resource_mode = str(getattr(self.service, "resource_mode", "balanced") or "balanced")
+        turn_budget = 24 if control_mode == "auto" else self.max_turns
         messages: list[dict[str, Any]] = [
-            {"role": "system", "content": _SYSTEM_PROMPT},
+            {"role": "system", "content": _build_system_prompt(control_mode, resource_mode)},
             {"role": "user", "content": text},
         ]
         tool_events: list[dict[str, Any]] = []
@@ -598,6 +637,15 @@ class StandaloneAgentLoop:
                 image_png_bytes=pending_image,
             )
             pending_image = None  # Attach screenshot only once to avoid quadratic token growth.
+            if _is_cancelled():
+                return {"ok": False, "status": "cancelled", "reply": "已按你的指令中断当前任务。", "tool_events": tool_events}
+            if self.service.kill_switch.is_triggered:
+                return {
+                    "ok": False,
+                    "status": "emergency_stopped",
+                    "reply": f"已触发急停（{self.service.kill_switch.reason}），停止后续操作。",
+                    "tool_events": tool_events,
+                }
             if not resp.get("ok"):
                 return {
                     "ok": False,
@@ -608,10 +656,38 @@ class StandaloneAgentLoop:
 
             tool_calls = resp.get("tool_calls") or []
             if not tool_calls:
+                clean_reply = str(resp.get("content", "")).strip()
+                if clean_reply:
+                    return {
+                        "ok": True,
+                        "status": "ok",
+                        "reply": clean_reply,
+                        "provider": resp.get("provider", cfg.provider),
+                        "model": resp.get("model", cfg.model),
+                        "tool_events": tool_events,
+                    }
+                if any(not ev.get("ok") for ev in tool_events):
+                    return {
+                        "ok": False,
+                        "status": "incomplete_after_tool_error",
+                        "reply": "任务未能完成：执行工具时出现错误且模型未返回有效结果。",
+                        "provider": resp.get("provider", cfg.provider),
+                        "model": resp.get("model", cfg.model),
+                        "tool_events": tool_events,
+                    }
+                if not tool_events:
+                    return {
+                        "ok": False,
+                        "status": "empty_reply",
+                        "reply": "模型返回空内容，未完成任务。",
+                        "provider": resp.get("provider", cfg.provider),
+                        "model": resp.get("model", cfg.model),
+                        "tool_events": tool_events,
+                    }
                 return {
                     "ok": True,
                     "status": "ok",
-                    "reply": str(resp.get("content", "")).strip() or "已完成。",
+                    "reply": "已完成。",
                     "provider": resp.get("provider", cfg.provider),
                     "model": resp.get("model", cfg.model),
                     "tool_events": tool_events,
@@ -644,6 +720,7 @@ class StandaloneAgentLoop:
                     assistant_msg["extra_content"] = resp["extra_content"]
                 messages.append(assistant_msg)
 
+            mutating_executed = False
             for tc in tool_calls:
                 if _is_cancelled():
                     return {"ok": False, "status": "cancelled", "reply": "已按你的指令中断当前任务。", "tool_events": tool_events}
@@ -655,6 +732,27 @@ class StandaloneAgentLoop:
                     parsed_args = {}
 
                 action_hint = parsed_args.get("action")
+                is_mutating = tc["name"] in _MUTATING_TOOLS and not (
+                    tc["name"] == "browser_act" and str(action_hint or "") == "capture_roi"
+                )
+                if mutating_executed:
+                    skipped_res = {
+                        "ok": False,
+                        "status": "skipped_for_reobserve",
+                        "message": "本轮已执行状态变更动作，已跳过同轮后续批量调用；请先根据最新画面重新观察后再决定下一步。",
+                    }
+                    ev = {"tool": tc["name"], "ok": False, "status": "skipped_for_reobserve"}
+                    tool_events.append(ev)
+                    _emit_ev({"type": "tool", **ev})
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": tc["id"],
+                            "content": json.dumps(skipped_res, ensure_ascii=False),
+                        }
+                    )
+                    continue
+
                 _emit(
                     f"正在执行 {tc['name']} ({action_hint})..."
                     if action_hint
@@ -664,24 +762,33 @@ class StandaloneAgentLoop:
                     result = self._dispatch_tool(tc["name"], parsed_args)
                 except Exception as exc:
                     result = {"ok": False, "status": "tool_error", "message": sanitize_text(str(exc))}
+                if is_mutating:
+                    mutating_executed = True
                 ev = {"tool": tc["name"], "ok": result.get("ok"), "status": result.get("status", "ok")}
                 tool_events.append(ev)
                 _emit_ev({"type": "tool", **ev})
 
-                # Gentle loop-breaker hint when the exact same action produces no visual change repeatedly.
+                # Loop-breaker: warn on 2nd consecutive unchanged attempt, hard-halt on 3rd.
                 sig = f"{tc['name']}:{json.dumps(parsed_args, sort_keys=True, ensure_ascii=False)}"
-                if result.get("screen_changed") is False:
+                if result.get("screen_changed") is False and result.get("roi_changed") is not True:
                     if sig == last_action_sig:
                         repeat_unchanged_count += 1
                     else:
                         last_action_sig = sig
                         repeat_unchanged_count = 1
-                    if repeat_unchanged_count >= 2:
+                    if repeat_unchanged_count >= 3:
+                        return {
+                            "ok": False,
+                            "status": "loop_halted",
+                            "reply": "连续 3 次相同操作均未引起目标区域或画面变化，已自动停止以防止死循环并保护额度。",
+                            "tool_events": tool_events,
+                        }
+                    if repeat_unchanged_count == 2:
                         result = {
                             **result,
                             "loop_hint": "同一操作连续导致画面无变化，请勿继续重复点同一坐标；请先调 desktop_inspect_ui 检查控件、调整位置、尝试双击或使用键盘快捷键。",
                         }
-                elif result.get("screen_changed") is True:
+                elif result.get("screen_changed") is True or result.get("roi_changed") is True:
                     last_action_sig = ""
                     repeat_unchanged_count = 0
 

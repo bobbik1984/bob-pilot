@@ -482,7 +482,7 @@
 <body>
   <div class="shell">
     <div class="orb-stage pywebview-drag-region">
-      <div id="bob-atom-orb" class="orb" data-state="nap" title="BobPilot">
+      <div id="bob-atom-orb" class="orb" data-state="nap" aria-label="BobPilot">
         <canvas class="orb-fib" aria-hidden="true"></canvas>
       </div>
 
@@ -1066,7 +1066,7 @@
       sendBtn.classList.remove("ready");
       sendBtn.disabled = true;
       isWorking = true;
-      if (modeOpen) { modeOpen = false; document.getElementById("modePopover").classList.remove("open"); }
+      if (modeOpen) { modeOpen = false; document.getElementById("ctxMenu").classList.remove("open"); }
       await showWorking(t("working"));
 
       let finalRes = null;
@@ -1292,10 +1292,14 @@
       else await openFullWindow();
     }
 
+    let lumaInFlight = false;
+    let lastFocusPrefsAt = 0;
+
     async function syncBackdropTheme() {
-      if (themeChoice !== "auto") return;
+      if (themeChoice !== "auto" || lumaInFlight) return;
       const a = pyApi();
       if (!a || typeof a.probe_backdrop_luma !== "function") return;
+      lumaInFlight = true;
       try {
         const res = await a.probe_backdrop_luma();
         if (res && res.ok && (res.suggested_theme === "dark" || res.suggested_theme === "light")) {
@@ -1303,7 +1307,10 @@
             document.documentElement.dataset.theme = res.suggested_theme;
           }
         }
-      } catch (_e) {}
+      } catch (_e) {
+      } finally {
+        lumaInFlight = false;
+      }
     }
 
     async function closeCtxMenu() {
@@ -1328,7 +1335,6 @@
     });
     promptInput.addEventListener("focus", () => setAwake(true));
     promptInput.addEventListener("blur", () => { if (!isWorking && !isRecording && !modeOpen) setAwake(false); });
-    shellEl.addEventListener("mouseenter", () => { syncBackdropTheme(); });
     shellEl.addEventListener("contextmenu", (e) => {
       const sel = window.getSelection ? String(window.getSelection()) : "";
       if (e.target === promptInput && sel) return;
@@ -1339,7 +1345,13 @@
     document.addEventListener("click", (e) => {
       if (modeOpen && !document.getElementById("ctxMenu").contains(e.target)) closeCtxMenu();
     });
-    window.addEventListener("focus", () => { initPrefs(); syncBackdropTheme(); });
+    window.addEventListener("focus", () => {
+      const now = Date.now();
+      if (now - lastFocusPrefsAt > 1500) {
+        lastFocusPrefsAt = now;
+        initPrefs();
+      }
+    });
 
     promptInput.addEventListener("keydown", (e) => {
       if (e.key === "Enter") { e.preventDefault(); sendChat(); }
@@ -1431,9 +1443,8 @@
     };
 
     applyIconsAndI18n();
-    initPrefs().then(() => syncBackdropTheme());
+    initPrefs().then(() => setTimeout(() => { if (themeChoice === "auto") syncBackdropTheme(); }, 900));
     refreshState();
-    setInterval(() => { if (!document.hidden && themeChoice === "auto") syncBackdropTheme(); }, 2500);
   </script>
 </body>
 </html>
