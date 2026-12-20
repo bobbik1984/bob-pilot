@@ -42,24 +42,285 @@ pub fn send_btn_circle(input_w: i32, input_h: i32, scale: f32) -> (f32, f32, f32
     (input_w as f32 - cap_r, cap_r, r)
 }
 
-/// Pure geometry helper: returns `(copy_rect, close_rect)` inside `reply_hwnd` header.
-pub fn reply_header_btn_rects(
+/// Pure helper: compute remaining quota ratio in `[0.0, 1.0]`.
+pub fn quota_remaining_ratio(spend_usd: f64, cap_usd: f64) -> f32 {
+    if !cap_usd.is_finite() || cap_usd <= 0.0 {
+        return 1.0;
+    }
+    let spent = spend_usd.max(0.0);
+    (((cap_usd - spent) / cap_usd) as f32).clamp(0.0, 1.0)
+}
+
+/// Pure geometry helper: returns `(quota_circle, copy_circle, close_circle)` tucked neatly
+/// in the top-right corner of the reply board (each tuple is `(cx, cy, r)`).
+pub fn reply_micro_controls(
     reply_w: i32,
     scale: f32,
-) -> ((i32, i32, i32, i32), (i32, i32, i32, i32)) {
+) -> ((f32, f32, f32), (f32, f32, f32), (f32, f32, f32)) {
     let s = scale.max(0.8);
-    let pad = (10.0 * s).round() as i32;
-    let top = (6.0 * s).round() as i32;
-    let h = (22.0 * s).round() as i32;
-    let x_w = (24.0 * s).round() as i32;
-    let copy_w = (44.0 * s).round() as i32;
-    let gap = (6.0 * s).round() as i32;
+    let r = (9.0 * s).round().max(7.5);
+    let cy = (16.0 * s).round();
+    let pad_r = (11.0 * s).round();
+    let gap = (6.0 * s).round();
 
-    let close_r = reply_w - pad;
-    let close_l = close_r - x_w;
-    let copy_r = close_l - gap;
-    let copy_l = copy_r - copy_w;
-    ((copy_l, top, copy_r, top + h), (close_l, top, close_r, top + h))
+    let close_cx = reply_w as f32 - pad_r - r;
+    let copy_cx = close_cx - r * 2.0 - gap;
+    let quota_cx = copy_cx - r * 2.0 - gap;
+    ((quota_cx, cy, r), (copy_cx, cy, r), (close_cx, cy, r))
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ReplyCardRender {
+    pub scale: f32,
+    pub dark_mode: bool,
+    pub chrome_alpha: f32,
+    pub quota_remaining: f32,
+    pub quota_hovered: bool,
+    pub copy_hovered: bool,
+    pub copied: bool,
+    pub close_hovered: bool,
+    pub show_scroll_thumb: bool,
+    pub scroll_ratio: f32,
+    pub thumb_ratio: f32,
+}
+
+/// Pure software SDF anti-aliased BGRA renderer for the minimalist floating reply board,
+/// smooth rounded border, optional slim scroll thumb, and hover-only top-right micro-controls
+/// (quota remaining progress ring, vector copy icon / checkmark, close `×`).
+pub fn render_reply_card(buf: &mut [u8], w: u32, h: u32, p: ReplyCardRender) {
+    let wi = w as usize;
+    let hi = h as usize;
+    if buf.len() < wi * hi * 4 || wi == 0 || hi == 0 {
+        return;
+    }
+    let s = p.scale.max(0.8);
+    let (bg_r, bg_g, bg_b) = if p.dark_mode {
+        (22.0f32, 27.0f32, 38.0f32)
+    } else {
+        (250.0f32, 252.0f32, 255.0f32)
+    };
+    let (bd_r, bd_g, bd_b) = if p.dark_mode {
+        (72.0f32, 86.0f32, 112.0f32)
+    } else {
+        (186.0f32, 198.0f32, 218.0f32)
+    };
+
+    let wf = w as f32;
+    let hf = h as f32;
+    let corner_r = (14.0 * s).min(wf / 2.0).min(hf / 2.0);
+    let inner_hw = (wf / 2.0 - corner_r).max(0.0);
+    let inner_hh = (hf / 2.0 - corner_r).max(0.0);
+    let cx = wf / 2.0;
+    let cy = hf / 2.0;
+    let stroke_w = 1.0f32;
+    let border_mid = corner_r - 1.0;
+
+    let (quota_c, copy_c, close_c) = reply_micro_controls(w as i32, p.scale);
+    let show_chrome = p.chrome_alpha > 0.02;
+
+    // Backing micro-capsule bounds covering all 3 top-right icons
+    let cap_pad = 3.0 * s;
+    let cap_left = quota_c.0 - quota_c.2 - cap_pad;
+    let cap_right = close_c.0 + close_c.2 + cap_pad;
+    let cap_top = close_c.1 - close_c.2 - cap_pad;
+    let cap_bot = close_c.1 + close_c.2 + cap_pad;
+    let cap_r = (cap_bot - cap_top) / 2.0;
+    let cap_cy = (cap_top + cap_bot) / 2.0;
+    let cap_seg_l = cap_left + cap_r;
+    let cap_seg_r = (cap_right - cap_r).max(cap_seg_l);
+
+    let (cap_bg_r, cap_bg_g, cap_bg_b) = if p.dark_mode {
+        (34.0f32, 42.0f32, 58.0f32)
+    } else {
+        (236.0f32, 241.0f32, 249.0f32)
+    };
+    let (ring_col_r, ring_col_g, ring_col_b) = if p.quota_remaining < 0.10 {
+        (239.0f32, 68.0f32, 68.0f32)
+    } else if p.quota_remaining < 0.25 {
+        (245.0f32, 158.0f32, 11.0f32)
+    } else if p.dark_mode {
+        (96.0f32, 165.0f32, 250.0f32)
+    } else {
+        (37.0f32, 99.0f32, 235.0f32)
+    };
+    let (track_r, track_g, track_b) = if p.dark_mode {
+        (68.0f32, 80.0f32, 102.0f32)
+    } else {
+        (203.0f32, 213.0f32, 225.0f32)
+    };
+    let (ico_r, ico_g, ico_b) = if p.dark_mode {
+        (203.0f32, 213.0f32, 225.0f32)
+    } else {
+        (71.0f32, 85.0f32, 105.0f32)
+    };
+
+    // Optional slim scroll thumb geometry
+    let thumb_w = (3.0 * s).max(2.0);
+    let thumb_right = wf - (4.0 * s);
+    let thumb_left = thumb_right - thumb_w;
+    let track_top = (12.0 * s);
+    let track_bot = (hf - 12.0 * s).max(track_top + 10.0);
+    let track_h = track_bot - track_top;
+    let thumb_h = (track_h * p.thumb_ratio.clamp(0.15, 1.0)).max(16.0);
+    let thumb_top = track_top + (track_h - thumb_h) * p.scroll_ratio.clamp(0.0, 1.0);
+    let thumb_bot = thumb_top + thumb_h;
+
+    let blend_rgb = |r: &mut f32, g: &mut f32, b: &mut f32, sr: f32, sg: f32, sb: f32, a: f32| {
+        let ca = a.clamp(0.0, 1.0);
+        let inv = 1.0 - ca;
+        *r = sr * ca + *r * inv;
+        *g = sg * ca + *g * inv;
+        *b = sb * ca + *b * inv;
+    };
+
+    for py in 0..hi {
+        let fy = py as f32 + 0.5;
+        for px in 0..wi {
+            let fx = px as f32 + 0.5;
+            let mut r = bg_r;
+            let mut g = bg_g;
+            let mut b = bg_b;
+
+            // Smooth rounded card border SDF
+            let qx = (fx - cx).abs() - inner_hw;
+            let qy = (fy - cy).abs() - inner_hh;
+            let sd_corner = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0);
+            let ring_dist = (sd_corner - border_mid).abs() - stroke_w * 0.5;
+            let bd_cov = (0.55 - ring_dist).clamp(0.0, 1.0);
+            if bd_cov > 0.0 {
+                blend_rgb(&mut r, &mut g, &mut b, bd_r, bd_g, bd_b, bd_cov);
+            }
+
+            // Slim translucent scroll thumb (only when overflowing)
+            if p.show_scroll_thumb && fx >= thumb_left - 1.0 && fx <= thumb_right + 1.0 && fy >= thumb_top - 1.0 && fy <= thumb_bot + 1.0 {
+                let tw_r = thumb_w / 2.0;
+                let tx = (thumb_left + thumb_right) / 2.0;
+                let ty = fy.clamp(thumb_top + tw_r, (thumb_bot - tw_r).max(thumb_top + tw_r));
+                let d = ((fx - tx).powi(2) + (fy - ty).powi(2)).sqrt();
+                let cov = (tw_r + 0.5 - d).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    let (tr, tg, tb, ta) = if p.dark_mode {
+                        (148.0, 163.0, 184.0, 0.45)
+                    } else {
+                        (100.0, 116.0, 139.0, 0.35)
+                    };
+                    blend_rgb(&mut r, &mut g, &mut b, tr, tg, tb, cov * ta);
+                }
+            }
+
+            // Hover-only micro-controls in top-right corner
+            if show_chrome && fy >= cap_top - 2.0 && fy <= cap_bot + 2.0 && fx >= cap_left - 2.0 && fx <= cap_right + 2.0 {
+                let cq = fx.clamp(cap_seg_l, cap_seg_r);
+                let cd = ((fx - cq).powi(2) + (fy - cap_cy).powi(2)).sqrt();
+                let cap_cov = (cap_r + 0.5 - cd).clamp(0.0, 1.0);
+                if cap_cov > 0.0 {
+                    blend_rgb(&mut r, &mut g, &mut b, cap_bg_r, cap_bg_g, cap_bg_b, cap_cov * 0.90 * p.chrome_alpha);
+                }
+
+                // 1) Quota progress ring (clockwise from 12 o'clock)
+                let qd = ((fx - quota_c.0).powi(2) + (fy - quota_c.1).powi(2)).sqrt();
+                if qd <= quota_c.2 + 1.0 {
+                    if p.quota_hovered {
+                        let hc = (quota_c.2 + 0.3 - qd).clamp(0.0, 1.0);
+                        blend_rgb(&mut r, &mut g, &mut b, ring_col_r, ring_col_g, ring_col_b, hc * 0.16 * p.chrome_alpha);
+                    }
+                    let ring_r = quota_c.2 * 0.62;
+                    let ring_half_w = (1.15 * s).clamp(1.0, 1.9);
+                    let rd = (qd - ring_r).abs() - ring_half_w;
+                    let rc = (0.55 - rd).clamp(0.0, 1.0);
+                    if rc > 0.0 {
+                        // Angle clockwise starting from 12 o'clock (0, -1) in [0, 1)
+                        let mut ang = (fx - quota_c.0).atan2(-(fy - quota_c.1));
+                        if ang < 0.0 {
+                            ang += std::f32::consts::TAU;
+                        }
+                        let frac = ang / std::f32::consts::TAU;
+                        if frac <= p.quota_remaining {
+                            blend_rgb(&mut r, &mut g, &mut b, ring_col_r, ring_col_g, ring_col_b, rc * p.chrome_alpha);
+                        } else {
+                            blend_rgb(&mut r, &mut g, &mut b, track_r, track_g, track_b, rc * p.chrome_alpha);
+                        }
+                    }
+                }
+
+                // 2) Copy micro-icon (two overlapping squares) or green checkmark
+                let cyd = ((fx - copy_c.0).powi(2) + (fy - copy_c.1).powi(2)).sqrt();
+                if cyd <= copy_c.2 + 1.0 {
+                    if p.copy_hovered || p.copied {
+                        let hc = (copy_c.2 + 0.3 - cyd).clamp(0.0, 1.0);
+                        let (hr, hg, hb) = if p.copied { (34.0, 197.0, 94.0) } else { (59.0, 130.0, 246.0) };
+                        blend_rgb(&mut r, &mut g, &mut b, hr, hg, hb, hc * 0.22 * p.chrome_alpha);
+                    }
+                    let stroke = (0.8 * s).clamp(0.7, 1.3);
+                    let (gr, gg, gb) = if p.copied {
+                        (34.0, 197.0, 94.0)
+                    } else if p.copy_hovered {
+                        (255.0, 255.0, 255.0)
+                    } else {
+                        (ico_r, ico_g, ico_b)
+                    };
+                    if p.copied {
+                        let d1 = dist_to_segment(
+                            fx, fy,
+                            copy_c.0 - copy_c.2 * 0.38, copy_c.1 + copy_c.2 * 0.02,
+                            copy_c.0 - copy_c.2 * 0.08, copy_c.1 + copy_c.2 * 0.34,
+                        );
+                        let d2 = dist_to_segment(
+                            fx, fy,
+                            copy_c.0 - copy_c.2 * 0.08, copy_c.1 + copy_c.2 * 0.34,
+                            copy_c.0 + copy_c.2 * 0.42, copy_c.1 - copy_c.2 * 0.28,
+                        );
+                        let cov = (stroke * 0.8 + 0.55 - d1.min(d2)).clamp(0.0, 1.0);
+                        if cov > 0.0 {
+                            blend_rgb(&mut r, &mut g, &mut b, gr, gg, gb, cov * p.chrome_alpha);
+                        }
+                    } else {
+                        let half = copy_c.2 * 0.32;
+                        let off = copy_c.2 * 0.14;
+                        let box_sd = |cx0: f32, cy0: f32| -> f32 {
+                            let dx = (fx - cx0).abs() - half;
+                            let dy = (fy - cy0).abs() - half;
+                            (dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0)).abs() - stroke * 0.5
+                        };
+                        let d_front = box_sd(copy_c.0 - off * 0.7, copy_c.1 + off * 0.7);
+                        let d_back = box_sd(copy_c.0 + off * 0.9, copy_c.1 - off * 0.9);
+                        let cov = (0.55 - d_front.min(d_back)).clamp(0.0, 1.0);
+                        if cov > 0.0 {
+                            blend_rgb(&mut r, &mut g, &mut b, gr, gg, gb, cov * p.chrome_alpha);
+                        }
+                    }
+                }
+
+                // 3) Close micro-icon (×)
+                let xd = ((fx - close_c.0).powi(2) + (fy - close_c.1).powi(2)).sqrt();
+                if xd <= close_c.2 + 1.0 {
+                    if p.close_hovered {
+                        let hc = (close_c.2 + 0.3 - xd).clamp(0.0, 1.0);
+                        blend_rgb(&mut r, &mut g, &mut b, 220.0, 68.0, 68.0, hc * 0.88 * p.chrome_alpha);
+                    }
+                    let (gr, gg, gb) = if p.close_hovered {
+                        (255.0, 255.0, 255.0)
+                    } else {
+                        (ico_r, ico_g, ico_b)
+                    };
+                    let xh = close_c.2 * 0.32;
+                    let xs = (0.9 * s).clamp(0.8, 1.4);
+                    let d1 = dist_to_segment(fx, fy, close_c.0 - xh, close_c.1 - xh, close_c.0 + xh, close_c.1 + xh);
+                    let d2 = dist_to_segment(fx, fy, close_c.0 - xh, close_c.1 + xh, close_c.0 + xh, close_c.1 - xh);
+                    let cov = (xs * 0.6 + 0.55 - d1.min(d2)).clamp(0.0, 1.0);
+                    if cov > 0.0 {
+                        blend_rgb(&mut r, &mut g, &mut b, gr, gg, gb, cov * p.chrome_alpha);
+                    }
+                }
+            }
+
+            let idx = (py * wi + px) * 4;
+            buf[idx] = b.round().clamp(0.0, 255.0) as u8;
+            buf[idx + 1] = g.round().clamp(0.0, 255.0) as u8;
+            buf[idx + 2] = r.round().clamp(0.0, 255.0) as u8;
+            buf[idx + 3] = 255;
+        }
+    }
 }
 
 #[inline]
@@ -429,7 +690,7 @@ pub fn render_orb_frame(
 pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Result<(), String> {
     use crate::brain::{run_agent_turn, AgentReply, WinHttpTransport};
     use crate::safety::KillSwitch;
-    use crate::state::{load_prefs, save_prefs_patch};
+    use crate::state::{load_prefs, read_budget_status, save_prefs_patch};
     use crate::win32_desktop::{
         ensure_dpi_aware, get_screen_metrics, launch_clean_edge, stage_draft_to_clipboard,
     };
@@ -438,18 +699,18 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
     use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
     use windows_sys::Win32::Graphics::Gdi::{
         BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreatePen,
         CreateRoundRectRgn, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint,
-        FillRect, GetDC, GetStockObject, InvalidateRect, LineTo, MoveToEx, ReleaseDC, RoundRect,
-        SelectObject, SetBkColor, SetBkMode, SetTextColor, SetWindowRgn, UpdateWindow,
+        FillRect, GetDC, IntersectClipRect, InvalidateRect, ReleaseDC, RestoreDC, RoundRect,
+        SaveDC, SelectObject, SetBkColor, SetBkMode, SetTextColor, SetWindowRgn, UpdateWindow,
         AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
-        CLEARTYPE_QUALITY, DIB_RGB_COLORS, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
-        DT_SINGLELINE, DT_VCENTER, HBRUSH, HDC, HFONT, NULL_BRUSH, PAINTSTRUCT, PS_SOLID, SRCCOPY,
-        TRANSPARENT,
+        CLEARTYPE_QUALITY, DIB_RGB_COLORS, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
+        DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, HBRUSH, HDC, HFONT, PAINTSTRUCT,
+        PS_SOLID, SRCCOPY, TRANSPARENT,
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -463,15 +724,14 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW, SetCursor, SetForegroundWindow,
         SetLayeredWindowAttributes, SetTimer, SetWindowDisplayAffinity, SetWindowLongPtrW,
         SetWindowPos, SetWindowTextW, ShowWindow, TrackPopupMenu, TranslateMessage,
-        UpdateLayeredWindow, EN_CHANGE, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY,
-        GWLP_WNDPROC, HWND_TOPMOST, IDC_ARROW, IDC_HAND, LWA_ALPHA, MF_CHECKED, MF_SEPARATOR,
-        MF_STRING, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE,
-        TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, ULW_ALPHA, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
-        WM_APP, WM_CHAR, WM_COMMAND, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DESTROY,
-        WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN,
-        WM_LBUTTONUP, WM_MOUSEMOVE, WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS,
-        WM_SETFONT, WM_TIMER, WNDCLASSW, WS_CHILD, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-        WS_POPUP, WS_VISIBLE, WS_VSCROLL,
+        UpdateLayeredWindow, EN_CHANGE, ES_AUTOHSCROLL, GWLP_WNDPROC, HWND_TOPMOST, IDC_ARROW,
+        IDC_HAND, LWA_ALPHA, MF_CHECKED, MF_SEPARATOR, MF_STRING, MSG, SWP_NOACTIVATE,
+        SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, TPM_LEFTALIGN, TPM_RETURNCMD,
+        TPM_RIGHTBUTTON, ULW_ALPHA, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_CHAR, WM_COMMAND,
+        WM_CTLCOLOREDIT, WM_DESTROY, WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP,
+        WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NULL,
+        WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SETFONT, WM_TIMER, WNDCLASSW,
+        WS_CHILD, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
     };
 
     const TIMER_ANIM: usize = 1;
@@ -512,9 +772,6 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         input_hwnd: HWND,
         edit_hwnd: HWND,
         reply_hwnd: HWND,
-        reply_meta_hwnd: HWND,
-        reply_edit_hwnd: HWND,
-        reply_steps_hwnd: HWND,
         orb_size: u32,
         stage_w: u32,
         stage_h: u32,
@@ -522,6 +779,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         input_h: i32,
         reply_w: i32,
         reply_h: i32,
+        reply_content_h: i32,
+        reply_scroll_y: i32,
         orb_x: i32,
         orb_y: i32,
         dragging: bool,
@@ -533,8 +792,16 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         close_hovered: bool,
         input_active: bool,
         send_hovered: bool,
+        reply_chrome_alpha: f32,
+        quota_hovered: bool,
         copy_hovered: bool,
         reply_close_hovered: bool,
+        copied_until: Option<Instant>,
+        reply_shown_at: Option<Instant>,
+        reply_fade_alpha: f32,
+        last_model: String,
+        quota_spend_usd: f64,
+        quota_cap_usd: f64,
         menu_open: bool,
         poke_at: Option<Instant>,
         last_sim_t: f32,
@@ -669,9 +936,9 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             DeleteObject(st.card_brush);
         }
         let (pill_bg, card_bg, border) = if st.dark_mode {
-            (rgb(24, 30, 42), rgb(24, 29, 40), rgb(78, 92, 118))
+            (rgb(24, 30, 42), rgb(22, 27, 38), rgb(78, 92, 118))
         } else {
-            (rgb(248, 250, 253), rgb(252, 253, 255), rgb(176, 189, 210))
+            (rgb(248, 250, 253), rgb(250, 252, 255), rgb(176, 189, 210))
         };
         st.bg_brush = CreateSolidBrush(pill_bg);
         st.card_brush = CreateSolidBrush(card_bg);
@@ -680,9 +947,42 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         InvalidateRect(st.input_hwnd, std::ptr::null(), 1);
         InvalidateRect(st.edit_hwnd, std::ptr::null(), 1);
         InvalidateRect(st.reply_hwnd, std::ptr::null(), 1);
-        InvalidateRect(st.reply_meta_hwnd, std::ptr::null(), 1);
-        InvalidateRect(st.reply_edit_hwnd, std::ptr::null(), 1);
-        InvalidateRect(st.reply_steps_hwnd, std::ptr::null(), 1);
+    }
+
+    unsafe fn measure_reply_metrics(reply_hwnd: HWND, font_ui: HFONT, text: &str, reply_w: i32, scale: f32) -> (i32, i32) {
+        let s = scale.max(0.8);
+        let pad_x = (16.0 * s).round() as i32;
+        let pad_top = (14.0 * s).round() as i32;
+        let pad_bot = (14.0 * s).round() as i32;
+        let min_h = (52.0 * s).round() as i32;
+        let max_h = (260.0 * s).round() as i32;
+        let avail_w = (reply_w - pad_x * 2 - (4.0 * s).round() as i32).max(60);
+
+        let hdc = GetDC(reply_hwnd);
+        let mut content_h = (22.0 * s).round() as i32;
+        if !hdc.is_null() && !text.trim().is_empty() {
+            let old_font = SelectObject(hdc, font_ui);
+            let normalized = text.replace("\r\n", "\n").replace('\n', "\r\n");
+            let mut tw = wide(&normalized);
+            let tl = tw.len().saturating_sub(1) as i32;
+            let mut calc = RECT { left: 0, top: 0, right: avail_w, bottom: 0 };
+            DrawTextW(hdc, tw.as_mut_ptr(), tl, &mut calc, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT);
+            content_h = (calc.bottom - calc.top).max((20.0 * s).round() as i32);
+            SelectObject(hdc, old_font);
+            ReleaseDC(reply_hwnd, hdc);
+        } else if !hdc.is_null() {
+            ReleaseDC(reply_hwnd, hdc);
+        }
+        let card_h = (content_h + pad_top + pad_bot).clamp(min_h, max_h);
+        (content_h, card_h)
+    }
+
+    unsafe fn apply_reply_region(reply_hwnd: HWND, reply_w: i32, reply_h: i32, scale: f32) {
+        let d = (28.0 * scale.max(0.8)).round() as i32;
+        let card_rgn = CreateRoundRectRgn(0, 0, reply_w + 1, reply_h + 1, d, d);
+        if !card_rgn.is_null() {
+            SetWindowRgn(reply_hwnd, card_rgn, 1);
+        }
     }
 
     unsafe fn submit_prompt(prompt: String) {
@@ -1110,132 +1410,201 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 let hdc = BeginPaint(hwnd, &mut ps);
                 let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
                 GetClientRect(hwnd, &mut rc);
-                HUD_STATE.with(|cell| {
-                    let Ok(b) = cell.try_borrow() else { return; };
-                    let Some(st) = b.as_ref() else { return; };
-                    FillRect(hdc, &rc, st.card_brush);
-
-                    let d = (28.0 * st.scale).round() as i32;
-                    let border_col = if st.dark_mode { rgb(72, 86, 112) } else { rgb(186, 198, 218) };
-                    let pen = CreatePen(PS_SOLID as i32, 1, border_col);
-                    let null_br = GetStockObject(NULL_BRUSH as i32);
-                    let op = SelectObject(hdc, pen);
-                    let ob = SelectObject(hdc, null_br);
-                    RoundRect(hdc, 0, 0, rc.right, rc.bottom, d, d);
-                    SelectObject(hdc, ob);
-                    SelectObject(hdc, op);
-                    DeleteObject(pen);
-
-                    // Header hairline divider
-                    let div_y = (34.0 * st.scale).round() as i32;
-                    let div_col = if st.dark_mode { rgb(46, 56, 74) } else { rgb(222, 229, 240) };
-                    let div_pen = CreatePen(PS_SOLID as i32, 1, div_col);
-                    let odp = SelectObject(hdc, div_pen);
-                    MoveToEx(hdc, (10.0 * st.scale).round() as i32, div_y, std::ptr::null_mut());
-                    LineTo(hdc, rc.right - (10.0 * st.scale).round() as i32, div_y);
-                    SelectObject(hdc, odp);
-                    DeleteObject(div_pen);
-
-                    let (copy_r, close_r) = reply_header_btn_rects(st.reply_w, st.scale);
-                    let draw_flat_pill = |rect: (i32, i32, i32, i32), label: &str, fill: COLORREF, fg: COLORREF| {
-                        let br = CreateSolidBrush(fill);
-                        let pn = CreatePen(PS_SOLID as i32, 1, fill);
-                        let p0 = SelectObject(hdc, pn);
-                        let b0 = SelectObject(hdc, br);
-                        RoundRect(hdc, rect.0, rect.1, rect.2, rect.3, 12, 12);
-                        SelectObject(hdc, b0);
-                        SelectObject(hdc, p0);
-                        DeleteObject(br);
-                        DeleteObject(pn);
-
-                        let mut tr = RECT { left: rect.0, top: rect.1, right: rect.2, bottom: rect.3 };
-                        let of = SelectObject(hdc, st.font_small);
-                        SetBkMode(hdc, TRANSPARENT as i32);
-                        SetTextColor(hdc, fg);
-                        let mut lw = wide(label);
-                        let ll = lw.len().saturating_sub(1) as i32;
-                        DrawTextW(hdc, lw.as_mut_ptr(), ll, &mut tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-                        SelectObject(hdc, of);
-                    };
-
-                    let (copy_bg, copy_fg) = if st.copy_hovered {
-                        (rgb(59, 130, 246), rgb(255, 255, 255))
-                    } else if st.dark_mode {
-                        (rgb(40, 50, 68), rgb(203, 213, 225))
+                let w = (rc.right - rc.left).max(0) as u32;
+                let h = (rc.bottom - rc.top).max(0) as u32;
+                let snap = HUD_STATE.with(|cell| {
+                    let b = cell.try_borrow().ok()?;
+                    let st = b.as_ref()?;
+                    let s = st.scale.max(0.8);
+                    let pad_top = (14.0 * s).round() as i32;
+                    let pad_bot = (14.0 * s).round() as i32;
+                    let view_h = (h as i32 - pad_top - pad_bot).max(16);
+                    let max_scroll = (st.reply_content_h - view_h).max(0);
+                    let show_thumb = max_scroll > 2;
+                    let scroll_ratio = if max_scroll > 0 {
+                        (st.reply_scroll_y as f32 / max_scroll as f32).clamp(0.0, 1.0)
                     } else {
-                        (rgb(232, 238, 246), rgb(51, 65, 85))
+                        0.0
                     };
-                    let (close_bg, close_fg) = if st.reply_close_hovered {
-                        (rgb(220, 68, 68), rgb(255, 255, 255))
-                    } else if st.dark_mode {
-                        (rgb(40, 50, 68), rgb(203, 213, 225))
+                    let thumb_ratio = if st.reply_content_h > 0 {
+                        (view_h as f32 / st.reply_content_h as f32).clamp(0.15, 1.0)
                     } else {
-                        (rgb(232, 238, 246), rgb(51, 65, 85))
+                        1.0
                     };
-                    draw_flat_pill(copy_r, "复制", copy_bg, copy_fg);
-                    draw_flat_pill(close_r, "×", close_bg, close_fg);
+                    let copied = st.copied_until.map(|t| Instant::now() < t).unwrap_or(false);
+                    let rem = quota_remaining_ratio(st.quota_spend_usd, st.quota_cap_usd);
+                    let pct = (rem * 100.0).round() as i32;
+                    let detail = if st.last_model.is_empty() {
+                        format!("${:.2} / ${:.0} ({pct}%)", st.quota_spend_usd, st.quota_cap_usd)
+                    } else {
+                        format!("{} · ${:.2}/${:.0} ({pct}%)", st.last_model, st.quota_spend_usd, st.quota_cap_usd)
+                    };
+                    Some((
+                        ReplyCardRender {
+                            scale: st.scale,
+                            dark_mode: st.dark_mode,
+                            chrome_alpha: st.reply_chrome_alpha,
+                            quota_remaining: rem,
+                            quota_hovered: st.quota_hovered,
+                            copy_hovered: st.copy_hovered,
+                            copied,
+                            close_hovered: st.reply_close_hovered,
+                            show_scroll_thumb: show_thumb,
+                            scroll_ratio,
+                            thumb_ratio,
+                        },
+                        st.last_reply_text.clone(),
+                        st.reply_scroll_y,
+                        st.font_ui,
+                        st.font_small,
+                        detail,
+                    ))
                 });
+                if w > 0 && h > 0 {
+                    if let Some((p, body_raw, scroll_y, font_ui, font_small, quota_detail)) = snap {
+                        let mut buf = vec![0u8; (w * h * 4) as usize];
+                        render_reply_card(&mut buf, w, h, p);
+                        let mem_dc = CreateCompatibleDC(hdc);
+                        let bmi = BITMAPINFO {
+                            bmiHeader: BITMAPINFOHEADER {
+                                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                                biWidth: w as i32,
+                                biHeight: -(h as i32),
+                                biPlanes: 1,
+                                biBitCount: 32,
+                                biCompression: BI_RGB,
+                                biSizeImage: 0,
+                                biXPelsPerMeter: 0,
+                                biYPelsPerMeter: 0,
+                                biClrUsed: 0,
+                                biClrImportant: 0,
+                            },
+                            bmiColors: [std::mem::zeroed(); 1],
+                        };
+                        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+                        let hbm = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+                        if !hbm.is_null() && !bits.is_null() {
+                            let old = SelectObject(mem_dc, hbm);
+                            std::ptr::copy_nonoverlapping(buf.as_ptr(), bits as *mut u8, buf.len());
+                            BitBlt(hdc, 0, 0, w as i32, h as i32, mem_dc, 0, 0, SRCCOPY);
+                            SelectObject(mem_dc, old);
+                            DeleteObject(hbm);
+                        }
+                        DeleteDC(mem_dc);
+
+                        // Pure answer text clipped cleanly to viewport
+                        let s = p.scale.max(0.8);
+                        let pad_x = (16.0 * s).round() as i32;
+                        let pad_top = (14.0 * s).round() as i32;
+                        let pad_bot = (14.0 * s).round() as i32;
+                        let saved = SaveDC(hdc);
+                        IntersectClipRect(hdc, pad_x, pad_top, w as i32 - pad_x, h as i32 - pad_bot);
+                        let old_font = SelectObject(hdc, font_ui);
+                        SetBkMode(hdc, TRANSPARENT as i32);
+                        SetTextColor(hdc, if p.dark_mode { rgb(238, 243, 252) } else { rgb(18, 24, 38) });
+                        let normalized = body_raw.replace("\r\n", "\n").replace('\n', "\r\n");
+                        let mut tw = wide(&normalized);
+                        let tl = tw.len().saturating_sub(1) as i32;
+                        let mut tr = RECT {
+                            left: pad_x,
+                            top: pad_top - scroll_y,
+                            right: w as i32 - pad_x - (4.0 * s).round() as i32,
+                            bottom: h as i32 - pad_bot + scroll_y + 4096,
+                        };
+                        DrawTextW(hdc, tw.as_mut_ptr(), tl, &mut tr, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
+                        SelectObject(hdc, old_font);
+                        RestoreDC(hdc, saved);
+
+                        // Quota hover detail badge (shown ONLY while hovering the ring icon)
+                        if p.chrome_alpha > 0.25 && p.quota_hovered {
+                            let (quota_c, _, _) = reply_micro_controls(w as i32, p.scale);
+                            let of = SelectObject(hdc, font_small);
+                            let mut dw = wide(&quota_detail);
+                            let dl = dw.len().saturating_sub(1) as i32;
+                            let mut calc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                            DrawTextW(hdc, dw.as_mut_ptr(), dl, &mut calc, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT);
+                            let bw = (calc.right - calc.left) + (14.0 * s).round() as i32;
+                            let bh = (20.0 * s).round() as i32;
+                            let bx_r = (quota_c.0 - quota_c.2 - (7.0 * s)).round() as i32;
+                            let bx_l = (bx_r - bw).max((8.0 * s).round() as i32);
+                            let by_t = (quota_c.1 - bh as f32 / 2.0).round() as i32;
+                            let bg = if p.dark_mode { rgb(36, 45, 62) } else { rgb(236, 241, 249) };
+                            let bd = if p.dark_mode { rgb(82, 102, 134) } else { rgb(176, 189, 210) };
+                            let br = CreateSolidBrush(bg);
+                            let pn = CreatePen(PS_SOLID as i32, 1, bd);
+                            let op = SelectObject(hdc, pn);
+                            let ob = SelectObject(hdc, br);
+                            RoundRect(hdc, bx_l, by_t, bx_r, by_t + bh, 10, 10);
+                            SelectObject(hdc, ob);
+                            SelectObject(hdc, op);
+                            DeleteObject(br);
+                            DeleteObject(pn);
+
+                            SetBkMode(hdc, TRANSPARENT as i32);
+                            SetTextColor(hdc, if p.dark_mode { rgb(226, 232, 240) } else { rgb(30, 41, 59) });
+                            let mut dr = RECT { left: bx_l, top: by_t, right: bx_r, bottom: by_t + bh };
+                            DrawTextW(hdc, dw.as_mut_ptr(), dl, &mut dr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+                            SelectObject(hdc, of);
+                        }
+                    }
+                }
                 EndPaint(hwnd, &ps);
                 0
             }
-            WM_CTLCOLOREDIT => {
-                let hdc = wparam as HDC;
-                HUD_STATE.with(|cell| {
-                    if let Ok(b) = cell.try_borrow() {
-                        if let Some(st) = b.as_ref() {
-                            let (fg, bg) = if st.dark_mode {
-                                (rgb(238, 243, 252), rgb(24, 29, 40))
-                            } else {
-                                (rgb(18, 24, 38), rgb(252, 253, 255))
-                            };
-                            SetTextColor(hdc, fg);
-                            SetBkColor(hdc, bg);
-                            return st.card_brush as LRESULT;
+            WM_MOUSEWHEEL => {
+                let delta = ((wparam >> 16) & 0xFFFF) as i16 as i32;
+                let step = -delta / 120 * 36;
+                let do_inv = HUD_STATE.with(|cell| {
+                    if let Ok(mut b) = cell.try_borrow_mut() {
+                        if let Some(st) = b.as_mut() {
+                            let s = st.scale.max(0.8);
+                            let view_h = (st.reply_h - (28.0 * s).round() as i32).max(16);
+                            let max_scroll = (st.reply_content_h - view_h).max(0);
+                            let next = (st.reply_scroll_y + step).clamp(0, max_scroll);
+                            if next != st.reply_scroll_y {
+                                st.reply_scroll_y = next;
+                                st.reply_shown_at = Some(Instant::now());
+                                return true;
+                            }
                         }
                     }
-                    0
-                })
-            }
-            WM_CTLCOLORSTATIC => {
-                let hdc = wparam as HDC;
-                HUD_STATE.with(|cell| {
-                    if let Ok(b) = cell.try_borrow() {
-                        if let Some(st) = b.as_ref() {
-                            let (fg, bg) = if st.dark_mode {
-                                (rgb(148, 163, 184), rgb(24, 29, 40))
-                            } else {
-                                (rgb(100, 116, 139), rgb(252, 253, 255))
-                            };
-                            SetTextColor(hdc, fg);
-                            SetBkColor(hdc, bg);
-                            return st.card_brush as LRESULT;
-                        }
-                    }
-                    0
-                })
+                    false
+                });
+                if do_inv {
+                    InvalidateRect(hwnd, std::ptr::null(), 0);
+                }
+                0
             }
             WM_SETCURSOR => {
                 let hovered = HUD_STATE.with(|c| {
-                    c.try_borrow().ok().and_then(|b| b.as_ref().map(|s| s.copy_hovered || s.reply_close_hovered)).unwrap_or(false)
+                    c.try_borrow()
+                        .ok()
+                        .and_then(|b| b.as_ref().map(|s| s.copy_hovered || s.reply_close_hovered || s.quota_hovered))
+                        .unwrap_or(false)
                 });
                 let cur = LoadCursorW(std::ptr::null_mut(), if hovered { IDC_HAND } else { IDC_ARROW });
                 SetCursor(cur);
                 1
             }
             WM_LBUTTONDOWN => {
-                let x = (lparam & 0xFFFF) as i16 as i32;
-                let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                let x = (lparam & 0xFFFF) as i16 as f32;
+                let y = ((lparam >> 16) & 0xFFFF) as i16 as f32;
                 let (hide_rp, copy_txt) = HUD_STATE.with(|cell| {
                     let mut hide = None;
                     let mut copy = None;
                     if let Ok(mut b) = cell.try_borrow_mut() {
                         if let Some(st) = b.as_mut() {
-                            let (copy_r, close_r) = reply_header_btn_rects(st.reply_w, st.scale);
-                            if pt_in_tuple(x, y, close_r) {
-                                st.reply_visible = false;
-                                hide = Some(st.reply_hwnd);
-                            } else if pt_in_tuple(x, y, copy_r) && !st.last_reply_text.is_empty() {
-                                copy = Some(st.last_reply_text.clone());
+                            if st.reply_chrome_alpha > 0.15 {
+                                let (_, copy_c, close_c) = reply_micro_controls(st.reply_w, st.scale);
+                                if pt_in_circle(x, y, close_c) {
+                                    st.reply_visible = false;
+                                    st.reply_shown_at = None;
+                                    hide = Some(st.reply_hwnd);
+                                } else if pt_in_circle(x, y, copy_c) && !st.last_reply_text.is_empty() {
+                                    st.copied_until = Some(Instant::now() + Duration::from_millis(1200));
+                                    st.reply_shown_at = Some(Instant::now());
+                                    copy = Some(st.last_reply_text.clone());
+                                }
                             }
                         }
                     }
@@ -1245,6 +1614,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     ShowWindow(rp, SW_HIDE);
                 } else if let Some(txt) = copy_txt {
                     let _ = stage_draft_to_clipboard(&txt);
+                    InvalidateRect(hwnd, std::ptr::null(), 0);
                 }
                 0
             }
@@ -1261,24 +1631,23 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                         .and_then(|st| st.event_queue.lock().ok().map(|mut q| q.drain(..).collect()))
                         .unwrap_or_default()
                 });
-                struct ReplyUpdate {
-                    meta_hwnd: HWND,
-                    meta: String,
-                    edit_hwnd: HWND,
-                    body: String,
-                    steps_hwnd: HWND,
-                    steps: String,
-                    layout: LayoutSnapshot,
+                struct ReplyFinished {
                     reply_hwnd: HWND,
+                    font_ui: HFONT,
+                    body: String,
+                    reply_w: i32,
+                    scale: f32,
+                    state_root: std::path::PathBuf,
                 }
                 let mut inv_input: Option<(HWND, HWND)> = None;
-                let mut reply_upd: Option<ReplyUpdate> = None;
+                let mut finished: Option<ReplyFinished> = None;
                 HUD_STATE.with(|cell| {
                     if let Some(st) = cell.borrow_mut().as_mut() {
                         for ev in events {
                             match ev {
                                 HudUiEvent::Progress { seq, text } => {
                                     if seq == st.request_seq {
+                                        // Latest single live action only (never concatenate step chain).
                                         st.working_text = text;
                                         inv_input = Some((st.edit_hwnd, st.input_hwnd));
                                     }
@@ -1291,30 +1660,20 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                     st.working_text.clear();
                                     st.cancel_flag = None;
                                     inv_input = Some((st.edit_hwnd, st.input_hwnd));
-                                    let meta = if reply.model.is_empty() {
-                                        "BobPilot".to_string()
-                                    } else if reply.spend_summary.is_empty() {
-                                        reply.model.clone()
-                                    } else {
-                                        format!("{} · {}", reply.model, reply.spend_summary)
-                                    };
-                                    let body = reply.reply.replace("\r\n", "\n").replace('\n', "\r\n");
-                                    st.last_reply_text = reply.reply;
-                                    let steps = if reply.steps.is_empty() {
-                                        String::new()
-                                    } else {
-                                        format!("步骤: {}", reply.steps.join(" → "))
-                                    };
+                                    st.last_model = reply.model.clone();
+                                    st.last_reply_text = reply.reply.clone();
+                                    st.reply_scroll_y = 0;
+                                    st.reply_chrome_alpha = 0.0;
+                                    st.reply_fade_alpha = 236.0;
+                                    st.reply_shown_at = Some(Instant::now());
                                     st.reply_visible = true;
-                                    reply_upd = Some(ReplyUpdate {
-                                        meta_hwnd: st.reply_meta_hwnd,
-                                        meta,
-                                        edit_hwnd: st.reply_edit_hwnd,
-                                        body,
-                                        steps_hwnd: st.reply_steps_hwnd,
-                                        steps,
-                                        layout: compute_layout(st),
+                                    finished = Some(ReplyFinished {
                                         reply_hwnd: st.reply_hwnd,
+                                        font_ui: st.font_ui,
+                                        body: reply.reply,
+                                        reply_w: st.reply_w,
+                                        scale: st.scale,
+                                        state_root: st.state_root.clone(),
                                     });
                                 }
                             }
@@ -1325,14 +1684,28 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     InvalidateRect(eh, std::ptr::null(), 1);
                     InvalidateRect(ih, std::ptr::null(), 0);
                 }
-                if let Some(u) = reply_upd {
-                    SetWindowTextW(u.meta_hwnd, wide(&u.meta).as_ptr());
-                    SetWindowTextW(u.edit_hwnd, wide(&u.body).as_ptr());
-                    SetWindowTextW(u.steps_hwnd, wide(&u.steps).as_ptr());
-                    apply_layout(u.layout);
-                    ShowWindow(u.reply_hwnd, SW_SHOWNOACTIVATE);
-                    InvalidateRect(u.reply_hwnd, std::ptr::null(), 1);
-                    UpdateWindow(u.reply_hwnd);
+                if let Some(f) = finished {
+                    let b_stat = read_budget_status(&f.state_root);
+                    let spend = b_stat.get("monthly_spend_usd").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    let cap = b_stat.get("monthly_hard_stop_usd").and_then(|v| v.as_f64()).unwrap_or(95.0);
+                    let (content_h, card_h) = measure_reply_metrics(f.reply_hwnd, f.font_ui, &f.body, f.reply_w, f.scale);
+                    let snap = HUD_STATE.with(|cell| {
+                        let mut b = cell.borrow_mut();
+                        let st = b.as_mut()?;
+                        st.quota_spend_usd = spend;
+                        st.quota_cap_usd = cap;
+                        st.reply_content_h = content_h;
+                        st.reply_h = card_h;
+                        Some(compute_layout(st))
+                    });
+                    if let Some(s) = snap {
+                        apply_reply_region(f.reply_hwnd, f.reply_w, card_h, f.scale);
+                        apply_layout(s);
+                    }
+                    SetLayeredWindowAttributes(f.reply_hwnd, 0, 236, LWA_ALPHA);
+                    ShowWindow(f.reply_hwnd, SW_SHOWNOACTIVATE);
+                    InvalidateRect(f.reply_hwnd, std::ptr::null(), 1);
+                    UpdateWindow(f.reply_hwnd);
                 }
                 0
             }
@@ -1344,6 +1717,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 }
                 let mut topmost_handles: Vec<HWND> = Vec::new();
                 let mut input_alpha_upd: Option<(HWND, u8)> = None;
+                let mut reply_alpha_upd: Option<(HWND, u8)> = None;
+                let mut hide_reply_hwnd: Option<HWND> = None;
                 let mut inv_input_hwnd: Option<HWND> = None;
                 let mut inv_reply_hwnd: Option<HWND> = None;
                 HUD_STATE.with(|cell| {
@@ -1353,6 +1728,9 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                             let p = load_prefs(&st.state_root);
                             st.control_mode = p.control_mode;
                             st.wechat_mode = p.wechat_mode;
+                            let b_stat = read_budget_status(&st.state_root);
+                            st.quota_spend_usd = b_stat.get("monthly_spend_usd").and_then(|v| v.as_f64()).unwrap_or(st.quota_spend_usd);
+                            st.quota_cap_usd = b_stat.get("monthly_hard_stop_usd").and_then(|v| v.as_f64()).unwrap_or(st.quota_cap_usd);
                             let next_dark = p.theme != "light";
                             if next_dark != st.dark_mode {
                                 st.dark_mode = next_dark;
@@ -1399,14 +1777,15 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                             st.close_hovered = st.close_btn_alpha > 0.15 && over_close;
 
                             // Input pill resting vs active opacity & send hover
+                            let mut over_input = false;
+                            let focused = GetFocus() == st.edit_hwnd;
                             if st.input_visible {
                                 let mut in_rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
                                 GetWindowRect(st.input_hwnd, &mut in_rc);
-                                let over_input = cur.x >= in_rc.left
+                                over_input = cur.x >= in_rc.left
                                     && cur.x < in_rc.right
                                     && cur.y >= in_rc.top
                                     && cur.y < in_rc.bottom;
-                                let focused = GetFocus() == st.edit_hwnd;
                                 let next_active = over_input || focused || st.is_working;
                                 let bc = send_btn_circle(st.input_w, st.input_h, st.scale);
                                 let next_send_hover = over_input
@@ -1423,7 +1802,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                 }
                             }
 
-                            // Reply header flat button hover
+                            // Pure reply board: hover-only micro-controls + 5s auto-fade back to minimum state
                             if st.reply_visible {
                                 let mut rp_rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
                                 GetWindowRect(st.reply_hwnd, &mut rp_rc);
@@ -1431,13 +1810,57 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                     && cur.x < rp_rc.right
                                     && cur.y >= rp_rc.top
                                     && cur.y < rp_rc.bottom;
-                                let (copy_r, close_r) = reply_header_btn_rects(st.reply_w, st.scale);
-                                let next_copy = over_rp && pt_in_tuple(cur.x - rp_rc.left, cur.y - rp_rc.top, copy_r);
-                                let next_close = over_rp && pt_in_tuple(cur.x - rp_rc.left, cur.y - rp_rc.top, close_r);
-                                if next_copy != st.copy_hovered || next_close != st.reply_close_hovered {
-                                    st.copy_hovered = next_copy;
-                                    st.reply_close_hovered = next_close;
+                                let (quota_c, copy_c, close_c) = reply_micro_controls(st.reply_w, st.scale);
+                                let lx = (cur.x - rp_rc.left) as f32;
+                                let ly = (cur.y - rp_rc.top) as f32;
+                                let prev_alpha = st.reply_chrome_alpha;
+                                let target_chrome = if over_rp { 1.0f32 } else { 0.0f32 };
+                                if st.reply_chrome_alpha < target_chrome {
+                                    st.reply_chrome_alpha = (st.reply_chrome_alpha + 0.22).min(1.0);
+                                } else if st.reply_chrome_alpha > target_chrome {
+                                    st.reply_chrome_alpha = (st.reply_chrome_alpha - 0.16).max(0.0);
+                                }
+                                let next_quota = over_rp && st.reply_chrome_alpha > 0.15 && pt_in_circle(lx, ly, quota_c);
+                                let next_copy = over_rp && st.reply_chrome_alpha > 0.15 && pt_in_circle(lx, ly, copy_c);
+                                let next_close = over_rp && st.reply_chrome_alpha > 0.15 && pt_in_circle(lx, ly, close_c);
+                                let mut need_rep_inv = (st.reply_chrome_alpha - prev_alpha).abs() > 0.005
+                                    || next_quota != st.quota_hovered
+                                    || next_copy != st.copy_hovered
+                                    || next_close != st.reply_close_hovered;
+                                st.quota_hovered = next_quota;
+                                st.copy_hovered = next_copy;
+                                st.reply_close_hovered = next_close;
+
+                                if let Some(cu) = st.copied_until {
+                                    if Instant::now() >= cu {
+                                        st.copied_until = None;
+                                        need_rep_inv = true;
+                                    }
+                                }
+                                if need_rep_inv {
                                     inv_reply_hwnd = Some(st.reply_hwnd);
+                                }
+
+                                // 5-second idle auto-fade
+                                let keep_alive = over_rp || over_input || focused || st.is_working || st.menu_open;
+                                if keep_alive {
+                                    st.reply_shown_at = Some(Instant::now());
+                                    if st.reply_fade_alpha < 236.0 {
+                                        st.reply_fade_alpha = 236.0;
+                                        reply_alpha_upd = Some((st.reply_hwnd, 236));
+                                    }
+                                } else if let Some(shown_at) = st.reply_shown_at {
+                                    if shown_at.elapsed() >= Duration::from_secs(5) {
+                                        st.reply_fade_alpha = (st.reply_fade_alpha - 13.0).max(0.0);
+                                        if st.reply_fade_alpha <= 0.5 {
+                                            st.reply_visible = false;
+                                            st.reply_shown_at = None;
+                                            st.reply_chrome_alpha = 0.0;
+                                            hide_reply_hwnd = Some(st.reply_hwnd);
+                                        } else {
+                                            reply_alpha_upd = Some((st.reply_hwnd, st.reply_fade_alpha.round() as u8));
+                                        }
+                                    }
                                 }
                             }
 
@@ -1450,6 +1873,12 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 }
                 if let Some((ih, alpha)) = input_alpha_upd {
                     SetLayeredWindowAttributes(ih, 0, alpha, LWA_ALPHA);
+                }
+                if let Some((rh, alpha)) = reply_alpha_upd {
+                    SetLayeredWindowAttributes(rh, 0, alpha, LWA_ALPHA);
+                }
+                if let Some(rh) = hide_reply_hwnd {
+                    ShowWindow(rh, SW_HIDE);
                 }
                 if let Some(ih) = inv_input_hwnd {
                     InvalidateRect(ih, std::ptr::null(), 0);
@@ -1956,63 +2385,12 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         );
         SendMessageW(edit_hwnd, WM_SETFONT, font_ui as usize, 1);
 
-        // Reply card child controls (buttons are owner-drawn in reply_wnd_proc)
-        let r_pad = (12.0 * scale).round() as i32;
-        let (copy_r, _) = reply_header_btn_rects(reply_w, scale);
-        let hdr_h = (20.0 * scale).round() as i32;
-        let ftr_h = (20.0 * scale).round() as i32;
-        let div_y = (34.0 * scale).round() as i32;
-
-        let reply_meta_hwnd = CreateWindowExW(
-            0,
-            wide("STATIC").as_ptr(),
-            wide("BobPilot").as_ptr(),
-            WS_CHILD | WS_VISIBLE,
-            r_pad,
-            (8.0 * scale).round() as i32,
-            (copy_r.0 - r_pad - 6).max(40),
-            hdr_h,
-            reply_hwnd,
-            std::ptr::null_mut(),
-            hinst,
-            std::ptr::null(),
-        );
-        SendMessageW(reply_meta_hwnd, WM_SETFONT, font_small as usize, 1);
-
-        let reply_edit_hwnd = CreateWindowExW(
-            0,
-            wide("EDIT").as_ptr(),
-            wide("").as_ptr(),
-            WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE as u32 | ES_READONLY as u32 | ES_AUTOVSCROLL as u32,
-            r_pad,
-            div_y + (8.0 * scale).round() as i32,
-            reply_w - r_pad * 2,
-            reply_h - div_y - ftr_h - (18.0 * scale).round() as i32,
-            reply_hwnd,
-            std::ptr::null_mut(),
-            hinst,
-            std::ptr::null(),
-        );
-        SendMessageW(reply_edit_hwnd, WM_SETFONT, font_ui as usize, 1);
-
-        let reply_steps_hwnd = CreateWindowExW(
-            0,
-            wide("STATIC").as_ptr(),
-            wide("").as_ptr(),
-            WS_CHILD | WS_VISIBLE,
-            r_pad,
-            reply_h - ftr_h - (6.0 * scale).round() as i32,
-            reply_w - r_pad * 2,
-            ftr_h,
-            reply_hwnd,
-            std::ptr::null_mut(),
-            hinst,
-            std::ptr::null(),
-        );
-        SendMessageW(reply_steps_hwnd, WM_SETFONT, font_small as usize, 1);
-
         let old_edit_proc = SetWindowLongPtrW(edit_hwnd, GWLP_WNDPROC, edit_subclass_proc as *const () as isize);
         OLD_EDIT_PROC.with(|c| c.set(old_edit_proc));
+
+        let init_budget = read_budget_status(&state_root);
+        let init_spend = init_budget.get("monthly_spend_usd").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let init_cap = init_budget.get("monthly_hard_stop_usd").and_then(|v| v.as_f64()).unwrap_or(95.0);
 
         let init_state = HudState {
             state_root,
@@ -2025,16 +2403,15 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             input_hwnd,
             edit_hwnd,
             reply_hwnd,
-            reply_meta_hwnd,
-            reply_edit_hwnd,
-            reply_steps_hwnd,
             orb_size,
             stage_w,
             stage_h,
             input_w,
             input_h,
             reply_w,
-            reply_h,
+            reply_h: (64.0 * scale).round() as i32,
+            reply_content_h: 0,
+            reply_scroll_y: 0,
             orb_x,
             orb_y,
             dragging: false,
@@ -2046,8 +2423,16 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             close_hovered: false,
             input_active: false,
             send_hovered: false,
+            reply_chrome_alpha: 0.0,
+            quota_hovered: false,
             copy_hovered: false,
             reply_close_hovered: false,
+            copied_until: None,
+            reply_shown_at: None,
+            reply_fade_alpha: 236.0,
+            last_model: String::new(),
+            quota_spend_usd: init_spend,
+            quota_cap_usd: init_cap,
             menu_open: false,
             poke_at: None,
             last_sim_t: 0.0,
@@ -2196,5 +2581,68 @@ mod tests {
         render_input_pill(&mut buf, iw as u32, ih as u32, s, true, true, false, true, false);
         // Center of send arrow stem is bright white.
         assert!(buf[idx] > 200 && buf[idx + 1] > 200 && buf[idx + 2] > 200);
+    }
+
+    #[test]
+    fn quota_remaining_ratio_clamps_properly() {
+        assert!((quota_remaining_ratio(0.0, 95.0) - 1.0).abs() < 1e-4);
+        assert!((quota_remaining_ratio(47.5, 95.0) - 0.5).abs() < 1e-4);
+        assert!((quota_remaining_ratio(120.0, 95.0) - 0.0).abs() < 1e-4);
+        assert!((quota_remaining_ratio(-5.0, 95.0) - 1.0).abs() < 1e-4);
+        assert!((quota_remaining_ratio(10.0, 0.0) - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn reply_micro_controls_layout_and_sdf_render() {
+        let (rw, rh, s) = (525u32, 96u32, 1.5f32);
+        let (q, c, x) = reply_micro_controls(rw as i32, s);
+        assert!(q.0 < c.0 && c.0 < x.0);
+        assert!(x.0 + x.2 < rw as f32);
+
+        let mut buf_rest = vec![0u8; (rw * rh * 4) as usize];
+        render_reply_card(
+            &mut buf_rest,
+            rw,
+            rh,
+            ReplyCardRender {
+                scale: s,
+                dark_mode: true,
+                chrome_alpha: 0.0,
+                quota_remaining: 0.75,
+                quota_hovered: false,
+                copy_hovered: false,
+                copied: false,
+                close_hovered: false,
+                show_scroll_thumb: false,
+                scroll_ratio: 0.0,
+                thumb_ratio: 1.0,
+            },
+        );
+        // Pure board at rest: pixels at quota ring top (12 o'clock) equal pure background (22, 27, 38).
+        let rx = q.0.round() as usize;
+        let ry = (q.1 - q.2 * 0.62).round() as usize;
+        let idx = (ry * rw as usize + rx) * 4;
+        assert_eq!((buf_rest[idx + 2], buf_rest[idx + 1], buf_rest[idx]), (22, 27, 38));
+
+        let mut buf_hover = vec![0u8; (rw * rh * 4) as usize];
+        render_reply_card(
+            &mut buf_hover,
+            rw,
+            rh,
+            ReplyCardRender {
+                scale: s,
+                dark_mode: true,
+                chrome_alpha: 1.0,
+                quota_remaining: 0.75,
+                quota_hovered: true,
+                copy_hovered: false,
+                copied: false,
+                close_hovered: false,
+                show_scroll_thumb: false,
+                scroll_ratio: 0.0,
+                thumb_ratio: 1.0,
+            },
+        );
+        assert_ne!((buf_hover[idx + 2], buf_hover[idx + 1], buf_hover[idx]), (22, 27, 38));
     }
 }
