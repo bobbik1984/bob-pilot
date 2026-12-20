@@ -313,6 +313,13 @@ pub const ALLOWLISTED_ENV_KEYS: &[&str] = &[
     "OPENAI_API_KEY",
     "GEMINI_API_KEY",
     "GOOGLE_API_KEY",
+    "DASHSCOPE_API_KEY",
+    "ZHIPU_API_KEY",
+    "KIMI_API_KEY",
+    "MOONSHOT_API_KEY",
+    "DOUBAO_API_KEY",
+    "ARK_API_KEY",
+    "MINIMAX_API_KEY",
 ];
 
 /// Returns ONLY allowlisted env var names that are non-empty in the current process.
@@ -363,6 +370,27 @@ pub fn load_agents_md(root: &Path) -> String {
     let path = root.join("AGENTS.md");
     let raw = fs::read_to_string(&path).unwrap_or_default();
     raw.trim().chars().take(4000).collect()
+}
+
+pub fn save_agents_md(root: &Path, content: &str) -> Result<(), String> {
+    let _ = fs::create_dir_all(root);
+    let path = root.join("AGENTS.md");
+    let capped: String = content.chars().take(8000).collect();
+    let tmp = path.with_extension("md.tmp");
+    fs::write(&tmp, capped.as_bytes()).map_err(|e| format!("write AGENTS.md tmp: {e}"))?;
+    let _ = fs::rename(&tmp, &path).or_else(|_| {
+        let _ = fs::remove_file(&path);
+        fs::rename(&tmp, &path)
+    });
+    Ok(())
+}
+
+pub fn clear_recent_chat(root: &Path) -> Result<(), String> {
+    let path = root.join("memory").join("recent_chat.json");
+    if path.exists() {
+        fs::remove_file(&path).map_err(|e| format!("remove recent_chat.json: {e}"))?;
+    }
+    Ok(())
 }
 
 pub fn load_recent_chat(root: &Path) -> Vec<(String, String)> {
@@ -574,12 +602,22 @@ mod tests {
         save_recent_chat(td.path(), &hist);
         let loaded = load_recent_chat(td.path());
         assert_eq!(loaded.len(), 2);
-        assert!(!loaded[0].0.contains("sk-1234567890abcdef"));
+        assert!(loaded[0].0.contains("sk-[REDACTED]"));
         assert_eq!(loaded[1], ("hello".to_string(), "world".to_string()));
+
+        save_agents_md(td.path(), "# Custom Rules\n- Test rule").unwrap();
+        assert!(load_agents_md(td.path()).contains("Custom Rules"));
+        clear_recent_chat(td.path()).unwrap();
+        assert!(load_recent_chat(td.path()).is_empty());
     }
 
     #[test]
     fn resolve_env_key_enforces_allowlist() {
+        assert!(ALLOWLISTED_ENV_KEYS.contains(&"DASHSCOPE_API_KEY"));
+        assert!(ALLOWLISTED_ENV_KEYS.contains(&"ZHIPU_API_KEY"));
+        assert!(ALLOWLISTED_ENV_KEYS.contains(&"KIMI_API_KEY"));
+        assert!(ALLOWLISTED_ENV_KEYS.contains(&"DOUBAO_API_KEY"));
+        assert!(ALLOWLISTED_ENV_KEYS.contains(&"MINIMAX_API_KEY"));
         assert!(resolve_allowlisted_env_key("env:PATH").is_none());
         assert!(resolve_allowlisted_env_key("plain-key").is_none());
     }

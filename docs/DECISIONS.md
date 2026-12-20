@@ -159,3 +159,17 @@
      - **微信 PC 4.0 / 飞书零 UIA 硬红线**：`is_uia_forbidden_process` 在调用 `CoInitializeEx` 或 `ElementFromHandle` 之前直接拦截 `weixin.exe`、`wechat.exe`、`wechatappex.exe`、`feishu.exe`、`lark.exe`。
      - 新增 L3 只读放大镜 `desktop_zoom_crop`（MCP 工具 `pilot_desktop_zoom_crop`），支持对归一化矩形区域进行高清局部裁剪返回 PNG。
      - MCP 工具数由 `23` 扩展至 `28`。
+
+## BP-D-017：P8.3a 8 家服务商视觉模型矩阵 + 内嵌极客 Advanced 控制台 + 极简右键菜单重构
+- **状态**：Accepted（2026-12-20）
+- **背景**：用户已有 DeepSeek / 通义千问 / 智谱 GLM / MiniMax / 火山豆包 / Kimi 以及 OpenAI / Google Gemini 多家余额与 API Key，希望把主流可看图模型作为备选，并希望把“模型明细、思考程度、遥测”放进正式的极客 `Advanced` 界面，同时重做当前偏拥挤丑陋的右键菜单。
+- **结论**：
+  1. **8 家服务商 SSOT 模型矩阵与思考档位映射**（`rust/src/brain.rs` + `rust/src/state.rs`）：
+     - `ALLOWLISTED_ENV_KEYS` 扩展覆盖 `DASHSCOPE_API_KEY`、`ZHIPU_API_KEY`、`KIMI_API_KEY`、`MOONSHOT_API_KEY`、`DOUBAO_API_KEY`、`ARK_API_KEY`、`MINIMAX_API_KEY`（仍严禁读取 `.env`）。
+     - 内置 2026-12-19 核实的 8 家服务商 21 个主流模型（标注 `vision` / `computer_use` / 单价 / 思考档位 / 上下文），支持 `thinking_level`（`off`/`minimal`/`low`/`medium`/`high`/`xhigh`/`auto`）按服务商准确映射（Qwen `enable_thinking`、DeepSeek/MiniMax/Kimi/GLM/Doubao `thinking.type`、OpenAI/Gemini `reasoning_effort` 并对 `astra`/`neon`/`carbon` 保护映射 `low`）。
+     - `BrainConfig` 新增 `max_steps`/`max_task_secs`/`max_task_usd`/`max_image_edge` 并在循环中生效；纯文本模型自动跳过图片并提示改走 L1/L2。
+  2. **纯 Rust 内嵌极客 Advanced 控制台**（`rust/src/console.rs` + `rust/src/console.html`）：
+     - 零新 crate 依赖，仅绑定 `127.0.0.1:0` 回环端口，校验 `Host` 防 DNS Rebinding，使用 128-bit 随机会话 Token 鉴权；新增 `bob-pilot.exe console` 入口。
+     - 4 个极客标签页：**模型与推理**（8 服务商 Key 槽位矩阵、视觉筛选目录表、思考程度与实时 JSON 参数预览、用户触发的连通性探测）、**安全与模式**、**规则与记忆（AGENTS.md）**、**极客遥测与 MCP（28 工具配置片段 + `audit.jsonl` 延迟统计）**。
+  3. **极简右键菜单重构**（`rust/src/settings_panel.rs`）：
+     - 移除拥挤双标签与 Win32 子 `EDIT` 控件，改为 `256px` 宽单列极简风格（顶部大脑状态 + `高级 ↗`、权限/微信分段胶囊、3 个平滑开关、`⚙ 高级控制台…` 快捷入口、急停/退出），保持双缓冲无闪烁渲染。

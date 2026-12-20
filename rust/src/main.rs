@@ -2,6 +2,7 @@
 
 mod brain;
 mod cdp;
+mod console;
 mod hud;
 mod ipc;
 mod mcp;
@@ -126,6 +127,18 @@ fn main() {
                 print!("{}", mcp::format_connect_markdown(&spec));
             }
             Ok(())
+        }
+        "console" => {
+            match console::open_advanced_console(&state_root) {
+                Ok(url) => {
+                    println!("BobPilot Advanced Console running at: {url}");
+                    println!("Press Ctrl+C to stop.");
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_secs(60));
+                    }
+                }
+                Err(e) => Err(e),
+            }
         }
         "mcp" => {
             if args.iter().any(|a| a == "--print-config") {

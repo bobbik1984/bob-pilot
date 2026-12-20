@@ -1,6 +1,6 @@
 # BobPilot — 当前阶段与施工合同（CURRENT_STAGE）
 
-> **当前阶段**：**P0–P6.9 + P7 + P8.1 + P8.2a/P8.2b 全部交付（纯 Rust 单二进制 `bob-pilot.exe`：L1 线上表格批读批填 + L2 UIA 伪 HTML + L3 局部放大镜 + 28 工具 MCP + 延迟遥测）**
+> **当前阶段**：**P0–P6.9 + P7 + P8.1 + P8.2a/P8.2b + P8.3a 全部交付（纯 Rust 单二进制 `bob-pilot.exe`：8 服务商视觉模型矩阵 + 内嵌极客 Advanced 控制台 + 极简右键菜单 + 28 工具 MCP）**
 
 ## 1. 已完成里程碑
 
@@ -89,6 +89,12 @@
   - **P8.2b（L2 UIA 伪 HTML + L3 放大镜）**：`rust/Cargo.toml` 启用本机离线缓存 `windows = "0.61.3"`（仅 `Win32_Foundation`/`Win32_System_Com`/`Win32_UI_Accessibility`）；新增 `rust/src/uia_html.rs`（工作线程 `CoInitializeEx` + `CUIAutomation` + `CreateCacheRequest` + `FindAllBuildCache` 上限 400 节点，500ms 硬超时 + 60s 慢窗口断路器，`quality_score < 0.35` 自动提示降级）；`is_uia_forbidden_process` 在调用任何 COM/UIA 前永久硬拦截 `weixin.exe`/`wechat.exe`/`wechatappex.exe`/`feishu.exe`/`lark.exe`；新增 L3 只读 `capture_zoom_crop_png`（`desktop_zoom_crop`）。
   - `rust/src/brain.rs` + `rust/src/mcp.rs`：接入 5 个新工具（MCP 工具总数 **`23 → 28`**），更新 `MCP_INSTRUCTIONS` 与 `build_system_prompt()`；MCP `tools/call` 记录 `mcp_tool_call`（含 `duration_ms` 与 `ok`，跳过 `pilot_audit_tail`）到 `AuditLogger`。
   - 单测：**50/50 通过（0 warnings）**；Release LTO 单二进制 **1.95 MB**（`2,046,464` bytes）
+- `[x]` **P8.3a（`BP-D-017`：8 家服务商视觉/思考矩阵 + 内嵌极客 Advanced 控制台 + 极简右键菜单重构）**：
+  - `rust/src/state.rs`：扩展白名单环境变量 `DASHSCOPE_API_KEY`/`ZHIPU_API_KEY`/`KIMI_API_KEY`/`MOONSHOT_API_KEY`/`DOUBAO_API_KEY`/`ARK_API_KEY`/`MINIMAX_API_KEY`（严禁私读 `.env`），新增 `save_agents_md` 与 `clear_recent_chat`。
+  - `rust/src/brain.rs`：新增 8 家服务商 21 个主流模型 SSOT 目录（`curated_model_catalog`），按服务商准确映射 `thinking_level`（`preview_thinking_params`），接线 `max_steps`/`max_task_secs`/`max_task_usd`/`max_image_edge` 硬限额与纯文本模型截图跳过提示，新增 `load_console_brain_state` / `save_provider_key_slot` / `save_console_brain_config` / 用户触发式 `ping_model_connectivity`。
+  - `rust/src/console.rs` + `rust/src/console.html` + `rust/src/main.rs`：零新增 crate 纯 Rust 回环 `127.0.0.1` 内嵌极客控制台（`Host` 校验 + 128-bit 随机 Token 鉴权），含 4 个标签页（模型与推理 / 安全与模式 / 规则与记忆 / 极客遥测与 MCP），新增 `bob-pilot.exe console` 命令。
+  - `rust/src/settings_panel.rs` + `rust/src/hud.rs`：重构为 `256px` 宽单列极简右键菜单（移除 Win32 子 `EDIT` 控件与拥挤双标签），顶部显示当前模型/思考档与 `高级 ↗` 入口，后台线程打开高级控制台不阻塞 HUD。
+  - 单测：**55/55 通过（0 warnings）**
 
 ## 2. 立即体验
 

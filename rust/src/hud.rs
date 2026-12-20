@@ -2440,7 +2440,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 let payload = HUD_STATE.with(|cell| {
                     let b = cell.try_borrow().ok()?;
                     let st = b.as_ref()?;
-                    let prefs = load_prefs(&st.state_root);
+                    let _prefs_unused = load_prefs(&st.state_root);
                     Some((
                         PanelOpenSnapshot {
                             state_root: st.state_root.clone(),
@@ -2453,7 +2453,6 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                             dark_mode: st.dark_mode,
                             control_mode: st.control_mode.clone(),
                             wechat_mode: st.wechat_mode.clone(),
-                            resource_mode: prefs.resource_mode,
                             pin_input: st.pin_input,
                             stealth: st.stealth,
                             is_stopped: st.is_stopped,
@@ -2521,6 +2520,12 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                 }
                             });
                         }
+                        PanelCommand::OpenAdvancedConsole => {
+                            let rt = root.clone();
+                            std::thread::spawn(move || {
+                                let _ = crate::console::open_advanced_console(&rt);
+                            });
+                        }
                         PanelCommand::SetWechatMode(m) => {
                             set_pref("wechat_mode", &m);
                             HUD_STATE.with(|cell| {
@@ -2531,7 +2536,6 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                 }
                             });
                         }
-                        PanelCommand::SetResourceMode(m) => set_pref("resource_mode", &m),
                         PanelCommand::TogglePinInput => {
                             let show_ih = HUD_STATE.with(|cell| {
                                 let mut b = cell.borrow_mut();
@@ -2619,10 +2623,6 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                 UpdateWindow(rp_hwnd);
                             }
                         }
-                        PanelCommand::OpenAgentsMd => {
-                            let path = ensure_default_agents_md(&root);
-                            let _ = std::process::Command::new("notepad.exe").arg(path).spawn();
-                        }
                         PanelCommand::OpenWorkEdge => {
                             let _ = launch_clean_edge(&root, "https://www.youtube.com/", 9222);
                         }
@@ -2649,15 +2649,6 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                             } else {
                                 let _ = ks.trigger("hud_panel_stop");
                             }
-                        }
-                        PanelCommand::BrainConfigSaved { model } => {
-                            HUD_STATE.with(|cell| {
-                                if let Ok(mut b) = cell.try_borrow_mut() {
-                                    if let Some(st) = b.as_mut() {
-                                        st.last_model = model;
-                                    }
-                                }
-                            });
                         }
                         PanelCommand::Quit => PostQuitMessage(0),
                     }
