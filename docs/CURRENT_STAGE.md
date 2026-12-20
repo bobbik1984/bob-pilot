@@ -55,10 +55,13 @@
 - `[x]` **P7 Phase 2（防穿透拖拽 + 原生单胶囊对话界面 + WinHTTP BYOK 大脑，见 `BP-D-014`）**：
   - `rust/src/hud.rs`：圆球内部增加 `alpha=2` 圆形命中盘修复点间隙穿透，改用 `SetCapture` 联动拖拽 + 定时 `HWND_TOPMOST`；新增 Win11 圆角原生单胶囊输入框（`Enter` 发送/打断、`Esc` 取消/收起、`↑`/`■` 自动切换、Cue Banner 实时步骤）与自动防越界可滚动回复卡
   - `rust/src/brain.rs` + `rust/src/main.rs`：纯 WinHTTP HTTPS BYOK 客户端（复用 Windows 代理与 TLS 1.3，零 OpenSSL/tokio），复用 Python 的 `brain_config.json` 与 `budget_ledger.json`，完整实现有界 ReAct 桌面循环与 `bob-pilot ask`；LTO 发布版 **1.58 MB**（零警告）
+  - `scripts/build-rs.ps1` + `scripts/launch-hud-rs.ps1`：Cargo 编译中间产物保留在本机配置的 `target-dir`，构建完成后自动同步单文件交付物至 `dist/bob-pilot.exe`（已 `.gitignore`），启动脚本优先运行 `dist/bob-pilot.exe`
 
 ## 2. 立即体验
 
 ```powershell
 cd d:\Code\bob-pilot
-.\scripts\launch-ui.ps1
+.\scripts\build-rs.ps1 -Offline   # 编译/同步 Rust 单二进制到 dist\bob-pilot.exe
+.\scripts\launch-hud-rs.ps1       # 启动纯 Rust 悬浮球 HUD（优先读取 dist\bob-pilot.exe）
+.\scripts\launch-ui.ps1           # 启动 Python 版完整面板
 ```
