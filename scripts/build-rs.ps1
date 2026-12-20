@@ -1,6 +1,7 @@
 param(
     [switch]$Offline,
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    [switch]$KillHud
 )
 
 $ErrorActionPreference = "Stop"
@@ -15,13 +16,46 @@ if (-not (Test-Path -LiteralPath $ManifestPath)) {
     exit 1
 }
 
-# Stop running bob-pilot.exe instances so overwriting the binary does not fail with Access Denied.
-$Running = Get-Process -Name "bob-pilot" -ErrorAction SilentlyContinue
-if ($Running) {
-    $Count = ($Running | Measure-Object).Count
-    Write-Host "Stopping $Count running bob-pilot process(es)..."
-    $Running | Stop-Process -Force -ErrorAction Stop
-    Start-Sleep -Milliseconds 300
+function Sync-ExeSafe {
+    param(
+        [Parameter(Mandatory = $true)][string]$Source,
+        [Parameter(Mandatory = $true)][string]$Dest
+    )
+    $DestDir = Split-Path -Parent $Dest
+    if (-not (Test-Path -LiteralPath $DestDir)) {
+        New-Item -ItemType Directory -Path $DestDir -Force | Out-Null
+    }
+    $BaseName = Split-Path -Leaf $Dest
+    # Opportunistically clean up previously rotated binaries once no longer locked.
+    Get-ChildItem -LiteralPath $DestDir -Filter "$BaseName.old.*" -ErrorAction SilentlyContinue | ForEach-Object {
+        Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
+    }
+    try {
+        Copy-Item -LiteralPath $Source -Destination $Dest -Force -ErrorAction Stop
+    } catch {
+        # Live MCP or HUD process holds an execution mapping; Windows allows in-place rename
+        # so we can update the path cleanly WITHOUT killing any active session.
+        if (Test-Path -LiteralPath $Dest) {
+            $Stamp = Get-Date -Format "yyyyMMddHHmmss"
+            $Backup = "$Dest.old.$Stamp"
+            Rename-Item -LiteralPath $Dest -NewName (Split-Path -Leaf $Backup) -Force -ErrorAction Stop
+            Write-Host "Rotated in-use binary to $(Split-Path -Leaf $Backup) (live MCP/HUD sessions kept running)."
+        }
+        Copy-Item -LiteralPath $Source -Destination $Dest -Force -ErrorAction Stop
+    }
+}
+
+# Never kill live `bob-pilot.exe mcp` sessions; optionally stop only non-MCP HUD processes.
+if ($KillHud) {
+    $HudProcs = Get-CimInstance Win32_Process -Filter "Name = 'bob-pilot.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -notmatch '\bmcp\b' }
+    foreach ($P in $HudProcs) {
+        Write-Host "Stopping HUD process PID $($P.ProcessId)..."
+        Stop-Process -Id $P.ProcessId -Force -ErrorAction SilentlyContinue
+    }
+    if ($HudProcs) {
+        Start-Sleep -Milliseconds 250
+    }
 }
 
 if (-not $SkipBuild) {
@@ -66,16 +100,13 @@ if (-not (Test-Path -LiteralPath $DistDir)) {
     New-Item -ItemType Directory -Path $DistDir -Force | Out-Null
 }
 
-Copy-Item -LiteralPath $SourceExe -Destination $DistExe -Force
+Sync-ExeSafe -Source $SourceExe -Dest $DistExe
 
 $StableExe = $null
 if ($env:LOCALAPPDATA) {
     $StableDir = Join-Path $env:LOCALAPPDATA "bob-pilot\bin"
-    if (-not (Test-Path -LiteralPath $StableDir)) {
-        New-Item -ItemType Directory -Path $StableDir -Force | Out-Null
-    }
     $StableExe = Join-Path $StableDir "bob-pilot.exe"
-    Copy-Item -LiteralPath $SourceExe -Destination $StableExe -Force
+    Sync-ExeSafe -Source $SourceExe -Dest $StableExe
 }
 
 $SizeBytes = (Get-Item -LiteralPath $DistExe).Length
