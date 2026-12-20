@@ -133,6 +133,18 @@ class HudWindowTests(unittest.TestCase):
         self.assertNotIn("modePopover", hud_html)
         self.assertIn("lumaInFlight", hud_html)
 
+    def test_hud_single_pill_merges_working_status_and_cancel(self) -> None:
+        from pathlib import Path
+
+        hud_html = (Path(__file__).resolve().parents[1] / "src/bob_pilot/ui/static/hud.html").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn('id="workingBar"', hud_html)
+        self.assertNotIn(".working-bar", hud_html)
+        self.assertIn('id="inputDock"', hud_html)
+        self.assertIn("activeRequestSeq", hud_html)
+        self.assertIn("syncInputDockButtons", hud_html)
+
 
 if __name__ == "__main__":
     unittest.main()

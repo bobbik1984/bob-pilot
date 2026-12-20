@@ -293,6 +293,7 @@ class ActionGate:
 
         self._wechat_guard = dict(self.policy.get("wechat_guardrails", {}))
         self._feishu_policy = dict(self.policy.get("feishu_policy", {}))
+        self.wechat_mode: str = "readonly"
 
         budget_cfg = self.policy.get("budget", {})
         self.budget = budget_ledger or BudgetLedger(
@@ -329,12 +330,36 @@ class ActionGate:
             is not None
         )
 
+    def set_wechat_mode(self, mode: str) -> str:
+        clean = str(mode or "").strip().lower()
+        if clean in {"readonly", "draft_assist", "interactive_confirm"}:
+            self.wechat_mode = clean
+        return self.wechat_mode
+
+    def _is_wechat_target(self, req: ActionRequest) -> bool:
+        proc_lower = (req.origin_or_process or "").lower()
+        title_lower = (req.window_title or "").lower()
+        return req.channel == "wechat" or proc_lower in {"wechat.exe", "weixin.exe"} or "微信" in title_lower
+
+    def _is_wechat_send_action(self, req: ActionRequest) -> bool:
+        if not self._is_wechat_target(req):
+            return False
+        if req.action == "send_message":
+            return True
+        if req.action == "desktop_type" and bool(req.metadata.get("press_enter", False)):
+            return True
+        if req.action == "desktop_key":
+            target_lower = (req.target or "").strip().lower()
+            if target_lower in {"enter", "return", "ctrl+enter", "alt+s"}:
+                return True
+        return False
+
     def _check_im_guardrails(self, req: ActionRequest) -> GateDecision | None:
         proc_lower = (req.origin_or_process or "").lower()
         title_lower = (req.window_title or "").lower()
         action = req.action
 
-        if req.channel == "wechat" or proc_lower in {"wechat.exe", "weixin.exe"} or "微信" in title_lower:
+        if self._is_wechat_target(req):
             if action == "read_ui_tree" and not self._wechat_guard.get("allow_uia", False):
                 return GateDecision(
                     allowed=False,
@@ -342,6 +367,14 @@ class ActionGate:
                     tier="forbidden",
                     reason="WeChat UIA access is permanently forbidden (BP-D-005)",
                     rule_id="wechat_no_uia",
+                )
+            if action == "desktop_view_click" and not self._wechat_guard.get("allow_readonly_view_click", False):
+                return GateDecision(
+                    allowed=False,
+                    requires_human_confirm=False,
+                    tier="forbidden",
+                    reason="WeChat read-only view click is disabled by policy",
+                    rule_id="wechat_no_auto_input",
                 )
             if action in {
                 "click_element",
@@ -352,22 +385,28 @@ class ActionGate:
                 "desktop_type",
                 "desktop_key",
             }:
-                if not self._wechat_guard.get("allow_auto_send", False):
+                if self.wechat_mode == "readonly":
+                    if not self._wechat_guard.get("allow_auto_send", False):
+                        return GateDecision(
+                            allowed=False,
+                            requires_human_confirm=False,
+                            tier="forbidden",
+                            reason="WeChat automated input/send is forbidden; stage draft to clipboard instead",
+                            rule_id="wechat_no_auto_input",
+                        )
+                elif self.wechat_mode == "draft_assist":
+                    press_enter = bool(req.metadata.get("press_enter", False))
+                    if action in {"desktop_click", "desktop_type"} and not press_enter:
+                        return None
                     return GateDecision(
                         allowed=False,
                         requires_human_confirm=False,
                         tier="forbidden",
-                        reason="WeChat automated input/send is forbidden; stage draft to clipboard instead",
-                        rule_id="wechat_no_auto_input",
+                        reason="微信当前处于「辅助填草稿」模式，允许点击与输入草稿，但禁止自动按回车或发送；请由你本人确认发送。",
+                        rule_id="wechat_draft_assist_no_send",
                     )
-            if action == "desktop_view_click" and not self._wechat_guard.get("allow_readonly_view_click", False):
-                return GateDecision(
-                    allowed=False,
-                    requires_human_confirm=False,
-                    tier="forbidden",
-                    reason="WeChat read-only view click is disabled by policy",
-                    rule_id="wechat_no_auto_input",
-                )
+                elif self.wechat_mode == "interactive_confirm":
+                    return None
 
         is_feishu_desktop = (
             req.channel == "feishu_desktop"
@@ -433,10 +472,12 @@ class ActionGate:
                 rule_id="unknown_action_fail_closed",
             )
 
-        # 4. Channel-specific IM guardrails (BP-D-005).
+        # 4. Channel-specific IM guardrails (BP-D-005 + optional P6.9 wechat_mode).
         im_block = self._check_im_guardrails(req)
         if im_block is not None:
             return im_block
+        if self.wechat_mode == "interactive_confirm" and self._is_wechat_send_action(req):
+            tier = "red"
 
         # 5. Sensitive window / process privacy blacklist.
         bl_hit = self._matches_privacy_blacklist(req)

@@ -303,6 +303,38 @@ class UiServerTests(unittest.TestCase):
         self.assertTrue(json.loads(raw_ok)["ok"])
         self.assertEqual(self.app.agent_loop._history, [])
 
+    def test_channel_modes_and_launch_clean_edge_endpoints(self) -> None:
+        from unittest.mock import patch
+
+        code_no_tok, _ = self._req("/api/actions/launch-clean-edge", method="POST", body={})
+        self.assertEqual(code_no_tok, 403)
+
+        code_m, raw_m = self._req(
+            "/api/modes",
+            method="POST",
+            body={"browser_mode": "user_edge", "wechat_mode": "draft_assist"},
+            token=self.app.session_token,
+        )
+        self.assertEqual(code_m, 200)
+        payload = json.loads(raw_m)
+        self.assertEqual(payload["modes"], {"control_mode": "copilot", "resource_mode": "balanced"})
+        self.assertEqual(payload["channel_modes"], {"browser_mode": "user_edge", "wechat_mode": "draft_assist"})
+        self.assertEqual(self.svc.action_gate.wechat_mode, "draft_assist")
+
+        with patch.object(
+            self.svc,
+            "launch_clean_edge",
+            return_value={"ok": True, "status": "launched", "cdp_url": "http://127.0.0.1:9222"},
+        ):
+            code_e, raw_e = self._req(
+                "/api/actions/launch-clean-edge",
+                method="POST",
+                body={"url": "https://www.youtube.com/"},
+                token=self.app.session_token,
+            )
+        self.assertEqual(code_e, 200)
+        self.assertTrue(json.loads(raw_e)["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

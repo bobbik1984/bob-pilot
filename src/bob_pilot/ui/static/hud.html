@@ -233,12 +233,14 @@
     .shell:hover .input-dock,
     .shell.awake .input-dock,
     .input-dock:hover,
-    .input-dock:focus-within {
+    .input-dock:focus-within,
+    .input-dock.working {
       opacity: 1;
       background: var(--pill-bg-focus);
       border-color: var(--pill-border-wake);
       box-shadow: var(--wake-glow);
     }
+    .input-dock.working input::placeholder { color: var(--text); opacity: 0.86; }
     .input-dock input {
       flex: 1;
       border: none;
@@ -337,33 +339,6 @@
       border-color: var(--accent);
       color: var(--accent);
       font-weight: 600;
-    }
-
-    /* Live working subtitle pill with inline Cancel/Stop */
-    .working-bar {
-      display: none;
-      width: min(360px, 100%);
-      flex-shrink: 0;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      padding: 5px 8px 5px 14px;
-      background: var(--pill-bg);
-      backdrop-filter: blur(18px);
-      -webkit-backdrop-filter: blur(18px);
-      border: 1px solid var(--pill-border);
-      border-radius: 999px;
-      box-shadow: var(--shadow-soft);
-      font-size: 12px;
-      color: var(--text);
-    }
-    .working-bar.open { display: flex; }
-    #workingText {
-      flex: 1;
-      min-width: 0;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
     }
 
     /* Translucent expanding single-reply card */
@@ -492,10 +467,11 @@
       </div>
     </div>
 
-    <div class="input-dock">
+    <div id="inputDock" class="input-dock">
       <input id="promptInput" type="text" autocomplete="off" />
       <button id="toggleReplyBtn" class="icon-btn hidden" type="button"></button>
       <button id="micBtn" class="mic-btn" type="button"></button>
+      <button id="cancelWorkBtn" class="icon-btn danger hidden" type="button"></button>
       <button id="sendBtn" class="send-btn" type="button"></button>
     </div>
 
@@ -527,11 +503,6 @@
         <button class="mode-seg" data-lang-choice="zh" type="button">中文</button>
         <button class="mode-seg" data-lang-choice="en" type="button">EN</button>
       </div>
-    </div>
-
-    <div id="workingBar" class="working-bar">
-      <span id="workingText">正在思考与执行...</span>
-      <button id="cancelWorkBtn" class="icon-btn danger" type="button"></button>
     </div>
 
     <div id="replyPanel" class="reply-panel">
@@ -691,8 +662,31 @@
     let hasReply = false;
     let isExpanded = false;
     let isWorking = false;
+    let activeRequestSeq = 0;
+    let workingStatusText = "";
     let speakResetTimer = null;
     let modeOpen = false;
+
+    function syncInputDockButtons() {
+      const inputEl = document.getElementById("promptInput");
+      const sendBtn = document.getElementById("sendBtn");
+      const cancelBtn = document.getElementById("cancelWorkBtn");
+      const dock = document.getElementById("inputDock");
+      if (!inputEl || !sendBtn || !cancelBtn || !dock) return;
+      const hasText = inputEl.value.trim().length > 0;
+      sendBtn.classList.toggle("ready", hasText);
+      dock.classList.toggle("working", isWorking);
+      if (isWorking && !hasText) {
+        sendBtn.classList.add("hidden");
+        cancelBtn.classList.remove("hidden");
+      } else {
+        sendBtn.classList.remove("hidden");
+        cancelBtn.classList.add("hidden");
+      }
+      if (!isRecording && !isTranscribing) {
+        inputEl.placeholder = isWorking ? (workingStatusText || t("working")) : t("placeholder");
+      }
+    }
 
     function t(k) { return (I18N[lang] && I18N[lang][k]) || k; }
     function pyApi() { return (window.pywebview && window.pywebview.api) ? window.pywebview.api : null; }
@@ -987,25 +981,27 @@
 
     async function showCompact() {
       isExpanded = false;
-      document.getElementById("workingBar").classList.remove("open");
+      workingStatusText = "";
       document.getElementById("replyPanel").classList.remove("open");
       setBtnIcon("toggleReplyBtn", "down", t("shrink"));
+      syncInputDockButtons();
       await setHostMode("compact");
     }
 
     async function showWorking(text) {
       if (speakResetTimer) { clearTimeout(speakResetTimer); speakResetTimer = null; }
+      workingStatusText = text || t("working");
       document.getElementById("replyPanel").classList.remove("open");
-      document.getElementById("workingText").textContent = text || t("working");
-      document.getElementById("workingBar").classList.add("open");
       setOrbState("think");
-      await setHostMode("working");
+      syncInputDockButtons();
+      await setHostMode("compact");
     }
 
     async function showReply(res) {
       hasReply = true;
       isExpanded = true;
-      document.getElementById("workingBar").classList.remove("open");
+      workingStatusText = "";
+      syncInputDockButtons();
       const panel = document.getElementById("replyPanel");
       const body = document.getElementById("replyBody");
       const trace = document.getElementById("replyTrace");
@@ -1064,12 +1060,15 @@
 
     async function sendChat() {
       const input = document.getElementById("promptInput");
-      const sendBtn = document.getElementById("sendBtn");
       const text = input.value.trim();
-      if (!text || sendBtn.disabled) return;
+      if (!text) return;
+      const mySeq = ++activeRequestSeq;
+      if (isWorking) {
+        await cancelActiveWork();
+        await new Promise((r) => setTimeout(r, 120));
+      }
+      if (mySeq !== activeRequestSeq) return;
       input.value = "";
-      sendBtn.classList.remove("ready");
-      sendBtn.disabled = true;
       isWorking = true;
       if (modeOpen) { modeOpen = false; document.getElementById("ctxMenu").classList.remove("open"); }
       await showWorking(t("working"));
@@ -1089,7 +1088,7 @@
         let buf = "";
         while (true) {
           const { value, done } = await reader.read();
-          if (done) break;
+          if (done || mySeq !== activeRequestSeq) break;
           buf += decoder.decode(value, { stream: true });
           const frames = buf.split("\n\n");
           buf = frames.pop() || "";
@@ -1102,20 +1101,34 @@
             if (!dataLine) continue;
             let payload = null;
             try { payload = JSON.parse(dataLine); } catch (_e) { continue; }
-            if (evName === "progress" && payload && payload.text) {
-              document.getElementById("workingText").textContent = payload.text;
+            if (evName === "progress" && payload && payload.text && mySeq === activeRequestSeq) {
+              workingStatusText = payload.text;
+              syncInputDockButtons();
             } else if (evName === "final") {
               finalRes = payload;
             }
           }
         }
-        await showReply(finalRes || { ok: false, reply: t("reqFail") + "stream closed" });
+        if (mySeq === activeRequestSeq) {
+          isWorking = false;
+          workingStatusText = "";
+          syncInputDockButtons();
+          await showReply(finalRes || { ok: false, reply: t("reqFail") + "stream closed" });
+        }
       } catch (err) {
-        await showReply({ ok: false, reply: t("reqFail") + (err && err.message ? err.message : String(err)) });
+        if (mySeq === activeRequestSeq) {
+          isWorking = false;
+          workingStatusText = "";
+          syncInputDockButtons();
+          await showReply({ ok: false, reply: t("reqFail") + (err && err.message ? err.message : String(err)) });
+        }
       } finally {
-        isWorking = false;
-        sendBtn.disabled = false;
-        await refreshState();
+        if (mySeq === activeRequestSeq) {
+          isWorking = false;
+          workingStatusText = "";
+          syncInputDockButtons();
+          await refreshState();
+        }
       }
     }
 
@@ -1335,7 +1348,7 @@
     const promptInput = document.getElementById("promptInput");
     function setAwake(on) { shellEl.classList.toggle("awake", Boolean(on)); }
     promptInput.addEventListener("input", () => {
-      document.getElementById("sendBtn").classList.toggle("ready", promptInput.value.trim().length > 0);
+      syncInputDockButtons();
       setAwake(true);
     });
     promptInput.addEventListener("focus", () => setAwake(true));

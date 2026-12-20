@@ -422,6 +422,32 @@
       </div>
 
       <div class="section">
+        <h3 id="channelSecTitle">浏览器与微信策略</h3>
+        <label>
+          <span id="lblBrowserMode">浏览器接管方式</span>
+          <select id="browserModeSelect">
+            <option value="auto">自动分流（公开页后台，登录页用你的 Edge）</option>
+            <option value="user_edge">直控我当前 Edge（免登录、无横幅）</option>
+            <option value="cdp_edge">正常 Edge 工作窗（CDP 9222 后台复用）</option>
+            <option value="isolated">独立隔离浏览器（Playwright Work Profile）</option>
+          </select>
+        </label>
+        <div class="row">
+          <button id="launchCleanEdgeBtn" type="button">打开正常 Edge 工作窗（免风控登录）</button>
+        </div>
+        <div id="cleanEdgeMsg" class="muted"></div>
+        <label>
+          <span id="lblWechatMode">微信交互策略</span>
+          <select id="wechatModeSelect">
+            <option value="readonly">只读安全（默认：截屏 + 大图 + 剪贴板草稿）</option>
+            <option value="draft_assist">辅助填草稿（可点输入框填字，禁止回车发送）</option>
+            <option value="interactive_confirm">确认后交互（发送前强制人工确认）</option>
+          </select>
+        </label>
+        <div id="wechatModeHint" class="muted">永久底线：无论哪一档，均禁止 UIA 树遍历、Hook 注入、读本地数据库与后台轮询。</div>
+      </div>
+
+      <div class="section">
         <h3 id="pluginSecTitle"></h3>
         <div id="pluginDesc" class="muted"></div>
         <div class="row">
@@ -904,8 +930,12 @@
         }
         const cm = document.getElementById("ctrlModeSelect");
         const rm = document.getElementById("resModeSelect");
+        const bm = document.getElementById("browserModeSelect");
+        const wm = document.getElementById("wechatModeSelect");
         if (cm && p && p.control_mode) cm.value = p.control_mode;
         if (rm && p && p.resource_mode) rm.value = p.resource_mode;
+        if (bm && p && p.browser_mode) bm.value = p.browser_mode;
+        if (wm && p && p.wechat_mode) wm.value = p.wechat_mode;
       } catch (_e) {}
     }
 
@@ -937,6 +967,22 @@
     };
     document.getElementById("resModeSelect").onchange = async (e) => {
       try { await api("/api/modes", "POST", { resource_mode: e.target.value }); } catch (_e) {}
+    };
+    document.getElementById("browserModeSelect").onchange = async (e) => {
+      try { await api("/api/modes", "POST", { browser_mode: e.target.value }); } catch (_e) {}
+    };
+    document.getElementById("wechatModeSelect").onchange = async (e) => {
+      try { await api("/api/modes", "POST", { wechat_mode: e.target.value }); } catch (_e) {}
+    };
+    document.getElementById("launchCleanEdgeBtn").onclick = async () => {
+      const msgEl = document.getElementById("cleanEdgeMsg");
+      msgEl.textContent = "正在启动正常 Edge 工作窗...";
+      try {
+        const res = await api("/api/actions/launch-clean-edge", "POST", { url: "https://www.youtube.com/", port: 9222 });
+        msgEl.textContent = res.message || (res.ok ? "已启动。" : "启动失败。");
+      } catch (err) {
+        msgEl.textContent = String(err && err.message ? err.message : err);
+      }
     };
 
     document.getElementById("killBtn").onclick = async () => {

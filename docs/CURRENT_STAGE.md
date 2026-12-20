@@ -1,6 +1,6 @@
 # BobPilot — 当前阶段与施工合同（CURRENT_STAGE）
 
-> **当前阶段**：**P0–P6.8 全部交付（资源三档真实调度 + 独立对话配方 + 多轮与 HITL 续跑 + 跨进程桌面单写者锁 + DeskDive 归档）**
+> **当前阶段**：**P0–P6.9 全部交付（单胶囊极简 HUD + 零扩展双轨浏览器 + 微信三档交互开关）**
 
 ## 1. 已完成里程碑
 
@@ -42,6 +42,10 @@
   - `router/brain_store.py` + `runtime/agent_loop.py`：`BrainClient` 传递 `task_state` 并回传 `budget_degraded` 软降级信号；独立对话接入 `recipe_list` / `recipe_replay`、`eco` 档按意图工具裁剪、6 轮纯文本短期历史与 HITL `continue_after_hitl()` 自动续跑
   - `ui/server.py` + `ui/static/hud.html`：新增 `POST /api/chat/reset`，HITL 恢复按钮传 `continue_task: true` 自动续跑并展示回复/步骤/审批卡
   - `references/2026-12-20-bobpilot-competitive-analysis.md`：补充归档 `lymvista/DeskDive`（MIT/Apache-2.0，纯 Rust 单二进制、Named Pipes + `runtime.lock`、Gemini 4 Live）
+- `[x]` **P6.9（单胶囊极简 HUD + 零扩展双轨浏览器 + 微信三档开关，见 `BP-D-012`）**：
+  - `ui/static/hud.html`：移除独立 `#workingBar`，进度与取消按钮合入主 `.input-dock`，打字自动切回发送并支持随时回车打断改口（单行不跳动）
+  - `perception/browser_session.py` + `mcp_server/server.py` + `runtime/agent_loop.py`：新增 `browser_mode`（`auto` / `user_edge` / `cdp_edge` / `isolated`）与一键拉起无 `--enable-automation` 标记的原版 Edge 工作窗（`POST /api/actions/launch-clean-edge`），避免 Google 登录风控拦截
+  - `security/policy.py` + `ui/server.py` + `ui/static/index.html`：新增 `wechat_mode`（`readonly` / `draft_assist` / `interactive_confirm`）三档开关并接入设置抽屉；UIA / Hook / 读库 / 后台轮询永久禁用
 
 ## 2. 立即体验
 

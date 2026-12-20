@@ -279,6 +279,103 @@ class SafetyAndLoopTests(unittest.TestCase):
             degraded = svc.get_resource_profile(degraded=True)
             self.assertEqual(degraded["tier"], "eco")
 
+    def test_wechat_mode_three_tiers_and_permanent_redlines(self) -> None:
+        from bob_pilot.security.policy import ActionGate, ActionRequest
+
+        gate = ActionGate()
+        # Default readonly: denies desktop_click and desktop_type on WeChat.
+        self.assertFalse(
+            gate.evaluate(ActionRequest(channel="desktop", action="desktop_click", origin_or_process="Weixin.exe", window_title="微信")).allowed
+        )
+        self.assertFalse(
+            gate.evaluate(ActionRequest(channel="desktop", action="desktop_type", origin_or_process="Weixin.exe", window_title="微信")).allowed
+        )
+
+        # draft_assist: allows click & type(press_enter=False), blocks press_enter=True / Enter / UIA / Hook / WeChat Pay.
+        gate.set_wechat_mode("draft_assist")
+        self.assertTrue(
+            gate.evaluate(ActionRequest(channel="desktop", action="desktop_click", origin_or_process="Weixin.exe", window_title="微信")).allowed
+        )
+        self.assertTrue(
+            gate.evaluate(
+                ActionRequest(channel="desktop", action="desktop_type", origin_or_process="Weixin.exe", window_title="微信", metadata={"press_enter": False})
+            ).allowed
+        )
+        self.assertFalse(
+            gate.evaluate(
+                ActionRequest(channel="desktop", action="desktop_type", origin_or_process="Weixin.exe", window_title="微信", metadata={"press_enter": True})
+            ).allowed
+        )
+        self.assertFalse(
+            gate.evaluate(ActionRequest(channel="desktop", action="desktop_key", target="enter", origin_or_process="Weixin.exe", window_title="微信")).allowed
+        )
+        self.assertFalse(
+            gate.evaluate(ActionRequest(channel="wechat", action="read_ui_tree", origin_or_process="Weixin.exe", window_title="微信")).allowed
+        )
+        self.assertFalse(
+            gate.evaluate(ActionRequest(channel="desktop", action="wechat_hook", origin_or_process="Weixin.exe", window_title="微信")).allowed
+        )
+
+        # interactive_confirm: send actions require human confirm; UIA and privacy blacklist stay hard-denied.
+        gate.set_wechat_mode("interactive_confirm")
+        send_req = ActionRequest(
+            channel="desktop", action="desktop_type", origin_or_process="Weixin.exe", window_title="微信", metadata={"press_enter": True}
+        )
+        d_send = gate.evaluate(send_req)
+        self.assertFalse(d_send.allowed)
+        self.assertTrue(d_send.requires_human_confirm)
+        self.assertTrue(gate.evaluate(send_req, human_confirmed=True).allowed)
+
+        key_req = ActionRequest(channel="desktop", action="desktop_key", target="ctrl+enter", origin_or_process="Weixin.exe", window_title="微信")
+        d_key = gate.evaluate(key_req)
+        self.assertFalse(d_key.allowed)
+        self.assertTrue(d_key.requires_human_confirm)
+        self.assertTrue(gate.evaluate(key_req, human_confirmed=True).allowed)
+
+        # Even with human_confirmed=True, UIA and WeChat Pay remain forbidden.
+        self.assertFalse(
+            gate.evaluate(ActionRequest(channel="wechat", action="read_ui_tree", origin_or_process="Weixin.exe", window_title="微信"), human_confirmed=True).allowed
+        )
+        self.assertFalse(
+            gate.evaluate(ActionRequest(channel="desktop", action="desktop_click", origin_or_process="Weixin.exe", window_title="微信支付"), human_confirmed=True).allowed
+        )
+
+    def test_clean_edge_launch_args_and_browser_mode_routing(self) -> None:
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from bob_pilot.mcp_server.server import BobPilotMcpService
+        from bob_pilot.perception.browser_session import build_clean_edge_launch_args
+
+        args = build_clean_edge_launch_args("msedge.exe", Path(r"C:\tmp\edge_cdp"), port=9222, start_url="https://www.youtube.com/")
+        self.assertIn("--remote-debugging-port=9222", args)
+        self.assertNotIn("--enable-automation", args)
+
+        with tempfile.TemporaryDirectory() as td:
+            svc = BobPilotMcpService(state_root=Path(td))
+
+            svc.set_modes(browser_mode="user_edge")
+            r_user = svc.browser_open(url="https://www.youtube.com/")
+            self.assertFalse(r_user["ok"])
+            self.assertEqual(r_user["status"], "use_user_edge_window")
+
+            svc.set_modes(browser_mode="auto")
+            with patch("bob_pilot.mcp_server.server.probe_loopback_cdp", return_value=None):
+                r_login = svc.browser_open(url="https://www.youtube.com/", background=False)
+            self.assertFalse(r_login["ok"])
+            self.assertEqual(r_login["status"], "prefer_user_edge_for_login")
+
+            with (
+                patch("bob_pilot.mcp_server.server.probe_loopback_cdp", return_value="http://127.0.0.1:9222"),
+                patch.object(svc.session, "attach_cdp") as mock_attach,
+                patch.object(svc.web_executor, "goto") as mock_goto,
+            ):
+                mock_goto.return_value = type("R", (), {"ok": True, "status": "ok", "message": "navigated", "data": {}})()
+                r_cdp = svc.browser_open(url="https://www.youtube.com/")
+            self.assertTrue(r_cdp["ok"])
+            mock_attach.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

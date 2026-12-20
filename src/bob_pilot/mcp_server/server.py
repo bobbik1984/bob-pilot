@@ -28,7 +28,14 @@ from bob_pilot.executor.desktop_actuator import (
 )
 from bob_pilot.executor.web_executor import WebExecutor
 from bob_pilot.host.safety import DesktopBusyError, DesktopWriterLock, KillSwitch, default_foreground_probe
-from bob_pilot.perception.browser_session import BrowserSessionManager, SessionState
+from urllib.parse import urlparse
+
+from bob_pilot.perception.browser_session import (
+    BrowserSessionManager,
+    SessionState,
+    launch_clean_edge_for_cdp,
+    probe_loopback_cdp,
+)
 from bob_pilot.perception.desktop_vision import (
     FrameDiffTracker,
     capture_region_png,
@@ -52,6 +59,23 @@ from bob_pilot.security.audit import AuditLogger, sanitize_text
 from bob_pilot.security.policy import ActionGate, ActionRequest, BudgetLedger, load_policy
 from bob_pilot.ui.hud_window import stealth_hud_for_capture
 
+
+_LOGIN_SENSITIVE_HOSTS = frozenset({
+    "accounts.google.com",
+    "youtube.com",
+    "www.youtube.com",
+    "mail.google.com",
+    "drive.google.com",
+    "docs.google.com",
+    "feishu.cn",
+    "www.feishu.cn",
+    "github.com",
+    "x.com",
+    "twitter.com",
+    "notion.so",
+    "chatgpt.com",
+    "claude.ai",
+})
 
 _OBSERVE_BLOCKED_ACTIONS = frozenset({
     "browser_open",
@@ -180,15 +204,22 @@ class BobPilotMcpService:
         self._last_desktop_zoom_png: bytes | None = None
         self.control_mode: str = "copilot"
         self.resource_mode: str = "balanced"
+        self.browser_mode: str = "auto"
+        self.wechat_mode: str = "readonly"
 
     def get_modes(self) -> dict[str, str]:
         return {"control_mode": self.control_mode, "resource_mode": self.resource_mode}
+
+    def get_channel_modes(self) -> dict[str, str]:
+        return {"browser_mode": self.browser_mode, "wechat_mode": self.wechat_mode}
 
     def set_modes(
         self,
         *,
         control_mode: str | None = None,
         resource_mode: str | None = None,
+        browser_mode: str | None = None,
+        wechat_mode: str | None = None,
     ) -> dict[str, str]:
         if control_mode is not None:
             cm = str(control_mode).strip().lower()
@@ -198,7 +229,24 @@ class BobPilotMcpService:
             rm = str(resource_mode).strip().lower()
             if rm in {"eco", "balanced", "live"}:
                 self.resource_mode = rm
+        if browser_mode is not None:
+            bm = str(browser_mode).strip().lower()
+            if bm in {"auto", "user_edge", "cdp_edge", "isolated"}:
+                self.browser_mode = bm
+        if wechat_mode is not None:
+            wm = str(wechat_mode).strip().lower()
+            if wm in {"readonly", "draft_assist", "interactive_confirm"}:
+                self.wechat_mode = wm
+                self.action_gate.set_wechat_mode(wm)
         return self.get_modes()
+
+    def launch_clean_edge(self, *, url: str = "https://www.youtube.com/", port: int = 9222) -> dict[str, Any]:
+        """Launch a normal native Edge work window without --enable-automation flags."""
+        if self.kill_switch.is_triggered:
+            return {"ok": False, "status": "emergency_stopped", "message": self.kill_switch.reason}
+        res = launch_clean_edge_for_cdp(self.state_root, port=port, start_url=url)
+        self.audit_logger.record("launch_clean_edge", status=res.get("status"), ok=res.get("ok"))
+        return res
 
     def get_resource_profile(self, *, degraded: bool = False) -> dict[str, Any]:
         """Return concrete execution budgets driven by resource_mode (forced to eco on soft degrade)."""
@@ -394,6 +442,31 @@ class BobPilotMcpService:
             target_url = f"https://{target_url}"
 
         clean_cdp = str(cdp_url or "").strip()
+        if not clean_cdp:
+            if self.browser_mode == "user_edge":
+                return {
+                    "ok": False,
+                    "status": "use_user_edge_window",
+                    "message": "当前浏览器模式为「直控我当前 Edge」，不另开独立浏览器。请调用 desktop_list_windows 找到用户的 msedge.exe 窗口，切过去后按 Ctrl+T、Ctrl+L 输入网址并视觉操作。",
+                }
+            if self.browser_mode in {"auto", "cdp_edge"}:
+                detected_cdp = probe_loopback_cdp(9222)
+                if detected_cdp:
+                    clean_cdp = detected_cdp
+                elif self.browser_mode == "cdp_edge":
+                    return {
+                        "ok": False,
+                        "status": "cdp_edge_not_running",
+                        "message": "未检测到正常 Edge 工作窗 (127.0.0.1:9222)。请先在设置里点击「打开正常 Edge 工作窗」登录一次，或切为「直控我当前 Edge」。",
+                    }
+                elif self.browser_mode == "auto" and not background and not headless and target_url:
+                    host = (urlparse(target_url).hostname or "").lower()
+                    if host in _LOGIN_SENSITIVE_HOSTS:
+                        return {
+                            "ok": False,
+                            "status": "prefer_user_edge_for_login",
+                            "message": "该站点需要个人登录态，独立测试浏览器可能被 Google 等登录风控拦截。请优先调用 desktop_list_windows 找到用户已打开的 msedge.exe 窗口并按 Ctrl+T / Ctrl+L 访问；或请用户在设置里点「打开正常 Edge 工作窗」登录一次。",
+                        }
         reused = False
         if clean_cdp:
             if self.session.is_open and self.session.cdp_attached and self.session.cdp_url == clean_cdp:
@@ -1245,9 +1318,13 @@ class BobPilotMcpService:
                 action="desktop_type",
                 origin_or_process=win.process_name,
                 window_title=win.title,
+                metadata={"press_enter": bool(press_enter)},
             )
         )
         if not decision.allowed:
+            if decision.requires_human_confirm:
+                self.audit_logger.record("desktop_type_confirm_required", hwnd=win.hwnd, rule_id=decision.rule_id)
+                return {"ok": False, "status": "requires_human_confirm", "message": decision.reason}
             self.audit_logger.record("desktop_type_denied", hwnd=win.hwnd, rule_id=decision.rule_id)
             return {"ok": False, "status": "denied", "message": decision.reason}
         prof = self.get_resource_profile()
@@ -1319,6 +1396,9 @@ class BobPilotMcpService:
                 )
             )
             if not decision.allowed:
+                if decision.requires_human_confirm:
+                    self.audit_logger.record("desktop_hotkey_confirm_required", hwnd=win.hwnd, rule_id=decision.rule_id)
+                    return {"ok": False, "status": "requires_human_confirm", "message": decision.reason}
                 self.audit_logger.record("desktop_hotkey_denied", hwnd=win.hwnd, rule_id=decision.rule_id)
                 return {"ok": False, "status": "denied", "message": decision.reason}
         prof = self.get_resource_profile()

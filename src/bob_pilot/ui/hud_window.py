@@ -73,6 +73,8 @@ class HudWindowPrefs:
     lang: str = "zh"
     control_mode: str = "copilot"
     resource_mode: str = "balanced"
+    browser_mode: str = "auto"
+    wechat_mode: str = "readonly"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -84,6 +86,8 @@ class HudWindowPrefs:
             "lang": self.lang,
             "control_mode": self.control_mode,
             "resource_mode": self.resource_mode,
+            "browser_mode": self.browser_mode,
+            "wechat_mode": self.wechat_mode,
         }
 
 
@@ -123,6 +127,12 @@ def clamp_prefs(raw: dict[str, Any] | None) -> HudWindowPrefs:
     resource_mode = str(data.get("resource_mode", "balanced")).lower()
     if resource_mode not in {"eco", "balanced", "live"}:
         resource_mode = "balanced"
+    browser_mode = str(data.get("browser_mode", "auto")).lower()
+    if browser_mode not in {"auto", "user_edge", "cdp_edge", "isolated"}:
+        browser_mode = "auto"
+    wechat_mode = str(data.get("wechat_mode", "readonly")).lower()
+    if wechat_mode not in {"readonly", "draft_assist", "interactive_confirm"}:
+        wechat_mode = "readonly"
 
     return HudWindowPrefs(
         x=_opt_int(data.get("x")),
@@ -133,6 +143,8 @@ def clamp_prefs(raw: dict[str, Any] | None) -> HudWindowPrefs:
         lang=lang,
         control_mode=control_mode,
         resource_mode=resource_mode,
+        browser_mode=browser_mode,
+        wechat_mode=wechat_mode,
     )
 
 

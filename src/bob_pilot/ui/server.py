@@ -120,11 +120,13 @@ class BobPilotUiApp:
             max_workers=1,
             thread_name_prefix="bobpilot-pw",
         )
-        # Restore persisted dual-axis modes into the active MCP service.
+        # Restore persisted dual-axis & channel modes into the active MCP service.
         saved_prefs = self.get_hud_prefs()
         self.service.set_modes(
             control_mode=saved_prefs.get("control_mode"),
             resource_mode=saved_prefs.get("resource_mode"),
+            browser_mode=saved_prefs.get("browser_mode"),
+            wechat_mode=saved_prefs.get("wechat_mode"),
         )
 
     def start_chat_cancel_token(self) -> threading.Event:
@@ -168,13 +170,26 @@ class BobPilotUiApp:
 
     def update_hud_prefs(self, patch: dict[str, Any]) -> dict[str, Any]:
         merged = self.get_hud_prefs()
-        for k in ("x", "y", "width", "expanded_height", "theme", "lang", "control_mode", "resource_mode"):
+        for k in (
+            "x",
+            "y",
+            "width",
+            "expanded_height",
+            "theme",
+            "lang",
+            "control_mode",
+            "resource_mode",
+            "browser_mode",
+            "wechat_mode",
+        ):
             if k in patch:
                 merged[k] = patch[k]
         cleaned = clamp_prefs(merged).to_dict()
         self.service.set_modes(
             control_mode=cleaned.get("control_mode"),
             resource_mode=cleaned.get("resource_mode"),
+            browser_mode=cleaned.get("browser_mode"),
+            wechat_mode=cleaned.get("wechat_mode"),
         )
         p = self._hud_prefs_path()
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -220,6 +235,7 @@ class BobPilotUiApp:
             "has_wechat_capture": self.service._last_wechat_capture is not None,
             "activity": self.get_activity(),
             "modes": self.service.get_modes(),
+            "channel_modes": self.service.get_channel_modes(),
             "plugins": _build_plugin_snippets(),
         }
 
@@ -373,10 +389,9 @@ def create_http_server(
 
             if self.path == "/api/modes":
                 patch = {}
-                if "control_mode" in body:
-                    patch["control_mode"] = body["control_mode"]
-                if "resource_mode" in body:
-                    patch["resource_mode"] = body["resource_mode"]
+                for k in ("control_mode", "resource_mode", "browser_mode", "wechat_mode"):
+                    if k in body:
+                        patch[k] = body[k]
                 prefs = app.update_hud_prefs(patch)
                 self._send_json(
                     200,
@@ -386,8 +401,21 @@ def create_http_server(
                             "control_mode": prefs["control_mode"],
                             "resource_mode": prefs["resource_mode"],
                         },
+                        "channel_modes": {
+                            "browser_mode": prefs["browser_mode"],
+                            "wechat_mode": prefs["wechat_mode"],
+                        },
                     },
                 )
+                return
+
+            if self.path == "/api/actions/launch-clean-edge":
+                url = str(body.get("url", "https://www.youtube.com/") or "https://www.youtube.com/")
+                try:
+                    port_num = int(body.get("port", 9222))
+                except (TypeError, ValueError):
+                    port_num = 9222
+                self._send_json(200, app.service.launch_clean_edge(url=url, port=port_num))
                 return
 
             if self.path == "/api/chat/cancel":

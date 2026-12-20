@@ -47,9 +47,16 @@ _SYSTEM_PROMPT = (
 )
 
 
-def _build_system_prompt(control_mode: str, resource_mode: str) -> str:
+def _build_system_prompt(
+    control_mode: str,
+    resource_mode: str,
+    browser_mode: str = "auto",
+    wechat_mode: str = "readonly",
+) -> str:
     cm = str(control_mode or "copilot").lower()
     rm = str(resource_mode or "balanced").lower()
+    bm = str(browser_mode or "auto").lower()
+    wm = str(wechat_mode or "readonly").lower()
     if cm == "observe":
         mode_note = (
             "\n\n【当前运行模式】control_mode=observe（只看）, resource_mode="
@@ -64,7 +71,27 @@ def _build_system_prompt(control_mode: str, resource_mode: str) -> str:
         )
     else:
         mode_note = f"\n\n【当前运行模式】control_mode={cm}, resource_mode={rm}。"
-    return _SYSTEM_PROMPT + mode_note
+    if bm == "user_edge":
+        browser_note = (
+            "\n【浏览器策略】browser_mode=user_edge（直控用户日常 Edge）：不要另开独立浏览器。"
+            "请先 desktop_list_windows 找到用户已打开的 msedge.exe / chrome.exe 窗口，切过去后按 Ctrl+T、Ctrl+L 输入网址并视觉操作；不要建议用户安装浏览器扩展。"
+        )
+    elif bm == "cdp_edge":
+        browser_note = "\n【浏览器策略】browser_mode=cdp_edge（正常 Edge 工作窗）：优先通过 browser_open 附着本机 127.0.0.1:9222，未启动时提示用户点设置里的「打开正常 Edge 工作窗」。"
+    elif bm == "isolated":
+        browser_note = "\n【浏览器策略】browser_mode=isolated（独立隔离浏览器）：使用隔离 Work Profile。"
+    else:
+        browser_note = (
+            "\n【浏览器策略】browser_mode=auto（自动分流）：公开免登录页面可用 browser_open(url=..., background=true) 后台快读；"
+            "涉及 YouTube / Google / Gmail / 飞书等个人登录态站点时，优先用 desktop_list_windows 找用户已打开的 msedge.exe 窗口并按 Ctrl+T、Ctrl+L 操作，或提示点设置里的「打开正常 Edge 工作窗」。绝不建议用户安装扩展。"
+        )
+    if wm == "draft_assist":
+        wechat_note = "\n【微信策略】wechat_mode=draft_assist（辅助填草稿）：允许视觉点击输入框并 desktop_type(..., press_enter=False) 填草稿，严禁按 Enter/发送；仍永久禁止 UIA/Hook/读库/后台轮询。"
+    elif wm == "interactive_confirm":
+        wechat_note = "\n【微信策略】wechat_mode=interactive_confirm（确认后交互）：允许视觉辅助点击/填字，任何发送动作会触发人工确认门禁；仍永久禁止 UIA/Hook/读库/后台轮询。"
+    else:
+        wechat_note = "\n【微信策略】wechat_mode=readonly（默认只读）：仅允许只读截屏、放大、点缩略图看大图后 Esc 关闭、以及 clipboard_stage_draft 剪贴板草稿；永久禁止 UIA/Hook/读库/后台轮询与自动发送。"
+    return _SYSTEM_PROMPT + mode_note + browser_note + wechat_note
 
 _TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
@@ -757,6 +784,11 @@ class StandaloneAgentLoop:
 
         control_mode = str(getattr(self.service, "control_mode", "copilot") or "copilot")
         resource_mode = str(getattr(self.service, "resource_mode", "balanced") or "balanced")
+        channel_modes = (
+            self.service.get_channel_modes()
+            if hasattr(self.service, "get_channel_modes")
+            else {"browser_mode": "auto", "wechat_mode": "readonly"}
+        )
         task_state = getattr(getattr(self.service, "web_executor", None), "task_state", None)
         pre_degraded = False
         try:
@@ -778,7 +810,15 @@ class StandaloneAgentLoop:
         turn_budget = int(profile["max_turns"]) if control_mode == "auto" else min(self.max_turns, int(profile["max_turns"]))
         active_tools = _select_tool_schemas(text, prune=bool(profile.get("prune_tools", False)))
         messages: list[dict[str, Any]] = [
-            {"role": "system", "content": _build_system_prompt(control_mode, str(profile["tier"]))},
+            {
+                "role": "system",
+                "content": _build_system_prompt(
+                    control_mode,
+                    str(profile["tier"]),
+                    browser_mode=str(channel_modes.get("browser_mode", "auto")),
+                    wechat_mode=str(channel_modes.get("wechat_mode", "readonly")),
+                ),
+            },
             *self._history,
             {"role": "user", "content": text},
         ]

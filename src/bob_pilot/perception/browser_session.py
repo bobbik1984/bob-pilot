@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import secrets
+import shutil
+import subprocess
+import urllib.request
 import uuid
 from dataclasses import dataclass
 from enum import Enum
@@ -27,6 +31,94 @@ def validate_loopback_cdp_url(cdp_url: str) -> str:
     if scheme not in {"http", "https", "ws", "wss"} or host not in _LOOPBACK_HOSTS:
         raise ValueError(f"CDP URL must use a loopback host (127.0.0.1/localhost/::1): {cdp_url!r}")
     return cleaned
+
+
+def probe_loopback_cdp(port: int = 9222, *, timeout_s: float = 0.35) -> str | None:
+    """Return loopback CDP HTTP URL if a real browser debugging endpoint is live."""
+    cdp_url = f"http://127.0.0.1:{int(port)}"
+    try:
+        with urllib.request.urlopen(f"{cdp_url}/json/version", timeout=timeout_s) as resp:
+            if resp.status != 200:
+                return None
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        if isinstance(data, dict) and data.get("webSocketDebuggerUrl"):
+            return cdp_url
+    except Exception:
+        return None
+    return None
+
+
+def find_native_edge_executable() -> str | None:
+    """Locate native Microsoft Edge executable (never Playwright Chromium)."""
+    found = shutil.which("msedge")
+    if found:
+        return found
+    candidates = [
+        Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
+        Path(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
+    ]
+    local_app = os.environ.get("LOCALAPPDATA")
+    if local_app:
+        candidates.append(Path(local_app) / "Microsoft" / "Edge" / "Application" / "msedge.exe")
+    for cand in candidates:
+        if cand.exists():
+            return str(cand)
+    return None
+
+
+def build_clean_edge_launch_args(
+    exe_path: str,
+    profile_dir: Path,
+    *,
+    port: int = 9222,
+    start_url: str = "",
+) -> list[str]:
+    """Build native Edge launch flags WITHOUT --enable-automation (avoids Google login blocks)."""
+    args = [
+        str(exe_path),
+        f"--user-data-dir={profile_dir}",
+        f"--remote-debugging-port={int(port)}",
+        "--no-first-run",
+        "--no-default-browser-check",
+    ]
+    if str(start_url or "").strip():
+        args.append(str(start_url).strip())
+    return args
+
+
+def launch_clean_edge_for_cdp(
+    state_root: Path,
+    *,
+    port: int = 9222,
+    start_url: str = "https://www.youtube.com/",
+) -> dict[str, Any]:
+    """Launch a normal native Edge work window for one-time user sign-in with loopback CDP."""
+    existing = probe_loopback_cdp(port)
+    if existing:
+        return {
+            "ok": True,
+            "status": "already_running",
+            "cdp_url": existing,
+            "message": "正常 Edge 工作窗已在运行，可直接附着使用。",
+        }
+    exe_path = find_native_edge_executable()
+    if not exe_path:
+        return {
+            "ok": False,
+            "status": "edge_not_found",
+            "message": "未找到本机 Microsoft Edge 可执行文件。",
+        }
+    profile_dir = Path(state_root) / "profiles" / "edge_cdp"
+    profile_dir.mkdir(parents=True, exist_ok=True)
+    args = build_clean_edge_launch_args(exe_path, profile_dir, port=port, start_url=start_url)
+    subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return {
+        "ok": True,
+        "status": "launched",
+        "cdp_url": f"http://127.0.0.1:{int(port)}",
+        "profile_dir": str(profile_dir),
+        "message": "已启动原版正常 Edge 工作窗（无自动化测试标记）。请在此窗口登录 Google/YouTube/飞书一次，之后 BobPilot 将自动附着复用。",
+    }
 
 
 class SessionState(str, Enum):

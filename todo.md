@@ -16,6 +16,6 @@
 - [ ] 固化 10 个固定回归验收场景（覆盖网页、设置、微信只读、权限隔离、打断改口与配方复放）
 
 ## 下一阶段规划候选（待用户确认启动）
-- [ ] **微信交互分级开关 (`wechat_mode`)**：默认只读 (`readonly`) / 辅助输入不发送 (`draft_assist`) / 确认后交互 (`interactive_confirm`)，永久保持零 UIA/Hook/读库/轮询
-- [ ] **纯 Rust 单二进制 `bob-pilot.exe` 迁移**：借鉴 `lymvista/DeskDive`，原生 Win32 透明球 HUD + 桌面执行 + Named Pipes 单写者守护进程 + stdio MCP（脱离 Python/WebView2）
+- [x] **微信交互分级开关 (`wechat_mode`)**：默认只读 (`readonly`) / 辅助输入不发送 (`draft_assist`) / 确认后交互 (`interactive_confirm`)，永久保持零 UIA/Hook/读库/轮询
+- [ ] **纯 Rust 单二进制 `bob-pilot.exe` 迁移（P7）**：借鉴 `lymvista/DeskDive`，原生 Win32 透明球 HUD + 桌面执行 + Named Pipes 单写者守护进程 + stdio MCP（脱离 Python/WebView2）
 - [ ] **Gemini 4 Live WebSocket 双向语音流**：借鉴 DeskDive 帧合并与有序延迟取消，替代单向 PTT 录音转写
