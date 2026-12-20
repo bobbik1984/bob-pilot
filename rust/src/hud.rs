@@ -828,6 +828,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         is_working: bool,
         request_seq: u64,
         cancel_flag: Option<Arc<AtomicBool>>,
+        steer_queue: Arc<Mutex<VecDeque<String>>>,
         working_text: String,
         last_reply_text: String,
         current_prompt: String,
@@ -1002,11 +1003,41 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         if trimmed.is_empty() {
             return;
         }
-        let spawned = HUD_STATE.with(|cell| {
+        enum SubmitMode {
+            Steered { edit_hwnd: HWND, input_hwnd: HWND },
+            Spawn {
+                edit_hwnd: HWND,
+                input_hwnd: HWND,
+                root: std::path::PathBuf,
+                orb_h_raw: isize,
+                hist_arc: Arc<Mutex<Vec<(String, String)>>>,
+                q_arc: Arc<Mutex<VecDeque<HudUiEvent>>>,
+                steer_arc: Arc<Mutex<VecDeque<String>>>,
+                seq: u64,
+                cancel: Arc<AtomicBool>,
+            },
+        }
+        let mode = HUD_STATE.with(|cell| {
             let mut b = cell.borrow_mut();
             let st = b.as_mut()?;
+            // Live mid-task steering: if a task is already running, feed the user's hint
+            // directly into the active turn without cancelling or losing context.
+            if st.is_working && st.cancel_flag.is_some() {
+                if let Ok(mut sq) = st.steer_queue.lock() {
+                    sq.push_back(trimmed.clone());
+                }
+                let brief: String = trimmed.chars().take(24).collect();
+                st.working_text = format!("已收到提示：{brief}");
+                return Some(SubmitMode::Steered {
+                    edit_hwnd: st.edit_hwnd,
+                    input_hwnd: st.input_hwnd,
+                });
+            }
             if let Some(old_c) = &st.cancel_flag {
                 old_c.store(true, Ordering::Relaxed);
+            }
+            if let Ok(mut sq) = st.steer_queue.lock() {
+                sq.clear();
             }
             st.request_seq += 1;
             let seq = st.request_seq;
@@ -1016,43 +1047,71 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             st.current_prompt = trimmed.clone();
             st.paused_task_prompt = None;
             st.working_text = "正在思考下一步…".to_string();
-            Some((
-                st.edit_hwnd,
-                st.input_hwnd,
-                st.state_root.clone(),
-                st.orb_hwnd as isize,
-                st.history.clone(),
-                st.event_queue.clone(),
+            Some(SubmitMode::Spawn {
+                edit_hwnd: st.edit_hwnd,
+                input_hwnd: st.input_hwnd,
+                root: st.state_root.clone(),
+                orb_h_raw: st.orb_hwnd as isize,
+                hist_arc: st.history.clone(),
+                q_arc: st.event_queue.clone(),
+                steer_arc: st.steer_queue.clone(),
                 seq,
                 cancel,
-            ))
+            })
         });
 
-        if let Some((edit_h, input_h, root, orb_h_raw, hist_arc, q_arc, seq, cancel)) = spawned {
-            // Update Win32 controls strictly AFTER releasing HUD_STATE borrow_mut().
-            SetWindowTextW(edit_h, wide("").as_ptr());
-            InvalidateRect(edit_h, std::ptr::null(), 1);
-            InvalidateRect(input_h, std::ptr::null(), 0);
-            std::thread::spawn(move || {
-                let transport = WinHttpTransport;
-                let q_prog = q_arc.clone();
-                let progress_cb = move |txt: String| {
-                    if let Ok(mut q) = q_prog.lock() {
-                        q.push_back(HudUiEvent::Progress { seq, text: txt });
+        match mode {
+            Some(SubmitMode::Steered { edit_hwnd, input_hwnd }) => {
+                // Update Win32 controls strictly AFTER releasing HUD_STATE borrow_mut().
+                SetWindowTextW(edit_hwnd, wide("").as_ptr());
+                InvalidateRect(edit_hwnd, std::ptr::null(), 1);
+                InvalidateRect(input_hwnd, std::ptr::null(), 0);
+            }
+            Some(SubmitMode::Spawn {
+                edit_hwnd,
+                input_hwnd,
+                root,
+                orb_h_raw,
+                hist_arc,
+                q_arc,
+                steer_arc,
+                seq,
+                cancel,
+            }) => {
+                // Update Win32 controls strictly AFTER releasing HUD_STATE borrow_mut().
+                SetWindowTextW(edit_hwnd, wide("").as_ptr());
+                InvalidateRect(edit_hwnd, std::ptr::null(), 1);
+                InvalidateRect(input_hwnd, std::ptr::null(), 0);
+                std::thread::spawn(move || {
+                    let transport = WinHttpTransport;
+                    let q_prog = q_arc.clone();
+                    let progress_cb = move |txt: String| {
+                        if let Ok(mut q) = q_prog.lock() {
+                            q.push_back(HudUiEvent::Progress { seq, text: txt });
+                        }
+                        unsafe {
+                            PostMessageW(orb_h_raw as HWND, WM_HUD_EVENT, 0, 0);
+                        }
+                    };
+                    let mut local_hist = hist_arc.lock().map(|g| g.clone()).unwrap_or_default();
+                    let reply = run_agent_turn(
+                        &root,
+                        &trimmed,
+                        &mut local_hist,
+                        &cancel,
+                        &steer_arc,
+                        &transport,
+                        &progress_cb,
+                    );
+                    if let Ok(mut q) = q_arc.lock() {
+                        q.push_back(HudUiEvent::Finished { seq, reply, updated_hist: local_hist });
                     }
                     unsafe {
                         PostMessageW(orb_h_raw as HWND, WM_HUD_EVENT, 0, 0);
                     }
-                };
-                let mut local_hist = hist_arc.lock().map(|g| g.clone()).unwrap_or_default();
-                let reply = run_agent_turn(&root, &trimmed, &mut local_hist, &cancel, &transport, &progress_cb);
-                if let Ok(mut q) = q_arc.lock() {
-                    q.push_back(HudUiEvent::Finished { seq, reply, updated_hist: local_hist });
-                }
-                unsafe {
-                    PostMessageW(orb_h_raw as HWND, WM_HUD_EVENT, 0, 0);
-                }
-            });
+                });
+            }
+            None => {}
         }
     }
 
@@ -1156,7 +1215,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             let Some(st) = b.as_ref() else { return; };
             let cue = if st.is_working {
                 if st.working_text.is_empty() {
-                    "正在思考与执行…"
+                    "运行中 · 直接输入可随时纠偏…"
                 } else {
                     st.working_text.as_str()
                 }
@@ -2641,6 +2700,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             is_working: false,
             request_seq: 0,
             cancel_flag: None,
+            steer_queue: Arc::new(Mutex::new(VecDeque::new())),
             working_text: String::new(),
             last_reply_text: String::new(),
             current_prompt: String::new(),

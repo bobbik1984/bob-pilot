@@ -13,6 +13,31 @@ use serde_json::{json, Map, Value};
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 
+pub const MCP_INSTRUCTIONS: &str = "\
+BobPilot is a pure-Rust Windows desktop execution organ (23 tools, zero external runtime dependencies).\n\
+Follow these rules strictly:\n\
+1. Web reading/navigation: prefer pilot_browser_open -> pilot_browser_snapshot -> pilot_browser_act (background loopback CDP on persistent work Edge, zero mouse/focus steal).\n\
+2. Online spreadsheets already open in the user's browser (KDocs / Feishu Sheets / Tencent Docs / Google Sheets / Excel): NEVER scroll and screenshot cell-by-cell. Focus the window, click inside the grid (or Ctrl+G), send Ctrl+A then Ctrl+C, and call pilot_clipboard_read_text for instant lossless TSV.\n\
+3. Desktop GUI tasks: always call pilot_desktop_list_windows or pilot_desktop_capture_window/screen before clicking. All x_norm/y_norm coordinates are normalized 0..1000.\n\
+4. WeChat PC 4.0 redline: UIA traversal, Hook injection, local DB reading, and auto-sending are permanently forbidden. Use capture + pilot_clipboard_stage_draft only.\n\
+5. On isError=true with paused_user_busy / emergency_stopped / requires_human_confirm, stop immediately and ask the user to continue.\n";
+
+pub fn ensure_default_skill_md(state_root: &Path) -> PathBuf {
+    let path = state_root.join("SKILL.md");
+    if !path.exists() {
+        let _ = std::fs::create_dir_all(state_root);
+        let content = format!(
+            "---\nname: bob-pilot\ndescription: Local Windows desktop & background CDP browser execution organ (pure Rust stdio MCP).\n---\n\n\
+             # BobPilot Skill Rules\n\n{MCP_INSTRUCTIONS}\n\
+             ## Self-Integration Check\n\
+             - Inspect contract: `\"%LOCALAPPDATA%\\bob-pilot\\bin\\bob-pilot.exe\" connect --json`\n\
+             - Self-test: `\"%LOCALAPPDATA%\\bob-pilot\\bin\\bob-pilot.exe\" mcp --self-test`\n"
+        );
+        let _ = std::fs::write(&path, content);
+    }
+    path
+}
+
 pub fn print_mcp_config(exe_path: &Path) -> String {
     let p = exe_path.display().to_string().replace('\\', "\\\\");
     let json_cfg = json!({
@@ -38,6 +63,7 @@ fn tool_defs() -> Value {
         { "name": "pilot_budget_status", "description": "Inspect shared daily/monthly API spend ledger.", "inputSchema": { "type": "object", "properties": {} } },
         { "name": "pilot_audit_tail", "description": "Read latest sanitized JSONL audit entries.", "inputSchema": { "type": "object", "properties": { "limit": { "type": "integer" } } } },
         { "name": "pilot_clipboard_stage_draft", "description": "Stage a draft into Windows privacy clipboard.", "inputSchema": { "type": "object", "properties": { "text": { "type": "string" } }, "required": ["text"] } },
+        { "name": "pilot_clipboard_read_text", "description": "Read sanitized text/TSV from Windows clipboard (fast-path for online spreadsheets after Ctrl+A/Ctrl+C).", "inputSchema": { "type": "object", "properties": { "max_chars": { "type": "integer" } } } },
         { "name": "pilot_launch_clean_edge", "description": "Launch native Edge without --enable-automation flags (CDP 9222).", "inputSchema": { "type": "object", "properties": { "url": { "type": "string" }, "port": { "type": "integer" } } } },
         { "name": "pilot_browser_open", "description": "Open an http/https URL in a background tab of persistent work Edge via loopback CDP (0 mouse/focus steal).", "inputSchema": { "type": "object", "properties": { "url": { "type": "string" }, "port": { "type": "integer" } }, "required": ["url"] } },
         { "name": "pilot_browser_snapshot", "description": "Read URL, title, text snippet, and tagged interactive elements (b1..b60) from the active background work Edge tab.", "inputSchema": { "type": "object", "properties": { "port": { "type": "integer" } } } },
@@ -110,20 +136,20 @@ pub fn build_connect_spec(state_root: &Path, current_exe: &Path) -> Value {
             },
             "toml_codex": format!("[mcp_servers.bob-pilot]\ncommand = \"{cmd_toml}\"\nargs = [\"mcp\"]")
         },
-        "capabilities": {
-            "tool_count": tool_count,
-            "groups": {
-                "health_and_policy": ["pilot_doctor", "pilot_policy_check", "pilot_kill_switch", "pilot_modes", "pilot_budget_status", "pilot_audit_tail"],
-                "web_background_cdp": ["pilot_browser_open", "pilot_browser_snapshot", "pilot_browser_act", "pilot_launch_clean_edge"],
-                "desktop_perception_and_input": [
-                    "pilot_desktop_list_windows", "pilot_desktop_focus_window", "pilot_desktop_capture_screen",
-                    "pilot_desktop_capture_window", "pilot_desktop_click", "pilot_desktop_view_click",
-                    "pilot_desktop_drag", "pilot_desktop_type", "pilot_desktop_hotkey",
-                    "pilot_desktop_scroll", "pilot_desktop_press_escape"
-                ],
-                "clipboard": ["pilot_clipboard_stage_draft"]
-            }
-        },
+            "capabilities": {
+                "tool_count": tool_count,
+                "groups": {
+                    "health_and_policy": ["pilot_doctor", "pilot_policy_check", "pilot_kill_switch", "pilot_modes", "pilot_budget_status", "pilot_audit_tail"],
+                    "web_background_cdp": ["pilot_browser_open", "pilot_browser_snapshot", "pilot_browser_act", "pilot_launch_clean_edge"],
+                    "desktop_perception_and_input": [
+                        "pilot_desktop_list_windows", "pilot_desktop_focus_window", "pilot_desktop_capture_screen",
+                        "pilot_desktop_capture_window", "pilot_desktop_click", "pilot_desktop_view_click",
+                        "pilot_desktop_drag", "pilot_desktop_type", "pilot_desktop_hotkey",
+                        "pilot_desktop_scroll", "pilot_desktop_press_escape"
+                    ],
+                    "clipboard": ["pilot_clipboard_stage_draft", "pilot_clipboard_read_text"]
+                }
+            },
         "routing_guidelines": [
             "Prefer pilot_browser_open -> pilot_browser_snapshot -> pilot_browser_act for web tasks (runs via loopback CDP on persistent work Edge with zero mouse/focus steal).",
             "For desktop visual tasks, capture first (pilot_desktop_list_windows / pilot_desktop_capture_window) before clicking.",
@@ -192,13 +218,14 @@ pub fn run_mcp_self_test(state_root: &Path) -> Value {
             == Some(true);
     let reset_res = dispatch_tool(state_root, "pilot_kill_switch", &json!({ "mode": "reset" }));
     let safety_reset_blocked = reset_res.get("isError").and_then(|v| v.as_bool()) == Some(true);
-    let ok = tool_count == 22 && doc_ok && safety_reset_blocked;
+    let ok = tool_count == 23 && doc_ok && safety_reset_blocked;
     json!({
         "ok": ok,
         "protocol_version": "2024-11-05",
         "tool_count": tool_count,
         "doctor_ok": doc_ok,
         "safety_reset_blocked": safety_reset_blocked,
+        "instructions_present": !MCP_INSTRUCTIONS.trim().is_empty(),
     })
 }
 
@@ -382,6 +409,17 @@ fn dispatch_tool(state_root: &Path, name: &str, args: &Value) -> Value {
             }
         }
         #[cfg(windows)]
+        "pilot_clipboard_read_text" => {
+            if ks.is_triggered() {
+                return text_content(&json!({ "ok": false, "status": "emergency_stopped" }));
+            }
+            let max_chars = args.get("max_chars").and_then(|v| v.as_u64()).unwrap_or(20_000) as usize;
+            match crate::win32_desktop::read_clipboard_text(&gate, max_chars) {
+                Ok(v) => text_content(&v),
+                Err(e) => text_content(&json!({ "ok": false, "status": "denied", "message": e })),
+            }
+        }
+        #[cfg(windows)]
         "pilot_desktop_list_windows" => {
             if ks.is_triggered() {
                 return text_content(&json!({ "ok": false, "status": "emergency_stopped" }));
@@ -401,7 +439,11 @@ fn dispatch_tool(state_root: &Path, name: &str, args: &Value) -> Value {
             let hwnd = args.get("hwnd").and_then(|v| v.as_i64()).unwrap_or(0) as isize;
             let win = match crate::win32_desktop::get_window_info(Some(hwnd)) {
                 Some(w) => w,
-                None => return text_content(&json!({ "ok": false, "status": "window_not_found" })),
+                None => return text_content(&json!({
+                    "ok": false,
+                    "status": "window_not_found",
+                    "hint": "Call pilot_desktop_list_windows first to obtain valid hwnd values.",
+                })),
             };
             let dec = gate.evaluate(&ActionRequest {
                 channel: "desktop".into(),
@@ -671,6 +713,7 @@ pub fn run_mcp_stdio(state_root: PathBuf) -> Result<(), String> {
                 "protocolVersion": "2024-11-05",
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "bob-pilot", "version": env!("CARGO_PKG_VERSION") },
+                "instructions": MCP_INSTRUCTIONS,
             })),
             "notifications/initialized" | "notifications/cancelled" => None,
             "ping" => Some(json!({})),
@@ -705,7 +748,7 @@ mod tests {
     #[test]
     fn tool_defs_count_and_config_snippet() {
         let defs = tool_defs();
-        assert_eq!(defs.as_array().unwrap().len(), 22);
+        assert_eq!(defs.as_array().unwrap().len(), 23);
         let cfg = print_mcp_config(Path::new(r"C:\bob-pilot.exe"));
         assert!(cfg.contains("bob-pilot"));
         assert!(cfg.contains("mcp_servers.bob-pilot"));
@@ -728,13 +771,16 @@ mod tests {
         let exe = Path::new(r"C:\bob-pilot.exe");
         let spec = build_connect_spec(td.path(), exe);
         assert_eq!(spec["transport"]["type"], "stdio");
-        assert_eq!(spec["capabilities"]["tool_count"], 22);
+        assert_eq!(spec["capabilities"]["tool_count"], 23);
         let prompt = build_agent_handoff_prompt(td.path(), exe);
         assert!(prompt.contains("connect --json"));
         assert!(prompt.contains("pilot_doctor"));
         let st = run_mcp_self_test(td.path());
         assert_eq!(st["ok"], true);
-        assert_eq!(st["tool_count"], 22);
+        assert_eq!(st["tool_count"], 23);
         assert_eq!(st["safety_reset_blocked"], true);
+        assert_eq!(st["instructions_present"], true);
+        let skill_path = ensure_default_skill_md(td.path());
+        assert!(skill_path.exists());
     }
 }

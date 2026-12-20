@@ -532,7 +532,12 @@ pub fn cdp_open_tab(state_root: &Path, url: &str, port: u16, gate: &ActionGate) 
 pub fn cdp_snapshot(_state_root: &Path, port: u16, gate: &ActionGate) -> Value {
     let (ws, _target) = match pick_latest_page_target(port, gate) {
         Ok(v) => v,
-        Err(e) => return json!({ "ok": false, "status": "cdp_unavailable", "message": e }),
+        Err(e) => return json!({
+            "ok": false,
+            "status": "cdp_unavailable",
+            "message": e,
+            "hint": "Call pilot_browser_open(url=...) first to launch or attach the persistent work Edge tab.",
+        }),
     };
     let mut client = match CdpWsClient::connect(&ws) {
         Ok(c) => c,

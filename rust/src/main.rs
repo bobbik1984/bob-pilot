@@ -46,6 +46,47 @@ fn main() {
             let stop_flag = Arc::new(AtomicBool::new(false));
             ipc::run_daemon(state_root, stop_flag)
         }
+        "init" => (|| -> Result<(), String> {
+            let src = std::env::current_exe().map_err(|e| format!("locate current exe: {e}"))?;
+            let dst = state::stable_install_exe_path(&state_root);
+            let bin_dir = dst.parent().ok_or_else(|| "invalid install path".to_string())?;
+            std::fs::create_dir_all(bin_dir)
+                .map_err(|e| format!("create {}: {e}", bin_dir.display()))?;
+            let same_file = std::fs::canonicalize(&src)
+                .ok()
+                .zip(std::fs::canonicalize(&dst).ok())
+                .map(|(a, b)| a == b)
+                .unwrap_or(false);
+            if !same_file {
+                std::fs::copy(&src, &dst)
+                    .map_err(|e| format!("copy {} -> {}: {e}", src.display(), dst.display()))?;
+            }
+            let prefs_path = state_root.join("hud_prefs.json");
+            if !prefs_path.exists() {
+                let _ = state::save_prefs_patch(&state_root, &serde_json::Map::new());
+            }
+            let agents_md = state::ensure_default_agents_md(&state_root);
+            let skill_md = mcp::ensure_default_skill_md(&state_root);
+            let env_keys = state::detect_env_api_keys();
+            let self_test = mcp::run_mcp_self_test(&state_root);
+            let handoff = mcp::build_agent_handoff_prompt(&state_root, &dst);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({
+                    "ok": self_test.get("ok").and_then(|v| v.as_bool()).unwrap_or(false),
+                    "installed_exe": dst.display().to_string(),
+                    "agents_md": agents_md.display().to_string(),
+                    "skill_md": skill_md.display().to_string(),
+                    "env_keys_detected": env_keys,
+                    "mcp_mode_requires_api_key": false,
+                    "standalone_hud_mode_requires_api_key": true,
+                    "self_test": self_test,
+                    "handoff_prompt": handoff,
+                }))
+                .unwrap_or_default()
+            );
+            Ok(())
+        })(),
         "install" => (|| -> Result<(), String> {
             let src = std::env::current_exe().map_err(|e| format!("locate current exe: {e}"))?;
             let dst = state::stable_install_exe_path(&state_root);
@@ -173,8 +214,9 @@ fn main() {
             let prompt = args[1..].join(" ");
             let mut hist = Vec::new();
             let cancel = Arc::new(AtomicBool::new(false));
+            let steer = Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
             let transport = brain::WinHttpTransport;
-            let rep = brain::run_agent_turn(&state_root, &prompt, &mut hist, &cancel, &transport, &|p| {
+            let rep = brain::run_agent_turn(&state_root, &prompt, &mut hist, &cancel, &steer, &transport, &|p| {
                 eprintln!("[bob-pilot] {p}");
             });
             println!("{}", serde_json::to_string_pretty(&json!({
@@ -192,9 +234,10 @@ fn main() {
             println!("Commands:");
             println!("  hud [--smoke-exit-ms N]        Launch native Win32 Spinning Fibonacci Orb HUD (default)");
             println!("  daemon                         Run SID-locked Named Pipe single-instance daemon");
+            println!("  init                           Idempotent new-PC setup (install + rules + SKILL.md + self-test)");
             println!("  install                        Install binary to stable %LOCALAPPDATA%\\bob-pilot\\bin\\bob-pilot.exe");
             println!("  connect [--json]               Print self-describing agent integration contract");
-            println!("  mcp [--print-config|--self-test]  Run stdio JSON-RPC 2.0 MCP server (22 tools)");
+            println!("  mcp [--print-config|--self-test]  Run stdio JSON-RPC 2.0 MCP server (23 tools)");
             println!("  doctor                    Probe DPIv2, screen metrics, native Edge, SID pipe");
             println!("  status                    Inspect daemon / kill-switch / modes / budget");
             println!("  stop [--reason TEXT]      Trigger cross-process emergency stop");

@@ -138,6 +138,7 @@ pub fn encode_png_rgb(w: u32, h: u32, rgb: &[u8]) -> Result<Vec<u8>, String> {
         let mut encoder = png::Encoder::new(&mut out, w, h);
         encoder.set_color(png::ColorType::Rgb);
         encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_compression(png::Compression::Fast);
         let mut writer = encoder.write_header().map_err(|e| format!("png header: {e}"))?;
         writer.write_image_data(rgb).map_err(|e| format!("png data: {e}"))?;
     }
@@ -1685,6 +1686,73 @@ pub fn press_escape(
     json!({ "ok": true, "status": "ok" })
 }
 
+/// Formats, sanitizes, and truncates clipboard text while detecting TSV spreadsheet layout.
+pub fn format_clipboard_read_result(raw: &str, max_chars: usize) -> Value {
+    let cap = max_chars.clamp(100, 60_000);
+    let sanitized = crate::state::sanitize_text(raw);
+    let total_chars = sanitized.chars().count();
+    let truncated = total_chars > cap;
+    let text: String = if truncated {
+        sanitized.chars().take(cap).collect()
+    } else {
+        sanitized
+    };
+    let rows = if text.is_empty() { 0 } else { text.lines().count() };
+    let looks_like_tsv = text.contains('\t');
+    json!({
+        "ok": true,
+        "status": "ok",
+        "char_count": total_chars,
+        "rows": rows,
+        "looks_like_tsv": looks_like_tsv,
+        "truncated": truncated,
+        "text": text,
+    })
+}
+
+#[cfg(windows)]
+pub fn read_clipboard_text(gate: &ActionGate, max_chars: usize) -> Result<Value, String> {
+    use windows_sys::Win32::System::DataExchange::{
+        CloseClipboard, GetClipboardData, OpenClipboard,
+    };
+    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
+
+    if let Some(fg) = get_window_info(None) {
+        if gate.is_privacy_blacklisted(&fg.process_name, &fg.title).is_some() {
+            return Err("privacy_blacklist: 敏感窗口前台时禁止读取剪贴板".to_string());
+        }
+    }
+
+    unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return Err("OpenClipboard failed".to_string());
+        }
+        let handle = GetClipboardData(CF_UNICODETEXT as u32);
+        if handle.is_null() {
+            CloseClipboard();
+            return Ok(format_clipboard_read_result("", max_chars));
+        }
+        let byte_size = GlobalSize(handle as *mut _);
+        let ptr = GlobalLock(handle as *mut _) as *const u16;
+        let text = if !ptr.is_null() && byte_size >= 2 {
+            let max_units = byte_size / 2;
+            let slice = std::slice::from_raw_parts(ptr, max_units);
+            let len = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+            let decoded = String::from_utf16_lossy(&slice[..len]);
+            GlobalUnlock(handle as *mut _);
+            decoded
+        } else {
+            if !ptr.is_null() {
+                GlobalUnlock(handle as *mut _);
+            }
+            String::new()
+        };
+        CloseClipboard();
+        Ok(format_clipboard_read_result(&text, max_chars))
+    }
+}
+
 #[cfg(windows)]
 pub fn stage_draft_to_clipboard(text: &str) -> Result<Value, String> {
     use windows_sys::Win32::Foundation::HANDLE;
@@ -1827,5 +1895,22 @@ mod tests {
         // Inside pill badge around (36, 20) is opaque dark slate.
         let pidx = ((20 * w + 36) * 4) as usize;
         assert!(buf[pidx + 3] > 200);
+    }
+
+    #[test]
+    fn format_clipboard_read_result_detects_tsv_truncates_and_redacts() {
+        let tsv = "列A\t列B\n值1\t值2\n";
+        let res = format_clipboard_read_result(tsv, 500);
+        assert_eq!(res["ok"], true);
+        assert_eq!(res["looks_like_tsv"], true);
+        assert_eq!(res["rows"], 2);
+        assert_eq!(res["truncated"], false);
+
+        let long_secret = format!("sk-1234567890abcdef1234567890abcdef {}", "a".repeat(200));
+        let res2 = format_clipboard_read_result(&long_secret, 100);
+        assert_eq!(res2["truncated"], true);
+        let txt = res2["text"].as_str().unwrap();
+        assert!(!txt.contains("sk-1234567890abcdef1234567890abcdef"));
+        assert!(txt.chars().count() <= 100);
     }
 }

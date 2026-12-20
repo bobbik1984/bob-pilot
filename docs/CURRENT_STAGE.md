@@ -1,6 +1,6 @@
 # BobPilot — 当前阶段与施工合同（CURRENT_STAGE）
 
-> **当前阶段**：**P0–P6.9 + P7 + P8.1 + P8.1.5 全部交付（1.72 MB 纯 Rust 单二进制 `bob-pilot.exe`：AI 专属青蓝光标 + 礼让等待与橙色小球一键继续 + 纯 Rust 回环后台 CDP 网页桥）**
+> **当前阶段**：**P0–P6.9 + P7 + P8.1 + P8.1.5 + P8.1.6 全部交付（纯 Rust 单二进制 `bob-pilot.exe`：AI 光标/橙球继续/后台 CDP + 实时纠偏 + 线上表格剪贴板 TSV 极速通道 + MCP `initialize.instructions` 与 `init` 一键部署）**
 
 ## 1. 已完成里程碑
 
@@ -68,6 +68,12 @@
   - `rust/src/brain.rs` + `rust/src/safety.rs`：接入 4 个 `web_bg_*` 工具（`observe`/`tutor` 仅允许只读 `web_bg_snapshot`）；遇到 `paused_user_busy` / `human_takeover` / `focus_lost` 立即结构化暂停（`paused_for_user=true`）并写入明确继续上下文；清理未使用的 `compute_usage_cost_usd` 告警
   - `rust/src/hud.rs`：新增暖橙金色 `OrbState::Paused` 呼吸态与输入框提示，用户左键点击橙色小球（或右键菜单「▶ 继续暂停的任务」）即可一键接续刚才中断的任务
   - 单测：**36/36 通过（0 warnings）**；Release LTO 单二进制 **1.72 MB**（`1,803,776` bytes）
+- `[x]` **P8.1.6（实时纠偏 + 线上表格极速通道 + 自描述防呆与一键初始化）**：
+  - `rust/src/win32_desktop.rs`：新增 `encode_png_rgb` `Compression::Fast`（本地截屏编码提速 3–5×）；新增隐私保护 `read_clipboard_text`（自动脱敏、防敏感窗口、识别 TSV 行数）
+  - `rust/src/brain.rs` + `rust/src/hud.rs`：接入 `steer_queue` 实时纠偏队列——任务运行中直接输入下一句回车，不杀线程不丢上下文，立刻跳过过期原计划动作并注入 `[用户实时纠偏]`；接入 `clipboard_read_text` 工具与线上表格（金山文档/飞书/腾讯文档/Google Sheets/Excel）`Ctrl+A → Ctrl+C → clipboard_read_text` 极速通道
+  - `rust/src/mcp.rs` + `rust/src/cdp.rs` + `rust/src/main.rs`：新增 MCP `initialize.instructions` 协议级使用铁律、`pilot_clipboard_read_text`（工具总数 `23`）、错误 `hint` 自纠偏提示、`SKILL.md` 自动生成、以及 `bob-pilot init` 新机幂等初始化命令（自安装到 `%LOCALAPPDATA%\bob-pilot\bin\bob-pilot.exe` + 默认安全规则 + 区分零 Key MCP 模式与独立桌宠模式）
+  - `rust/src/hud.rs`：右键菜单新增「复制给 AI 接入说明」；`scripts/build-rs.ps1` 构建自动同步稳定安装路径
+  - 单测：**39/39 通过（0 warnings）**
 
 ## 2. 立即体验
 
