@@ -6,6 +6,7 @@
 pub enum OrbState {
     Nap,
     Think,
+    Paused,
     Stopped,
 }
 
@@ -595,6 +596,7 @@ pub fn render_orb_frame(
     let golden = std::f32::consts::PI * (3.0 - 5.0f32.sqrt());
     let speed = match state {
         OrbState::Think => 1.55,
+        OrbState::Paused => 0.58,
         OrbState::Nap => 0.34,
         OrbState::Stopped => 0.14,
     };
@@ -604,6 +606,7 @@ pub fn render_orb_frame(
     let (sin_x, cos_x) = ax.sin_cos();
     let contract = match state {
         OrbState::Think => 0.87 + 0.07 * (sim_t * 4.2).sin(),
+        OrbState::Paused => 0.93 + 0.07 * (sim_t * 2.6).sin(),
         _ => 1.0,
     } * poke_gain;
 
@@ -626,6 +629,7 @@ pub fn render_orb_frame(
 
     let (fr, fg, fb) = match state {
         OrbState::Stopped => (244.0f32, 124.0f32, 120.0f32),
+        OrbState::Paused => (251.0f32, 191.0f32, 36.0f32),
         OrbState::Think => (77.0, 163.0, 255.0),
         OrbState::Nap => {
             if dark_mode { (242.0, 246.0, 255.0) } else { (31.0, 37.0, 51.0) }
@@ -760,6 +764,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
     const CMD_TOGGLE_THEME: usize = 305;
     const CMD_PIN_INPUT: usize = 306;
     const CMD_OPEN_AGENTS_MD: usize = 307;
+    const CMD_RESUME_PAUSED: usize = 308;
     const CMD_EXIT: usize = 399;
 
     enum HudUiEvent {
@@ -824,6 +829,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         cancel_flag: Option<Arc<AtomicBool>>,
         working_text: String,
         last_reply_text: String,
+        current_prompt: String,
+        paused_task_prompt: Option<String>,
         control_mode: String,
         wechat_mode: String,
         is_stopped: bool,
@@ -1005,6 +1012,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             let cancel = Arc::new(AtomicBool::new(false));
             st.cancel_flag = Some(cancel.clone());
             st.is_working = true;
+            st.current_prompt = trimmed.clone();
+            st.paused_task_prompt = None;
             st.working_text = "正在思考下一步…".to_string();
             Some((
                 st.edit_hwnd,
@@ -1066,6 +1075,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             OrbState::Stopped
         } else if st.is_working {
             OrbState::Think
+        } else if st.paused_task_prompt.is_some() {
+            OrbState::Paused
         } else {
             OrbState::Nap
         };
@@ -1148,11 +1159,15 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 } else {
                     st.working_text.as_str()
                 }
+            } else if st.paused_task_prompt.is_some() {
+                "任务已暂停 · 点击橙色小球继续"
             } else {
                 "问点什么…"
             };
             let color = if st.is_working {
                 if st.dark_mode { rgb(126, 184, 255) } else { rgb(37, 99, 235) }
+            } else if st.paused_task_prompt.is_some() {
+                if st.dark_mode { rgb(251, 191, 36) } else { rgb(180, 83, 9) }
             } else if st.dark_mode {
                 rgb(148, 163, 184)
             } else {
@@ -1665,6 +1680,12 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                     st.is_working = false;
                                     st.working_text.clear();
                                     st.cancel_flag = None;
+                                    let is_paused = reply.paused_for_user || reply.status == "paused_user_busy";
+                                    if is_paused {
+                                        st.paused_task_prompt = Some(st.current_prompt.clone()).filter(|s| !s.is_empty());
+                                    } else {
+                                        st.paused_task_prompt = None;
+                                    }
                                     inv_input = Some((st.edit_hwnd, st.input_hwnd));
                                     st.last_model = reply.model.clone();
                                     st.last_reply_text = reply.reply.clone();
@@ -2076,6 +2097,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     Quit,
                     LayoutOnly(LayoutSnapshot),
                     FocusInput { snap: LayoutSnapshot, input_hwnd: HWND, edit_hwnd: HWND },
+                    ResumePaused(String),
                 }
                 let action = HUD_STATE.with(|cell| {
                     let mut b = cell.borrow_mut();
@@ -2102,6 +2124,20 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                         patch.insert("y".to_string(), json!(st.orb_y));
                         let _ = save_prefs_patch(&st.state_root, &patch);
                         UpAction::LayoutOnly(compute_layout(st))
+                    } else if !st.is_working && !st.is_stopped {
+                        if let Some(orig) = st.paused_task_prompt.take() {
+                            let brief: String = orig.chars().take(200).collect();
+                            let resume = format!(
+                                "用户已点击继续，请接着完成刚才被中断的任务（原目标：{brief}），不要从头重复已完成步骤。"
+                            );
+                            return UpAction::ResumePaused(resume);
+                        }
+                        st.input_visible = true;
+                        UpAction::FocusInput {
+                            snap: compute_layout(st),
+                            input_hwnd: st.input_hwnd,
+                            edit_hwnd: st.edit_hwnd,
+                        }
                     } else {
                         st.input_visible = true;
                         UpAction::FocusInput {
@@ -2122,6 +2158,9 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                         SetForegroundWindow(input_hwnd);
                         SetFocus(edit_hwnd);
                     }
+                    UpAction::ResumePaused(resume_prompt) => {
+                        submit_prompt(resume_prompt);
+                    }
                 }
                 0
             }
@@ -2129,7 +2168,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 let mut pt = POINT { x: 0, y: 0 };
                 GetCursorPos(&mut pt);
                 let hmenu = CreatePopupMenu();
-                let (cm, wm, dark, stopped, stealth, pin_in, root) = HUD_STATE.with(|cell| {
+                let (cm, wm, dark, stopped, stealth, pin_in, paused_opt, root) = HUD_STATE.with(|cell| {
                     let mut b = cell.borrow_mut();
                     let st = b.as_mut().unwrap();
                     st.menu_open = true;
@@ -2140,10 +2179,15 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                         st.is_stopped,
                         st.stealth,
                         st.pin_input,
+                        st.paused_task_prompt.clone(),
                         st.state_root.clone(),
                     )
                 });
                 let flag_if = |cond: bool| MF_STRING | if cond { MF_CHECKED } else { 0 };
+                if paused_opt.is_some() {
+                    AppendMenuW(hmenu, MF_STRING, CMD_RESUME_PAUSED, wide("▶ 继续暂停的任务").as_ptr());
+                    AppendMenuW(hmenu, MF_SEPARATOR, 0, std::ptr::null());
+                }
                 AppendMenuW(hmenu, flag_if(pin_in), CMD_PIN_INPUT, wide("固定显示输入框").as_ptr());
                 AppendMenuW(hmenu, MF_STRING, CMD_OPEN_AGENTS_MD, wide("打开工作规范 (AGENTS.md)").as_ptr());
                 AppendMenuW(hmenu, MF_STRING, CMD_CLEAR_HISTORY, wide("清空对话上下文").as_ptr());
@@ -2237,6 +2281,20 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                         let path = ensure_default_agents_md(&root);
                         let _ = std::process::Command::new("notepad.exe").arg(path).spawn();
                     }
+                    CMD_RESUME_PAUSED => {
+                        let resume_opt = HUD_STATE.with(|cell| {
+                            let mut b = cell.borrow_mut();
+                            let st = b.as_mut()?;
+                            let orig = st.paused_task_prompt.take()?;
+                            let brief: String = orig.chars().take(200).collect();
+                            Some(format!(
+                                "用户已点击继续，请接着完成刚才被中断的任务（原目标：{brief}），不要从头重复已完成步骤。"
+                            ))
+                        });
+                        if let Some(resume_prompt) = resume_opt {
+                            submit_prompt(resume_prompt);
+                        }
+                    }
                     CMD_CLEAR_HISTORY => {
                         let hide_rp = HUD_STATE.with(|cell| {
                             let mut b = cell.borrow_mut();
@@ -2244,6 +2302,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                             if let Ok(mut h) = st.history.lock() {
                                 h.clear();
                             }
+                            st.paused_task_prompt = None;
                             st.reply_visible = false;
                             Some(st.reply_hwnd)
                         });
@@ -2546,6 +2605,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             cancel_flag: None,
             working_text: String::new(),
             last_reply_text: String::new(),
+            current_prompt: String::new(),
+            paused_task_prompt: None,
             control_mode: prefs.control_mode,
             wechat_mode: prefs.wechat_mode,
             history: Arc::new(Mutex::new(init_history)),
@@ -2749,5 +2810,35 @@ mod tests {
             },
         );
         assert_ne!((buf_hover[idx + 2], buf_hover[idx + 1], buf_hover[idx]), (22, 27, 38));
+    }
+
+    #[test]
+    fn paused_orb_renders_warm_amber_gold() {
+        let (stage_w, stage_h, orb_size, scale) = (128u32, 92u32, 84u32, 1.0f32);
+        let mut buf = vec![0u8; (stage_w * stage_h * 4) as usize];
+        render_orb_frame(
+            &mut buf,
+            stage_w,
+            stage_h,
+            orb_size,
+            scale,
+            0.5,
+            OrbState::Paused,
+            1.0,
+            true,
+            CloseBtnRender::default(),
+        );
+        // Find brightest rendered dot pixel and verify warm amber-gold hue (R > G > B).
+        let mut best: Option<(u8, u8, u8, u8)> = None;
+        for chunk in buf.chunks_exact(4) {
+            if chunk[3] > 200 {
+                let (b, g, r, a) = (chunk[0], chunk[1], chunk[2], chunk[3]);
+                if best.map(|x| r > x.0).unwrap_or(true) {
+                    best = Some((r, g, b, a));
+                }
+            }
+        }
+        let (r, g, b, _) = best.expect("paused orb should draw visible dots");
+        assert!(r > 200 && g > 140 && b < 100, "expected warm amber-gold, got ({r},{g},{b})");
     }
 }

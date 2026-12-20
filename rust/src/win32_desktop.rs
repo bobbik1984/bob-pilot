@@ -6,6 +6,8 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+#[cfg(windows)]
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ScreenMetrics {
@@ -808,6 +810,401 @@ fn spawn_layered_ring(left: i32, top: i32, right: i32, bottom: i32, duration_ms:
 }
 
 #[cfg(windows)]
+static LAST_AGENT_INPUT_TICK: AtomicU32 = AtomicU32::new(0);
+
+#[cfg(windows)]
+extern "system" {
+    fn GetTickCount() -> u32;
+}
+
+#[cfg(windows)]
+#[inline]
+fn mark_agent_input_now() {
+    let t = unsafe { GetTickCount() };
+    LAST_AGENT_INPUT_TICK.store(t, Ordering::Relaxed);
+}
+
+fn dist_to_seg_f32(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let abx = bx - ax;
+    let aby = by - ay;
+    let len2 = abx * abx + aby * aby;
+    if len2 <= 1e-6 {
+        return ((px - ax).powi(2) + (py - ay).powi(2)).sqrt();
+    }
+    let t = (((px - ax) * abx + (py - ay) * aby) / len2).clamp(0.0, 1.0);
+    let qx = ax + abx * t;
+    let qy = ay + aby * t;
+    ((px - qx).powi(2) + (py - qy).powi(2)).sqrt()
+}
+
+fn point_in_poly(px: f32, py: f32, verts: &[(f32, f32)]) -> bool {
+    let mut inside = false;
+    let mut j = verts.len() - 1;
+    for i in 0..verts.len() {
+        let (xi, yi) = verts[i];
+        let (xj, yj) = verts[j];
+        let intersects = ((yi > py) != (yj > py))
+            && (px < (xj - xi) * (py - yi) / (yj - yi + 1e-6) + xi);
+        if intersects {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+/// Pure software premultiplied-BGRA renderer for the distinct cyan-blue AI floating cursor
+/// (`56x32`, pointer hotspot at `(2, 2)`) with a compact dark slate `"AI"` pill badge.
+pub fn render_ai_cursor_bitmap(buf: &mut [u8], w: u32, h: u32) {
+    let wi = w as usize;
+    let hi = h as usize;
+    if buf.len() < wi * hi * 4 || wi == 0 || hi == 0 {
+        return;
+    }
+    buf.fill(0);
+
+    // Pointer arrow polygon (hotspot at (2, 2))
+    let arrow: &[(f32, f32)] = &[
+        (2.0, 2.0),
+        (2.0, 22.0),
+        (7.2, 17.6),
+        (10.8, 24.4),
+        (13.8, 23.0),
+        (10.2, 16.4),
+        (16.8, 16.2),
+    ];
+
+    // Rounded pill badge bounds: x in [20, 52], y in [12, 28]
+    let pill_l = 20.0f32;
+    let pill_r = 52.0f32;
+    let pill_t = 12.0f32;
+    let pill_b = 28.0f32;
+    let pill_rad = (pill_b - pill_t) / 2.0;
+    let pill_cy = (pill_t + pill_b) / 2.0;
+    let pill_seg_l = pill_l + pill_rad;
+    let pill_seg_r = pill_r - pill_rad;
+
+    // Analytical vector strokes for "AI" inside the pill badge
+    let ai_segs: &[(f32, f32, f32, f32)] = &[
+        // 'A'
+        (28.5, 24.0, 32.0, 16.0),
+        (32.0, 16.0, 35.5, 24.0),
+        (29.8, 21.4, 34.2, 21.4),
+        // 'I'
+        (40.0, 16.0, 43.2, 16.0),
+        (41.6, 16.0, 41.6, 24.0),
+        (40.0, 24.0, 43.2, 24.0),
+    ];
+
+    let blend_premul = |dst: &mut [u8], idx: usize, sr: f32, sg: f32, sb: f32, sa: f32| {
+        let a = sa.clamp(0.0, 1.0);
+        if a <= 0.002 {
+            return;
+        }
+        let db = dst[idx] as f32 / 255.0;
+        let dg = dst[idx + 1] as f32 / 255.0;
+        let dr = dst[idx + 2] as f32 / 255.0;
+        let da = dst[idx + 3] as f32 / 255.0;
+        let inv = 1.0 - a;
+        let out_a = (a + da * inv).clamp(0.0, 1.0);
+        let out_r = (sr / 255.0) * a + dr * inv;
+        let out_g = (sg / 255.0) * a + dg * inv;
+        let out_b = (sb / 255.0) * a + db * inv;
+        dst[idx] = (out_b * 255.0).round().clamp(0.0, 255.0) as u8;
+        dst[idx + 1] = (out_g * 255.0).round().clamp(0.0, 255.0) as u8;
+        dst[idx + 2] = (out_r * 255.0).round().clamp(0.0, 255.0) as u8;
+        dst[idx + 3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+    };
+
+    for py in 0..hi {
+        let fy = py as f32 + 0.5;
+        for px in 0..wi {
+            let fx = px as f32 + 0.5;
+            let idx = (py * wi + px) * 4;
+
+            // Arrow SDF distance
+            let mut min_edge = f32::MAX;
+            let mut j = arrow.len() - 1;
+            for i in 0..arrow.len() {
+                let d = dist_to_seg_f32(fx, fy, arrow[j].0, arrow[j].1, arrow[i].0, arrow[i].1);
+                if d < min_edge {
+                    min_edge = d;
+                }
+                j = i;
+            }
+            let inside = point_in_poly(fx, fy, arrow);
+            let sd_arrow = if inside { -min_edge } else { min_edge };
+
+            // Soft cyan halo around arrow
+            if sd_arrow > 0.0 && sd_arrow < 3.4 {
+                let glow = ((3.4 - sd_arrow) / 3.4).powi(2) * 0.34;
+                blend_premul(buf, idx, 56.0, 189.0, 248.0, glow);
+            }
+            // Dark navy outline rim
+            let rim_cov = (1.15 - sd_arrow).clamp(0.0, 1.0);
+            if rim_cov > 0.0 {
+                blend_premul(buf, idx, 10.0, 24.0, 48.0, rim_cov * 0.96);
+            }
+            // Cyan-blue pointer fill
+            let fill_cov = (-0.15 - sd_arrow).clamp(0.0, 1.0);
+            if fill_cov > 0.0 {
+                blend_premul(buf, idx, 56.0, 189.0, 248.0, fill_cov);
+            }
+
+            // Pill badge background + border
+            let cq = fx.clamp(pill_seg_l, pill_seg_r);
+            let pill_d = ((fx - cq).powi(2) + (fy - pill_cy).powi(2)).sqrt() - pill_rad;
+            let pill_fill = (0.5 - pill_d).clamp(0.0, 1.0);
+            if pill_fill > 0.0 {
+                blend_premul(buf, idx, 15.0, 23.0, 42.0, pill_fill * 0.94);
+            }
+            let pill_bd = (0.65 - (pill_d + 0.6).abs()).clamp(0.0, 1.0);
+            if pill_bd > 0.0 {
+                blend_premul(buf, idx, 56.0, 189.0, 248.0, pill_bd * 0.98);
+            }
+
+            // Crisp vector "AI" glyph
+            if fx >= 26.0 && fx <= 46.0 && fy >= 14.0 && fy <= 26.0 {
+                let mut gd = f32::MAX;
+                for &(ax, ay, bx, by) in ai_segs {
+                    let d = dist_to_seg_f32(fx, fy, ax, ay, bx, by);
+                    if d < gd {
+                        gd = d;
+                    }
+                }
+                let g_cov = (1.1 - gd).clamp(0.0, 1.0);
+                if g_cov > 0.0 {
+                    blend_premul(buf, idx, 224.0, 242.0, 254.0, g_cov);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+struct AiCursorOverlay {
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    screen_dc: windows_sys::Win32::Graphics::Gdi::HDC,
+    mem_dc: windows_sys::Win32::Graphics::Gdi::HDC,
+    hbm: windows_sys::Win32::Graphics::Gdi::HBITMAP,
+    old_obj: windows_sys::Win32::Graphics::Gdi::HGDIOBJ,
+    w: i32,
+    h: i32,
+}
+
+#[cfg(windows)]
+impl AiCursorOverlay {
+    fn new(px: i32, py: i32) -> Option<Self> {
+        use windows_sys::Win32::Graphics::Gdi::{
+            CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
+            SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+        };
+        use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW,
+            SetWindowDisplayAffinity, ShowWindow, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE,
+            WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+            WS_EX_TRANSPARENT, WS_POPUP,
+        };
+        let w = 56i32;
+        let h = 32i32;
+        unsafe {
+            let cls: Vec<u16> = "BobPilotAiCursorRs\0".encode_utf16().collect();
+            let hinst = GetModuleHandleW(std::ptr::null());
+            let wc = WNDCLASSW {
+                style: 0,
+                lpfnWndProc: Some(DefWindowProcW),
+                cbClsExtra: 0,
+                cbWndExtra: 0,
+                hInstance: hinst,
+                hIcon: std::ptr::null_mut(),
+                hCursor: std::ptr::null_mut(),
+                hbrBackground: std::ptr::null_mut(),
+                lpszMenuName: std::ptr::null(),
+                lpszClassName: cls.as_ptr(),
+            };
+            RegisterClassW(&wc);
+            let hwnd = CreateWindowExW(
+                WS_EX_LAYERED
+                    | WS_EX_TRANSPARENT
+                    | WS_EX_NOACTIVATE
+                    | WS_EX_TOPMOST
+                    | WS_EX_TOOLWINDOW,
+                cls.as_ptr(),
+                cls.as_ptr(),
+                WS_POPUP,
+                px - 2,
+                py - 2,
+                w,
+                h,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                hinst,
+                std::ptr::null(),
+            );
+            if hwnd.is_null() {
+                return None;
+            }
+            // Never pollute BobPilot's own pre/post ROI captures.
+            SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+
+            let screen_dc = GetDC(std::ptr::null_mut());
+            if screen_dc.is_null() {
+                DestroyWindow(hwnd);
+                return None;
+            }
+            let mem_dc = CreateCompatibleDC(screen_dc);
+            if mem_dc.is_null() {
+                ReleaseDC(std::ptr::null_mut(), screen_dc);
+                DestroyWindow(hwnd);
+                return None;
+            }
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -h,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB,
+                    biSizeImage: 0,
+                    biXPelsPerMeter: 0,
+                    biYPelsPerMeter: 0,
+                    biClrUsed: 0,
+                    biClrImportant: 0,
+                },
+                bmiColors: [std::mem::zeroed(); 1],
+            };
+            let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+            let hbm = CreateDIBSection(
+                screen_dc,
+                &bmi,
+                DIB_RGB_COLORS,
+                &mut bits,
+                std::ptr::null_mut(),
+                0,
+            );
+            if hbm.is_null() || bits.is_null() {
+                if !hbm.is_null() {
+                    DeleteObject(hbm);
+                }
+                DeleteDC(mem_dc);
+                ReleaseDC(std::ptr::null_mut(), screen_dc);
+                DestroyWindow(hwnd);
+                return None;
+            }
+            let old_obj = SelectObject(mem_dc, hbm);
+            let px_buf = std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize);
+            render_ai_cursor_bitmap(px_buf, w as u32, h as u32);
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            let overlay = Self {
+                hwnd,
+                screen_dc,
+                mem_dc,
+                hbm,
+                old_obj,
+                w,
+                h,
+            };
+            overlay.move_to(px, py);
+            Some(overlay)
+        }
+    }
+
+    fn move_to(&self, px: i32, py: i32) {
+        use windows_sys::Win32::Foundation::{COLORREF, POINT, SIZE};
+        use windows_sys::Win32::Graphics::Gdi::{AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{UpdateLayeredWindow, ULW_ALPHA};
+        let pt_dst = POINT { x: px - 2, y: py - 2 };
+        let sz = SIZE {
+            cx: self.w,
+            cy: self.h,
+        };
+        let pt_src = POINT { x: 0, y: 0 };
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        unsafe {
+            UpdateLayeredWindow(
+                self.hwnd,
+                self.screen_dc,
+                &pt_dst,
+                &sz,
+                self.mem_dc,
+                &pt_src,
+                COLORREF::default(),
+                &blend,
+                ULW_ALPHA,
+            );
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for AiCursorOverlay {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Graphics::Gdi::{DeleteDC, DeleteObject, ReleaseDC, SelectObject};
+        use windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow;
+        unsafe {
+            SelectObject(self.mem_dc, self.old_obj);
+            DeleteObject(self.hbm);
+            DeleteDC(self.mem_dc);
+            ReleaseDC(std::ptr::null_mut(), self.screen_dc);
+            DestroyWindow(self.hwnd);
+        }
+    }
+}
+
+/// Politely waits until the user has stopped actively moving the mouse/typing for >= 800ms
+/// (ignoring BobPilot's own recent injected input within 250ms of `LAST_AGENT_INPUT_TICK`).
+/// Returns `Err("paused_user_busy")` if the user remains active beyond `max_wait_ms`.
+#[cfg(windows)]
+pub fn wait_for_user_idle(
+    ks: &KillSwitch,
+    cancel: Option<&AtomicBool>,
+    max_wait_ms: u64,
+) -> Result<(), String> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let start = std::time::Instant::now();
+    loop {
+        if ks.is_triggered() {
+            return Err("emergency_stopped".to_string());
+        }
+        if cancel.map(|c| c.load(Ordering::Relaxed)) == Some(true) {
+            return Err("cancelled".to_string());
+        }
+        let mut lii = LASTINPUTINFO {
+            cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+            dwTime: 0,
+        };
+        let ok = unsafe { GetLastInputInfo(&mut lii) } != 0;
+        if !ok {
+            return Ok(());
+        }
+        let agent_tick = LAST_AGENT_INPUT_TICK.load(Ordering::Relaxed);
+        if agent_tick != 0 {
+            let d1 = lii.dwTime.wrapping_sub(agent_tick);
+            let d2 = agent_tick.wrapping_sub(lii.dwTime);
+            if d1 <= 250 || d2 <= 250 {
+                return Ok(());
+            }
+        }
+        let now_tick = unsafe { GetTickCount() };
+        let idle_ms = now_tick.wrapping_sub(lii.dwTime);
+        if idle_ms >= 800 {
+            return Ok(());
+        }
+        if start.elapsed().as_millis() as u64 >= max_wait_ms {
+            return Err("paused_user_busy".to_string());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    }
+}
+
+#[cfg(windows)]
 fn send_mouse_flag(flags: u32, mouse_data: u32) {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEINPUT,
@@ -828,6 +1225,7 @@ fn send_mouse_flag(flags: u32, mouse_data: u32) {
         };
         SendInput(1, &input, std::mem::size_of::<INPUT>() as i32);
     }
+    mark_agent_input_now();
 }
 
 #[cfg(windows)]
@@ -900,6 +1298,7 @@ pub fn move_and_click(
     button: &str,
     double_click: bool,
     ks: &KillSwitch,
+    cancel: Option<&AtomicBool>,
 ) -> Value {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
@@ -915,21 +1314,33 @@ pub fn move_and_click(
         });
     }
 
+    if let Err(status) = wait_for_user_idle(ks, cancel, 6000) {
+        return json!({ "ok": false, "status": status, "message": status });
+    }
+
     let (tx, ty) = norm_to_screen_pixel(rect, x_norm, y_norm);
-    let start = get_cursor_pos();
+    let orig_pos = get_cursor_pos();
+    let start = orig_pos;
+    let ai_cursor = AiCursorOverlay::new(start.0, start.1);
     let path = generate_bezier_points(start.0, start.1, tx, ty, 14);
     let mut last_pos = start;
     for (px, py) in path {
         if let Err(status) = check_calm_guard(last_pos, target_hwnd, ks) {
+            drop(ai_cursor);
             return json!({ "ok": false, "status": status, "message": status });
+        }
+        if let Some(ov) = &ai_cursor {
+            ov.move_to(px, py);
         }
         unsafe {
             SetCursorPos(px, py);
         }
+        mark_agent_input_now();
         last_pos = (px, py);
         std::thread::sleep(std::time::Duration::from_millis(8));
     }
     if let Err(status) = check_calm_guard(last_pos, target_hwnd, ks) {
+        drop(ai_cursor);
         return json!({ "ok": false, "status": status, "message": status });
     }
     // Hover settle so UWP Settings controls register pointer enter before click.
@@ -948,6 +1359,11 @@ pub fn move_and_click(
             std::thread::sleep(std::time::Duration::from_millis(60));
         }
     }
+    drop(ai_cursor);
+    unsafe {
+        SetCursorPos(orig_pos.0, orig_pos.1);
+    }
+    mark_agent_input_now();
     spawn_click_halo(tx, ty);
     json!({
         "ok": true,
@@ -967,15 +1383,24 @@ pub fn drag_between(
     x2_norm: f64,
     y2_norm: f64,
     ks: &KillSwitch,
+    cancel: Option<&AtomicBool>,
 ) -> Value {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP};
     use windows_sys::Win32::UI::WindowsAndMessaging::SetCursorPos;
 
+    if let Err(status) = wait_for_user_idle(ks, cancel, 6000) {
+        return json!({ "ok": false, "status": status, "message": status });
+    }
+
     let (sx, sy) = norm_to_screen_pixel(rect, x1_norm, y1_norm);
     let (tx, ty) = norm_to_screen_pixel(rect, x2_norm, y2_norm);
+    let orig_pos = get_cursor_pos();
+    let ai_cursor = AiCursorOverlay::new(sx, sy);
     unsafe { SetCursorPos(sx, sy) };
+    mark_agent_input_now();
     std::thread::sleep(std::time::Duration::from_millis(30));
     if let Err(status) = check_calm_guard((sx, sy), target_hwnd, ks) {
+        drop(ai_cursor);
         return json!({ "ok": false, "status": status });
     }
     send_mouse_flag(MOUSEEVENTF_LEFTDOWN, 0);
@@ -986,30 +1411,52 @@ pub fn drag_between(
             status_err = Some(status);
             break;
         }
+        if let Some(ov) = &ai_cursor {
+            ov.move_to(px, py);
+        }
         unsafe { SetCursorPos(px, py) };
+        mark_agent_input_now();
         last_pos = (px, py);
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     // ALWAYS release mouse button even on abort.
     send_mouse_flag(MOUSEEVENTF_LEFTUP, 0);
+    drop(ai_cursor);
     if let Some(st) = status_err {
         return json!({ "ok": false, "status": st });
     }
+    unsafe { SetCursorPos(orig_pos.0, orig_pos.1) };
+    mark_agent_input_now();
     json!({ "ok": true, "status": "ok", "from_px": [sx, sy], "to_px": [tx, ty] })
 }
 
 #[cfg(windows)]
-pub fn scroll_at(target_hwnd: isize, rect: (i32, i32, i32, i32), dy: i32, x_norm: f64, y_norm: f64, ks: &KillSwitch) -> Value {
+pub fn scroll_at(
+    target_hwnd: isize,
+    rect: (i32, i32, i32, i32),
+    dy: i32,
+    x_norm: f64,
+    y_norm: f64,
+    ks: &KillSwitch,
+    cancel: Option<&AtomicBool>,
+) -> Value {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_WHEEL;
     use windows_sys::Win32::UI::WindowsAndMessaging::SetCursorPos;
 
+    if let Err(status) = wait_for_user_idle(ks, cancel, 6000) {
+        return json!({ "ok": false, "status": status, "message": status });
+    }
+    let orig_pos = get_cursor_pos();
     let (tx, ty) = norm_to_screen_pixel(rect, x_norm, y_norm);
     unsafe { SetCursorPos(tx, ty) };
+    mark_agent_input_now();
     if let Err(status) = check_calm_guard((tx, ty), target_hwnd, ks) {
         return json!({ "ok": false, "status": status });
     }
     let delta = (-dy.clamp(-4000, 4000)) as u32;
     send_mouse_flag(MOUSEEVENTF_WHEEL, delta);
+    unsafe { SetCursorPos(orig_pos.0, orig_pos.1) };
+    mark_agent_input_now();
     json!({ "ok": true, "status": "ok", "dy": dy })
 }
 
@@ -1033,6 +1480,7 @@ fn send_vk(vk: u16, key_up: bool) {
         };
         SendInput(1, &input, std::mem::size_of::<INPUT>() as i32);
     }
+    mark_agent_input_now();
 }
 
 #[cfg(windows)]
@@ -1075,7 +1523,13 @@ fn vk_from_name(name: &str) -> Option<u16> {
 }
 
 #[cfg(windows)]
-pub fn type_unicode_text(text: &str, target_hwnd: Option<isize>, press_enter: bool, ks: &KillSwitch) -> Value {
+pub fn type_unicode_text(
+    text: &str,
+    target_hwnd: Option<isize>,
+    press_enter: bool,
+    ks: &KillSwitch,
+    cancel: Option<&AtomicBool>,
+) -> Value {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
     };
@@ -1083,6 +1537,9 @@ pub fn type_unicode_text(text: &str, target_hwnd: Option<isize>, press_enter: bo
 
     if ks.is_triggered() {
         return json!({ "ok": false, "status": "emergency_stopped" });
+    }
+    if let Err(status) = wait_for_user_idle(ks, cancel, 6000) {
+        return json!({ "ok": false, "status": status, "message": status });
     }
     if let Some(h) = target_hwnd {
         if h != 0 && is_window_elevated(h) {
@@ -1132,6 +1589,7 @@ pub fn type_unicode_text(text: &str, target_hwnd: Option<isize>, press_enter: bo
             ];
             SendInput(2, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32);
         }
+        mark_agent_input_now();
         std::thread::sleep(std::time::Duration::from_millis(6));
     }
     if press_enter {
@@ -1143,7 +1601,12 @@ pub fn type_unicode_text(text: &str, target_hwnd: Option<isize>, press_enter: bo
 }
 
 #[cfg(windows)]
-pub fn press_hotkey(keys: &[String], target_hwnd: Option<isize>, ks: &KillSwitch) -> Value {
+pub fn press_hotkey(
+    keys: &[String],
+    target_hwnd: Option<isize>,
+    ks: &KillSwitch,
+    cancel: Option<&AtomicBool>,
+) -> Value {
     use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
     let norm = match normalize_hotkey_combo(keys) {
@@ -1152,6 +1615,9 @@ pub fn press_hotkey(keys: &[String], target_hwnd: Option<isize>, ks: &KillSwitch
     };
     if ks.is_triggered() {
         return json!({ "ok": false, "status": "emergency_stopped" });
+    }
+    if let Err(status) = wait_for_user_idle(ks, cancel, 6000) {
+        return json!({ "ok": false, "status": status, "message": status });
     }
     if let Some(h) = target_hwnd {
         if h != 0 && is_window_elevated(h) {
@@ -1187,10 +1653,17 @@ pub fn press_hotkey(keys: &[String], target_hwnd: Option<isize>, ks: &KillSwitch
 }
 
 #[cfg(windows)]
-pub fn press_escape(target_hwnd: Option<isize>, ks: &KillSwitch) -> Value {
+pub fn press_escape(
+    target_hwnd: Option<isize>,
+    ks: &KillSwitch,
+    cancel: Option<&AtomicBool>,
+) -> Value {
     use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
     if ks.is_triggered() {
         return json!({ "ok": false, "status": "emergency_stopped" });
+    }
+    if let Err(status) = wait_for_user_idle(ks, cancel, 6000) {
+        return json!({ "ok": false, "status": status, "message": status });
     }
     if let Some(h) = target_hwnd {
         if h != 0 && is_window_elevated(h) {
@@ -1336,5 +1809,23 @@ mod tests {
         let ha = compute_ahash_hex(16, 16, &rgb);
         assert_eq!(ha.len(), 16);
         assert_eq!(hamming_distance_hex(&ha, &ha), 0);
+    }
+
+    #[test]
+    fn ai_cursor_bitmap_renders_cyan_pointer_and_transparent_corners() {
+        let (w, h) = (56u32, 32u32);
+        let mut buf = vec![0u8; (w * h * 4) as usize];
+        render_ai_cursor_bitmap(&mut buf, w, h);
+        // Bottom-left and top-right corners remain strictly transparent.
+        assert_eq!(buf[((h - 1) * w * 4 + 3) as usize], 0);
+        assert_eq!(buf[((w - 1) * 4 + 3) as usize], 0);
+        // Interior of cyan arrow around (5, 13) has strong alpha and blue > red.
+        let idx = ((13 * w + 5) * 4) as usize;
+        let (b, g, r, a) = (buf[idx], buf[idx + 1], buf[idx + 2], buf[idx + 3]);
+        assert!(a > 200);
+        assert!(b > r && g > r);
+        // Inside pill badge around (36, 20) is opaque dark slate.
+        let pidx = ((20 * w + 36) * 4) as usize;
+        assert!(buf[pidx + 3] > 200);
     }
 }

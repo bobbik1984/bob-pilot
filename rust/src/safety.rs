@@ -201,10 +201,14 @@ pub struct GateDecision {
 
 const OBSERVE_BLOCKED: &[&str] = &[
     "browser_open",
+    "browser_open_url",
     "browser_goto",
     "browser_click_som",
     "browser_type_som",
     "browser_scroll",
+    "web_bg_open",
+    "web_bg_click",
+    "web_bg_type",
     "recipe_replay",
     "clipboard_stage_draft",
     "desktop_focus_window",
@@ -218,10 +222,14 @@ const OBSERVE_BLOCKED: &[&str] = &[
 ];
 
 const TUTOR_BLOCKED: &[&str] = &[
+    "browser_open_url",
     "browser_goto",
     "browser_click_som",
     "browser_type_som",
     "browser_scroll",
+    "web_bg_open",
+    "web_bg_click",
+    "web_bg_type",
     "recipe_replay",
     "clipboard_stage_draft",
     "desktop_scroll",
@@ -639,5 +647,21 @@ mod tests {
         assert!(normalize_hotkey_combo(&["alt".into(), "f4".into()]).is_err());
         assert!(normalize_hotkey_combo(&["win".into(), "l".into()]).is_err());
         assert!(normalize_hotkey_combo(&["ctrl".into(), "t".into()]).is_ok());
+    }
+
+    #[test]
+    fn control_mode_blocks_mutating_web_bg_but_allows_snapshot() {
+        let mut gate = ActionGate::new();
+        gate.control_mode = "observe".into();
+        for tool in ["browser_open_url", "web_bg_open", "web_bg_click", "web_bg_type"] {
+            assert!(gate.check_control_mode(tool).is_some(), "observe should block {tool}");
+        }
+        assert!(gate.check_control_mode("web_bg_snapshot").is_none());
+
+        gate.control_mode = "tutor".into();
+        for tool in ["browser_open_url", "web_bg_open", "web_bg_click", "web_bg_type"] {
+            assert!(gate.check_control_mode(tool).is_some(), "tutor should block {tool}");
+        }
+        assert!(gate.check_control_mode("web_bg_snapshot").is_none());
     }
 }

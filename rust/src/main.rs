@@ -1,6 +1,7 @@
 //! BobPilot Pure Rust Single-Binary Entry Point (`bob-pilot.exe`).
 
 mod brain;
+mod cdp;
 mod hud;
 mod ipc;
 mod mcp;

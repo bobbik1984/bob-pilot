@@ -304,7 +304,7 @@ fn dispatch_tool(state_root: &Path, name: &str, args: &Value) -> Value {
             };
             let (l, t, r, b) = rect;
             let pre = crate::win32_desktop::capture_rect_rgb(l, t, r - l, b - t).ok();
-            let mut res = crate::win32_desktop::move_and_click(target_hwnd, rect, x_norm, y_norm, button, double_click, &ks);
+            let mut res = crate::win32_desktop::move_and_click(target_hwnd, rect, x_norm, y_norm, button, double_click, &ks, None);
             if res.get("ok").and_then(|v| v.as_bool()) == Some(true) {
                 std::thread::sleep(std::time::Duration::from_millis(260));
                 if let (Some((pw, ph, prgb)), Ok((qw, qh, qrgb))) = (pre, crate::win32_desktop::capture_rect_rgb(l, t, r - l, b - t)) {
@@ -343,6 +343,7 @@ fn dispatch_tool(state_root: &Path, name: &str, args: &Value) -> Value {
                 args.get("x2_norm").and_then(|v| v.as_f64()).unwrap_or(0.0),
                 args.get("y2_norm").and_then(|v| v.as_f64()).unwrap_or(0.0),
                 &ks,
+                None,
             );
             text_content(&res)
         }
@@ -373,7 +374,7 @@ fn dispatch_tool(state_root: &Path, name: &str, args: &Value) -> Value {
                 Err(_) => return text_content(&json!({ "ok": false, "status": "desktop_busy" })),
             };
             let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("");
-            text_content(&crate::win32_desktop::type_unicode_text(text, hwnd, press_enter, &ks))
+            text_content(&crate::win32_desktop::type_unicode_text(text, hwnd, press_enter, &ks, None))
         }
         #[cfg(windows)]
         "pilot_desktop_hotkey" => {
@@ -404,7 +405,7 @@ fn dispatch_tool(state_root: &Path, name: &str, args: &Value) -> Value {
                 Ok(g) => g,
                 Err(_) => return text_content(&json!({ "ok": false, "status": "desktop_busy" })),
             };
-            text_content(&crate::win32_desktop::press_hotkey(&keys, hwnd, &ks))
+            text_content(&crate::win32_desktop::press_hotkey(&keys, hwnd, &ks, None))
         }
         #[cfg(windows)]
         "pilot_desktop_scroll" => {
@@ -422,7 +423,7 @@ fn dispatch_tool(state_root: &Path, name: &str, args: &Value) -> Value {
             let dy = args.get("dy").and_then(|v| v.as_i64()).unwrap_or(500) as i32;
             let xn = args.get("x_norm").and_then(|v| v.as_f64()).unwrap_or(500.0);
             let yn = args.get("y_norm").and_then(|v| v.as_f64()).unwrap_or(500.0);
-            text_content(&crate::win32_desktop::scroll_at(hwnd, win.bbox(), dy, xn, yn, &ks))
+            text_content(&crate::win32_desktop::scroll_at(hwnd, win.bbox(), dy, xn, yn, &ks, None))
         }
         #[cfg(windows)]
         "pilot_desktop_press_escape" => {
@@ -433,7 +434,7 @@ fn dispatch_tool(state_root: &Path, name: &str, args: &Value) -> Value {
                 Ok(g) => g,
                 Err(_) => return text_content(&json!({ "ok": false, "status": "desktop_busy" })),
             };
-            text_content(&crate::win32_desktop::press_escape(hwnd, &ks))
+            text_content(&crate::win32_desktop::press_escape(hwnd, &ks, None))
         }
         _ => json!({ "isError": true, "content": [{ "type": "text", "text": format!("Unknown tool: {name}") }] }),
     }

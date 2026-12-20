@@ -1,6 +1,6 @@
 # BobPilot — 当前阶段与施工合同（CURRENT_STAGE）
 
-> **当前阶段**：**P0–P6.9 + P7 + P8.1 全部交付（1.64 MB 纯 Rust 单二进制 `bob-pilot.exe`：DeepSeek-1214 主力 + 缓存友好循环 + 默认复用日常浏览器 + 悬停显隐极简小球 + `AGENTS.md` + 近期会话持久化 + `kb_lookup_projects`）**
+> **当前阶段**：**P0–P6.9 + P7 + P8.1 + P8.1.5 全部交付（1.72 MB 纯 Rust 单二进制 `bob-pilot.exe`：AI 专属青蓝光标 + 礼让等待与橙色小球一键继续 + 纯 Rust 回环后台 CDP 网页桥）**
 
 ## 1. 已完成里程碑
 
@@ -62,6 +62,12 @@
   - `rust/src/state.rs`：`HudPrefs` 新增 `pin_input`（默认 `false`）与 `knowledge_registry`；自动生成并只读热加载 `%LOCALAPPDATA%\bob-pilot\AGENTS.md`；近期 6 轮会话经 `sanitize_text` 脱敏持久化至 `memory/recent_chat.json`；白名单环境变量 Key 引用（`env:VAR_NAME`，绝不私扫 `.env`）；纯 Rust 只读 `kb_lookup_projects`（屏蔽 `.env`/密钥/Cookie）
   - `rust/src/hud.rs`：输入框默认隐藏（仅留纯小球 0 遮挡），鼠标移到小球上不抢焦点平滑浮现（含过渡走廊 + 离开 1.2s 自动收起 + `Alt+Space` 键盘聚焦 + 右键「固定显示输入框」与「打开工作规范 (AGENTS.md)」）；HUD 三窗默认开启 `WDA_EXCLUDEFROMCAPTURE` 截屏隐身
   - 单测：**27/27 通过**；Release LTO 单二进制 **1.64 MB**（`1,724,416` bytes）
+- `[x]` **P8.1.5（互不干扰包：AI 专属光标 + 礼让暂停/橙球一键继续 + 纯 Rust 后台 CDP 网页桥）**：
+  - `rust/src/win32_desktop.rs`：纯软件 SDF 渲染青蓝色 `Bob` AI 专属悬浮光标（带深色 `"AI"` 铭牌，`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE` + `WDA_EXCLUDEFROMCAPTURE` 不污染截图），操作完成后自动将物理光标归位至用户原处；新增 `wait_for_user_idle`（`GetLastInputInfo` ≥ 800ms 礼让等待，自动排除自身注入时间戳 `LAST_AGENT_INPUT_TICK`）
+  - `rust/src/cdp.rs`（零新增 crate 依赖，纯 `std` + SHA-1 + RFC 6455）：仅限回环（`127.0.0.1`/`localhost`）连接持久化工作 Edge `edge_agent_profile`（`:9222`），自动拉起并执行后台 `web_bg_open` / `web_bg_snapshot` / `web_bg_click` / `web_bg_type`（零抢鼠标、零抢焦点，拦截高危点击与密码/支付输入框）
+  - `rust/src/brain.rs` + `rust/src/safety.rs`：接入 4 个 `web_bg_*` 工具（`observe`/`tutor` 仅允许只读 `web_bg_snapshot`）；遇到 `paused_user_busy` / `human_takeover` / `focus_lost` 立即结构化暂停（`paused_for_user=true`）并写入明确继续上下文；清理未使用的 `compute_usage_cost_usd` 告警
+  - `rust/src/hud.rs`：新增暖橙金色 `OrbState::Paused` 呼吸态与输入框提示，用户左键点击橙色小球（或右键菜单「▶ 继续暂停的任务」）即可一键接续刚才中断的任务
+  - 单测：**36/36 通过（0 warnings）**；Release LTO 单二进制 **1.72 MB**（`1,803,776` bytes）
 
 ## 2. 立即体验
 
