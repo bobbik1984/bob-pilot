@@ -36,6 +36,11 @@ pub fn default_state_root() -> PathBuf {
         .join(".bob-pilot")
 }
 
+/// Canonical per-user stable install path for `bob-pilot.exe`, independent of repo checkout location.
+pub fn stable_install_exe_path(state_root: &Path) -> PathBuf {
+    state_root.join("bin").join("bob-pilot.exe")
+}
+
 pub fn atomic_write_json(path: &Path, value: &Value) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;

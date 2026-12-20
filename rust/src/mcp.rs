@@ -57,7 +57,149 @@ fn tool_defs() -> Value {
 }
 
 fn text_content(val: &Value) -> Value {
-    json!({ "content": [{ "type": "text", "text": serde_json::to_string(val).unwrap_or_default() }] })
+    let is_err = val.get("ok").and_then(|v| v.as_bool()) == Some(false)
+        || val.get("error").is_some();
+    let text = serde_json::to_string(val).unwrap_or_default();
+    if is_err {
+        json!({ "isError": true, "content": [{ "type": "text", "text": text }] })
+    } else {
+        json!({ "content": [{ "type": "text", "text": text }] })
+    }
+}
+
+pub fn resolve_canonical_exe(state_root: &Path, current_exe: &Path) -> PathBuf {
+    let stable = crate::state::stable_install_exe_path(state_root);
+    if stable.exists() {
+        stable
+    } else {
+        current_exe.to_path_buf()
+    }
+}
+
+pub fn build_connect_spec(state_root: &Path, current_exe: &Path) -> Value {
+    let canonical = resolve_canonical_exe(state_root, current_exe);
+    let cmd_str = canonical.display().to_string();
+    let cmd_toml = cmd_str.replace('\\', "\\\\");
+    let stable_path = crate::state::stable_install_exe_path(state_root);
+    let defs = tool_defs();
+    let tool_count = defs.as_array().map(|a| a.len()).unwrap_or(0);
+    json!({
+        "schema_version": "1.0",
+        "name": "bob-pilot",
+        "version": env!("CARGO_PKG_VERSION"),
+        "runtime": "rust-single-binary",
+        "installed_stable_path": stable_path.display().to_string(),
+        "stable_installed": stable_path.exists(),
+        "transport": {
+            "type": "stdio",
+            "protocol": "mcp",
+            "protocol_version": "2024-11-05",
+            "command": cmd_str,
+            "args": ["mcp"],
+            "env": {},
+            "note": "No network port, no pairing token, no Python/Node/Playwright dependency."
+        },
+        "client_snippets": {
+            "json_mcp_servers": {
+                "mcpServers": {
+                    "bob-pilot": {
+                        "command": canonical.display().to_string(),
+                        "args": ["mcp"]
+                    }
+                }
+            },
+            "toml_codex": format!("[mcp_servers.bob-pilot]\ncommand = \"{cmd_toml}\"\nargs = [\"mcp\"]")
+        },
+        "capabilities": {
+            "tool_count": tool_count,
+            "groups": {
+                "health_and_policy": ["pilot_doctor", "pilot_policy_check", "pilot_kill_switch", "pilot_modes", "pilot_budget_status", "pilot_audit_tail"],
+                "web_background_cdp": ["pilot_browser_open", "pilot_browser_snapshot", "pilot_browser_act", "pilot_launch_clean_edge"],
+                "desktop_perception_and_input": [
+                    "pilot_desktop_list_windows", "pilot_desktop_focus_window", "pilot_desktop_capture_screen",
+                    "pilot_desktop_capture_window", "pilot_desktop_click", "pilot_desktop_view_click",
+                    "pilot_desktop_drag", "pilot_desktop_type", "pilot_desktop_hotkey",
+                    "pilot_desktop_scroll", "pilot_desktop_press_escape"
+                ],
+                "clipboard": ["pilot_clipboard_stage_draft"]
+            }
+        },
+        "routing_guidelines": [
+            "Prefer pilot_browser_open -> pilot_browser_snapshot -> pilot_browser_act for web tasks (runs via loopback CDP on persistent work Edge with zero mouse/focus steal).",
+            "For desktop visual tasks, capture first (pilot_desktop_list_windows / pilot_desktop_capture_window) before clicking.",
+            "Replace any legacy 'python -m bob_pilot.mcp_server.server' entry with this single-binary command to avoid asyncio/Playwright conflicts.",
+            "WeChat PC 4.0 hard redline: UIA traversal, Hook injection, local DB reading, and background polling are permanently forbidden.",
+            "MCP callers cannot reset an emergency stop (pilot_kill_switch mode=reset is local-human only)."
+        ],
+        "verify_steps": [
+            format!("\"{}\" mcp --self-test", canonical.display()),
+            "Configure your MCP host using client_snippets above and reload/restart the host.",
+            "Call pilot_doctor and confirm ok=true and runtime='rust'."
+        ]
+    })
+}
+
+pub fn format_connect_markdown(spec: &Value) -> String {
+    let cmd = spec
+        .pointer("/transport/command")
+        .and_then(|v| v.as_str())
+        .unwrap_or("bob-pilot.exe");
+    let ver = spec.get("version").and_then(|v| v.as_str()).unwrap_or("");
+    let count = spec
+        .pointer("/capabilities/tool_count")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(22);
+    let json_snip = spec
+        .pointer("/client_snippets/json_mcp_servers")
+        .map(|v| serde_json::to_string_pretty(v).unwrap_or_default())
+        .unwrap_or_default();
+    let toml_snip = spec
+        .pointer("/client_snippets/toml_codex")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    format!(
+        "# BobPilot Agent Self-Integration Contract (v{ver})\n\n\
+         - Runtime: Pure Rust single binary (`{cmd}`)\n\
+         - Transport: stdio MCP (`2024-11-05`), {count} tools, zero external runtime dependencies\n\
+         - Note: Replace any legacy `python -m bob_pilot.mcp_server.server` entry.\n\n\
+         ## JSON (`mcpServers`)\n```json\n{json_snip}\n```\n\n\
+         ## TOML (Codex CLI)\n```toml\n{toml_snip}\n```\n\n\
+         ## Self-Test & Verify\n\
+         1. Run `\"{cmd}\" mcp --self-test`\n\
+         2. Reload your MCP host and call `pilot_doctor` (`ok: true`, `runtime: \"rust\"`).\n\
+         3. For machine-readable rules & tool groups, run `\"{cmd}\" connect --json`.\n"
+    )
+}
+
+pub fn build_agent_handoff_prompt(state_root: &Path, current_exe: &Path) -> String {
+    let canonical = resolve_canonical_exe(state_root, current_exe);
+    format!(
+        "请把本地桌面工具 BobPilot 接入为你的 MCP 服务（如已有旧版 Python 配置请直接替换）：先执行 \"{}\" connect --json 读取接入规范与安全边界，按你自身客户端的配置方式完成接入，最后运行 pilot_doctor 验证连通性。",
+        canonical.display()
+    )
+}
+
+pub fn run_mcp_self_test(state_root: &Path) -> Value {
+    let defs = tool_defs();
+    let tool_count = defs.as_array().map(|a| a.len()).unwrap_or(0);
+    let doc_res = dispatch_tool(state_root, "pilot_doctor", &json!({}));
+    let doc_ok = doc_res.get("isError").and_then(|v| v.as_bool()) != Some(true)
+        && doc_res
+            .pointer("/content/0/text")
+            .and_then(|v| v.as_str())
+            .and_then(|s| serde_json::from_str::<Value>(s).ok())
+            .and_then(|v| v.get("ok").and_then(|b| b.as_bool()))
+            == Some(true);
+    let reset_res = dispatch_tool(state_root, "pilot_kill_switch", &json!({ "mode": "reset" }));
+    let safety_reset_blocked = reset_res.get("isError").and_then(|v| v.as_bool()) == Some(true);
+    let ok = tool_count == 22 && doc_ok && safety_reset_blocked;
+    json!({
+        "ok": ok,
+        "protocol_version": "2024-11-05",
+        "tool_count": tool_count,
+        "doctor_ok": doc_ok,
+        "safety_reset_blocked": safety_reset_blocked,
+    })
 }
 
 fn image_content(meta: &Value, png_bytes: &[u8]) -> Value {
@@ -574,8 +716,25 @@ mod tests {
         let td = tempfile::tempdir().unwrap();
         KillSwitch::new(td.path()).trigger("hold").unwrap();
         let res = dispatch_tool(td.path(), "pilot_kill_switch", &json!({ "mode": "reset" }));
+        assert_eq!(res.get("isError").and_then(|v| v.as_bool()), Some(true));
         let txt = res["content"][0]["text"].as_str().unwrap();
         assert!(txt.contains("cannot reset"));
         assert!(KillSwitch::new(td.path()).is_triggered());
+    }
+
+    #[test]
+    fn connect_spec_handoff_prompt_and_self_test() {
+        let td = tempfile::tempdir().unwrap();
+        let exe = Path::new(r"C:\bob-pilot.exe");
+        let spec = build_connect_spec(td.path(), exe);
+        assert_eq!(spec["transport"]["type"], "stdio");
+        assert_eq!(spec["capabilities"]["tool_count"], 22);
+        let prompt = build_agent_handoff_prompt(td.path(), exe);
+        assert!(prompt.contains("connect --json"));
+        assert!(prompt.contains("pilot_doctor"));
+        let st = run_mcp_self_test(td.path());
+        assert_eq!(st["ok"], true);
+        assert_eq!(st["tool_count"], 22);
+        assert_eq!(st["safety_reset_blocked"], true);
     }
 }

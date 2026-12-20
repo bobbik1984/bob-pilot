@@ -68,8 +68,21 @@ if (-not (Test-Path -LiteralPath $DistDir)) {
 
 Copy-Item -LiteralPath $SourceExe -Destination $DistExe -Force
 
+$StableExe = $null
+if ($env:LOCALAPPDATA) {
+    $StableDir = Join-Path $env:LOCALAPPDATA "bob-pilot\bin"
+    if (-not (Test-Path -LiteralPath $StableDir)) {
+        New-Item -ItemType Directory -Path $StableDir -Force | Out-Null
+    }
+    $StableExe = Join-Path $StableDir "bob-pilot.exe"
+    Copy-Item -LiteralPath $SourceExe -Destination $StableExe -Force
+}
+
 $SizeBytes = (Get-Item -LiteralPath $DistExe).Length
 $SizeMB = [Math]::Round($SizeBytes / 1MB, 2)
 Write-Host "Synced deliverable: $DistExe ($SizeMB MB / $SizeBytes bytes)"
+if ($StableExe) {
+    Write-Host "Stable install:     $StableExe"
+}
 Write-Host "Source artifact:    $SourceExe"
 Write-Host "Note: dist\ is gitignored. Run .\scripts\launch-hud-rs.ps1 to launch."

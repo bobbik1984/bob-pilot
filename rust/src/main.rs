@@ -46,11 +46,57 @@ fn main() {
             let stop_flag = Arc::new(AtomicBool::new(false));
             ipc::run_daemon(state_root, stop_flag)
         }
+        "install" => (|| -> Result<(), String> {
+            let src = std::env::current_exe().map_err(|e| format!("locate current exe: {e}"))?;
+            let dst = state::stable_install_exe_path(&state_root);
+            let bin_dir = dst.parent().ok_or_else(|| "invalid install path".to_string())?;
+            std::fs::create_dir_all(bin_dir)
+                .map_err(|e| format!("create {}: {e}", bin_dir.display()))?;
+            let same_file = std::fs::canonicalize(&src)
+                .ok()
+                .zip(std::fs::canonicalize(&dst).ok())
+                .map(|(a, b)| a == b)
+                .unwrap_or(false);
+            if !same_file {
+                std::fs::copy(&src, &dst)
+                    .map_err(|e| format!("copy {} -> {}: {e}", src.display(), dst.display()))?;
+            }
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({
+                    "ok": true,
+                    "installed_exe": dst.display().to_string(),
+                    "bin_dir": bin_dir.display().to_string(),
+                    "next_step": format!("Run \"{}\" connect --json to inspect the agent integration contract.", dst.display()),
+                }))
+                .unwrap_or_default()
+            );
+            Ok(())
+        })(),
+        "connect" => {
+            let exe = std::env::current_exe().unwrap_or_else(|_| "bob-pilot.exe".into());
+            let spec = mcp::build_connect_spec(&state_root, &exe);
+            if args.iter().any(|a| a == "--json") {
+                println!("{}", serde_json::to_string_pretty(&spec).unwrap_or_default());
+            } else {
+                print!("{}", mcp::format_connect_markdown(&spec));
+            }
+            Ok(())
+        }
         "mcp" => {
             if args.iter().any(|a| a == "--print-config") {
                 let exe = std::env::current_exe().unwrap_or_else(|_| "bob-pilot.exe".into());
-                print!("{}", mcp::print_mcp_config(&exe));
+                let canonical = mcp::resolve_canonical_exe(&state_root, &exe);
+                print!("{}", mcp::print_mcp_config(&canonical));
                 Ok(())
+            } else if args.iter().any(|a| a == "--self-test") {
+                let res = mcp::run_mcp_self_test(&state_root);
+                println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+                if res.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                    Ok(())
+                } else {
+                    Err("MCP self-test failed".to_string())
+                }
             } else {
                 mcp::run_mcp_stdio(state_root)
             }
@@ -144,9 +190,11 @@ fn main() {
         "-h" | "--help" | "help" => {
             println!("bob-pilot (pure Rust v{})\n", env!("CARGO_PKG_VERSION"));
             println!("Commands:");
-            println!("  hud [--smoke-exit-ms N]   Launch native Win32 Spinning Fibonacci Orb HUD (default)");
-            println!("  daemon                    Run SID-locked Named Pipe single-instance daemon");
-            println!("  mcp [--print-config]      Run stdio JSON-RPC 2.0 MCP server (19 tools)");
+            println!("  hud [--smoke-exit-ms N]        Launch native Win32 Spinning Fibonacci Orb HUD (default)");
+            println!("  daemon                         Run SID-locked Named Pipe single-instance daemon");
+            println!("  install                        Install binary to stable %LOCALAPPDATA%\\bob-pilot\\bin\\bob-pilot.exe");
+            println!("  connect [--json]               Print self-describing agent integration contract");
+            println!("  mcp [--print-config|--self-test]  Run stdio JSON-RPC 2.0 MCP server (22 tools)");
             println!("  doctor                    Probe DPIv2, screen metrics, native Edge, SID pipe");
             println!("  status                    Inspect daemon / kill-switch / modes / budget");
             println!("  stop [--reason TEXT]      Trigger cross-process emergency stop");

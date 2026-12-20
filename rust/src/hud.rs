@@ -765,6 +765,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
     const CMD_PIN_INPUT: usize = 306;
     const CMD_OPEN_AGENTS_MD: usize = 307;
     const CMD_RESUME_PAUSED: usize = 308;
+    const CMD_COPY_AGENT_CONNECT: usize = 309;
     const CMD_EXIT: usize = 399;
 
     enum HudUiEvent {
@@ -2190,6 +2191,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 }
                 AppendMenuW(hmenu, flag_if(pin_in), CMD_PIN_INPUT, wide("固定显示输入框").as_ptr());
                 AppendMenuW(hmenu, MF_STRING, CMD_OPEN_AGENTS_MD, wide("打开工作规范 (AGENTS.md)").as_ptr());
+                AppendMenuW(hmenu, MF_STRING, CMD_COPY_AGENT_CONNECT, wide("复制给 AI 接入说明").as_ptr());
                 AppendMenuW(hmenu, MF_STRING, CMD_CLEAR_HISTORY, wide("清空对话上下文").as_ptr());
                 AppendMenuW(hmenu, MF_SEPARATOR, 0, std::ptr::null());
                 AppendMenuW(hmenu, flag_if(cm == "observe"), CMD_CTRL_OBSERVE, wide("权限: 只看 (Observe)").as_ptr());
@@ -2280,6 +2282,42 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     CMD_OPEN_AGENTS_MD => {
                         let path = ensure_default_agents_md(&root);
                         let _ = std::process::Command::new("notepad.exe").arg(path).spawn();
+                    }
+                    CMD_COPY_AGENT_CONNECT => {
+                        let exe = std::env::current_exe().unwrap_or_else(|_| "bob-pilot.exe".into());
+                        let prompt = crate::mcp::build_agent_handoff_prompt(&root, &exe);
+                        let _ = stage_draft_to_clipboard(&prompt);
+                        let body = "已复制 AI 接入指令到剪贴板：直接粘贴给 Antigravity / Codex / Claude / DSH，对方会自动读取规范并完成 MCP 接入。".to_string();
+                        let info = HUD_STATE.with(|cell| {
+                            let mut b = cell.borrow_mut();
+                            let st = b.as_mut()?;
+                            st.last_reply_text = body.clone();
+                            st.reply_scroll_y = 0;
+                            st.reply_chrome_alpha = 0.0;
+                            st.reply_fade_alpha = 236.0;
+                            st.reply_auto_hide_secs = 5;
+                            st.reply_shown_at = Some(Instant::now());
+                            st.reply_visible = true;
+                            Some((st.reply_hwnd, st.font_ui, st.reply_w, st.scale))
+                        });
+                        if let Some((rp_hwnd, font_ui, reply_w, scale)) = info {
+                            let (content_h, card_h) = measure_reply_metrics(rp_hwnd, font_ui, &body, reply_w, scale);
+                            let snap = HUD_STATE.with(|cell| {
+                                let mut b = cell.borrow_mut();
+                                let st = b.as_mut()?;
+                                st.reply_content_h = content_h;
+                                st.reply_h = card_h;
+                                Some(compute_layout(st))
+                            });
+                            if let Some(s) = snap {
+                                apply_reply_region(rp_hwnd, reply_w, card_h, scale);
+                                apply_layout(s);
+                            }
+                            SetLayeredWindowAttributes(rp_hwnd, 0, 236, LWA_ALPHA);
+                            ShowWindow(rp_hwnd, SW_SHOWNOACTIVATE);
+                            InvalidateRect(rp_hwnd, std::ptr::null(), 1);
+                            UpdateWindow(rp_hwnd);
+                        }
                     }
                     CMD_RESUME_PAUSED => {
                         let resume_opt = HUD_STATE.with(|cell| {
