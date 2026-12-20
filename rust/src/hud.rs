@@ -1,5 +1,6 @@
-//! Pure Win32 per-pixel alpha Spinning Fibonacci Orb HUD + docked single-pill input
-//! + expanding reply card (zero WebView2, zero Electron, zero click fall-through).
+//! Pure Win32 per-pixel alpha Spinning Fibonacci Orb HUD with hover-revealed
+//! Stop (■) & Close (×) buttons + docked glass single-pill input + rounded reply card
+//! (zero WebView2, zero Electron, zero click fall-through, Win10 & Win11 compatible).
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OrbState {
@@ -8,30 +9,191 @@ pub enum OrbState {
     Stopped,
 }
 
-/// Pure software premultiplied-BGRA renderer for the 64-dot 3D Fibonacci sphere.
-/// Fills a nearly-invisible circular hit-test disc (alpha=2) inside the sphere radius
-/// so clicks/drags hitting gaps between dots NEVER fall through to windows behind the orb.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SideBtnRender {
+    pub alpha: f32,
+    pub stop_hovered: bool,
+    pub close_hovered: bool,
+    pub is_stopped: bool,
+}
+
+/// Pure geometry helper: returns `(stop_circle, close_circle)` where each tuple is `(cx, cy, r)`.
+pub fn orb_side_buttons(
+    stage_w: u32,
+    stage_h: u32,
+    orb_size: u32,
+    scale: f32,
+) -> ((f32, f32, f32), (f32, f32, f32)) {
+    let cx = stage_w as f32 / 2.0;
+    let cy = stage_h as f32 / 2.0;
+    let base_r = orb_size as f32 * 0.40;
+    let btn_r = (12.0 * scale.max(0.8)).round().max(9.0);
+    let gap = 10.0 * scale.max(0.8);
+    let offset = base_r + gap + btn_r;
+    ((cx - offset, cy, btn_r), (cx + offset, cy, btn_r))
+}
+
+/// Pure geometry helper: returns `(left, top, right, bottom)` for the circular send/stop button
+/// inside `input_hwnd`.
+pub fn send_btn_rect(input_w: i32, input_h: i32, scale: f32) -> (i32, i32, i32, i32) {
+    let d = (28.0 * scale.max(0.8)).round() as i32;
+    let pad_r = (7.0 * scale.max(0.8)).round() as i32;
+    let right = (input_w - pad_r).max(d);
+    let left = (right - d).max(0);
+    let top = ((input_h - d) / 2).max(0);
+    let bottom = (top + d).min(input_h);
+    (left, top, right, bottom)
+}
+
+/// Pure geometry helper: returns `(copy_rect, close_rect)` inside `reply_hwnd` header.
+pub fn reply_header_btn_rects(
+    reply_w: i32,
+    scale: f32,
+) -> ((i32, i32, i32, i32), (i32, i32, i32, i32)) {
+    let s = scale.max(0.8);
+    let pad = (10.0 * s).round() as i32;
+    let top = (6.0 * s).round() as i32;
+    let h = (22.0 * s).round() as i32;
+    let x_w = (24.0 * s).round() as i32;
+    let copy_w = (44.0 * s).round() as i32;
+    let gap = (6.0 * s).round() as i32;
+
+    let close_r = reply_w - pad;
+    let close_l = close_r - x_w;
+    let copy_r = close_l - gap;
+    let copy_l = copy_r - copy_w;
+    ((copy_l, top, copy_r, top + h), (close_l, top, close_r, top + h))
+}
+
+#[inline]
+fn blend_pixel(buf: &mut [u8], w: usize, h: usize, px: i32, py: i32, sr: f32, sg: f32, sb: f32, src_a: f32) {
+    if px < 0 || py < 0 || px as usize >= w || py as usize >= h || src_a <= 0.003 {
+        return;
+    }
+    let idx = ((py as usize) * w + (px as usize)) * 4;
+    let dst_b = buf[idx] as f32 / 255.0;
+    let dst_g = buf[idx + 1] as f32 / 255.0;
+    let dst_r = buf[idx + 2] as f32 / 255.0;
+    let dst_a = buf[idx + 3] as f32 / 255.0;
+
+    let a = src_a.clamp(0.0, 1.0);
+    let inv = 1.0 - a;
+    buf[idx] = (((sb / 255.0) * a + dst_b * inv) * 255.0).round().clamp(0.0, 255.0) as u8;
+    buf[idx + 1] = (((sg / 255.0) * a + dst_g * inv) * 255.0).round().clamp(0.0, 255.0) as u8;
+    buf[idx + 2] = (((sr / 255.0) * a + dst_r * inv) * 255.0).round().clamp(0.0, 255.0) as u8;
+    buf[idx + 3] = ((a + dst_a * inv) * 255.0).round().clamp(0.0, 255.0) as u8;
+}
+
+fn dist_to_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let abx = bx - ax;
+    let aby = by - ay;
+    let len2 = abx * abx + aby * aby;
+    if len2 <= 1e-6 {
+        return ((px - ax).powi(2) + (py - ay).powi(2)).sqrt();
+    }
+    let t = (((px - ax) * abx + (py - ay) * aby) / len2).clamp(0.0, 1.0);
+    let qx = ax + abx * t;
+    let qy = ay + aby * t;
+    ((px - qx).powi(2) + (py - qy).powi(2)).sqrt()
+}
+
+fn draw_side_button(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    cx: f32,
+    cy: f32,
+    r: f32,
+    alpha: f32,
+    bg: (f32, f32, f32),
+    border: (f32, f32, f32),
+    glyph: (f32, f32, f32),
+    is_stop_icon: bool,
+) {
+    if alpha <= 0.02 {
+        return;
+    }
+    let x0 = (cx - r - 2.0).floor().max(0.0) as i32;
+    let y0 = (cy - r - 2.0).floor().max(0.0) as i32;
+    let x1 = (cx + r + 2.0).ceil().min((w - 1) as f32) as i32;
+    let y1 = (cy + r + 2.0).ceil().min((h - 1) as f32) as i32;
+
+    let inner_r = (r - 1.0).max(1.0);
+    let sq_half = r * 0.34;
+    let sq_round = (r * 0.10).max(0.8);
+    let x_half = r * 0.31;
+    let x_stroke = (r * 0.10).max(0.9);
+
+    for py in y0..=y1 {
+        for px in x0..=x1 {
+            let fx = px as f32;
+            let fy = py as f32;
+            let dist = ((fx - cx).powi(2) + (fy - cy).powi(2)).sqrt();
+            if dist <= r + 1.0 {
+                let outer_cov = (r + 0.5 - dist).clamp(0.0, 1.0);
+                let fill_cov = (inner_r + 0.5 - dist).clamp(0.0, 1.0);
+                let border_cov = (outer_cov - fill_cov).max(0.0);
+                let a = (fill_cov * 0.88 + border_cov * 0.92) * alpha;
+                if a > 0.003 {
+                    let wt = fill_cov + border_cov;
+                    let wf = if wt > 1e-4 { fill_cov / wt } else { 1.0 };
+                    let wb = 1.0 - wf;
+                    let sr = bg.0 * wf + border.0 * wb;
+                    let sg = bg.1 * wf + border.1 * wb;
+                    let sb = bg.2 * wf + border.2 * wb;
+                    blend_pixel(buf, w, h, px, py, sr, sg, sb, a);
+                }
+            }
+
+            // Glyph on top
+            let g_cov = if is_stop_icon {
+                let dx = (fx - cx).abs() - (sq_half - sq_round);
+                let dy = (fy - cy).abs() - (sq_half - sq_round);
+                let sd = dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - sq_round;
+                (0.6 - sd).clamp(0.0, 1.0)
+            } else {
+                let d1 = dist_to_segment(fx, fy, cx - x_half, cy - x_half, cx + x_half, cy + x_half);
+                let d2 = dist_to_segment(fx, fy, cx - x_half, cy + x_half, cx + x_half, cy - x_half);
+                let d = d1.min(d2);
+                (x_stroke + 0.55 - d).clamp(0.0, 1.0)
+            };
+            if g_cov > 0.004 {
+                blend_pixel(buf, w, h, px, py, glyph.0, glyph.1, glyph.2, g_cov * alpha);
+            }
+        }
+    }
+}
+
+/// Pure software premultiplied-BGRA renderer for the 64-dot 3D Fibonacci sphere centered in
+/// `(stage_w, stage_h)` plus optional hover-revealed Stop (■) and Close (×) flanking circles.
+/// Fills a nearly-invisible circular hit-test disc (alpha=2) inside the orb radius so clicks
+/// and drags hitting gaps between dots NEVER fall through, while side areas stay alpha=0 when hidden.
 pub fn render_orb_frame(
     buf: &mut [u8],
-    size: u32,
+    stage_w: u32,
+    stage_h: u32,
+    orb_size: u32,
+    scale: f32,
     sim_t: f32,
     state: OrbState,
     poke_gain: f32,
     dark_mode: bool,
+    side_btns: SideBtnRender,
 ) {
-    let w = size as usize;
-    if buf.len() < w * w * 4 {
+    let w = stage_w as usize;
+    let h = stage_h as usize;
+    if buf.len() < w * h * 4 {
         return;
     }
     buf.fill(0);
 
-    let cx = size as f32 / 2.0;
-    let cy = size as f32 / 2.0;
-    let base_r = size as f32 * 0.40;
+    let cx = stage_w as f32 / 2.0;
+    let cy = stage_h as f32 / 2.0;
+    let base_r = orb_size as f32 * 0.40;
     let hit_r2 = (base_r * 1.12).powi(2);
 
-    // Circular hit-test mask (corners stay alpha=0 click-through; interior captures mouse cleanly).
-    for py in 0..w {
+    // Circular hit-test mask inside orb radius only (side wings stay alpha=0 click-through).
+    for py in 0..h {
         let dy = py as f32 - cy;
         for px in 0..w {
             let dx = px as f32 - cx;
@@ -88,17 +250,17 @@ pub fn render_orb_frame(
         (255.0f32, 255.0f32, 255.0f32)
     };
 
-    let scale = (size as f32 / 80.0).max(0.8);
+    let dot_scale = (orb_size as f32 / 80.0).max(0.8);
     for (dx, dy, dz) in dots {
         let depth = (dz + 1.0) * 0.5;
-        let dot_r = (1.2 + 2.0 * depth) * scale;
-        let rim_r = dot_r + 1.15 * scale;
+        let dot_r = (1.2 + 2.0 * depth) * dot_scale;
+        let rim_r = dot_r + 1.15 * dot_scale;
         let alpha_scale = (0.28 + 0.72 * depth.powf(1.2)).clamp(0.0, 1.0);
 
         let x0 = (dx - rim_r - 1.0).floor().max(0.0) as i32;
         let y0 = (dy - rim_r - 1.0).floor().max(0.0) as i32;
-        let x1 = (dx + rim_r + 1.0).ceil().min((size - 1) as f32) as i32;
-        let y1 = (dy + rim_r + 1.0).ceil().min((size - 1) as f32) as i32;
+        let x1 = (dx + rim_r + 1.0).ceil().min((w - 1) as f32) as i32;
+        let y1 = (dy + rim_r + 1.0).ceil().min((h - 1) as f32) as i32;
 
         for py in y0..=y1 {
             for px in x0..=x1 {
@@ -119,25 +281,36 @@ pub fn render_orb_frame(
                 } else {
                     (fr, fg, fb)
                 };
-
-                let idx = ((py as usize) * w + (px as usize)) * 4;
-                let dst_b = buf[idx] as f32 / 255.0;
-                let dst_g = buf[idx + 1] as f32 / 255.0;
-                let dst_r = buf[idx + 2] as f32 / 255.0;
-                let dst_a = buf[idx + 3] as f32 / 255.0;
-
-                let inv = 1.0 - src_a;
-                let out_b = (sb / 255.0) * src_a + dst_b * inv;
-                let out_g = (sg / 255.0) * src_a + dst_g * inv;
-                let out_r = (sr / 255.0) * src_a + dst_r * inv;
-                let out_a = src_a + dst_a * inv;
-
-                buf[idx] = (out_b * 255.0).round().clamp(0.0, 255.0) as u8;
-                buf[idx + 1] = (out_g * 255.0).round().clamp(0.0, 255.0) as u8;
-                buf[idx + 2] = (out_r * 255.0).round().clamp(0.0, 255.0) as u8;
-                buf[idx + 3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+                blend_pixel(buf, w, h, px, py, sr, sg, sb, src_a);
             }
         }
+    }
+
+    if side_btns.alpha > 0.02 {
+        let ((sx, sy, sr), (kx, ky, kr)) = orb_side_buttons(stage_w, stage_h, orb_size, scale);
+        let (stop_bg, stop_border, stop_glyph) = if side_btns.is_stopped {
+            if side_btns.stop_hovered {
+                ((235.0, 82.0, 82.0), (255.0, 148.0, 148.0), (255.0, 255.0, 255.0))
+            } else {
+                ((212.0, 66.0, 66.0), (244.0, 124.0, 120.0), (255.0, 255.0, 255.0))
+            }
+        } else if side_btns.stop_hovered {
+            ((216.0, 74.0, 74.0), (252.0, 140.0, 140.0), (255.0, 255.0, 255.0))
+        } else if dark_mode {
+            ((36.0, 44.0, 58.0), (96.0, 112.0, 138.0), (226.0, 232.0, 240.0))
+        } else {
+            ((245.0, 248.0, 253.0), (176.0, 189.0, 210.0), (51.0, 65.0, 85.0))
+        };
+        let (close_bg, close_border, close_glyph) = if side_btns.close_hovered {
+            ((216.0, 74.0, 74.0), (252.0, 140.0, 140.0), (255.0, 255.0, 255.0))
+        } else if dark_mode {
+            ((36.0, 44.0, 58.0), (96.0, 112.0, 138.0), (226.0, 232.0, 240.0))
+        } else {
+            ((245.0, 248.0, 253.0), (176.0, 189.0, 210.0), (51.0, 65.0, 85.0))
+        };
+
+        draw_side_button(buf, w, h, sx, sy, sr, side_btns.alpha, stop_bg, stop_border, stop_glyph, true);
+        draw_side_button(buf, w, h, kx, ky, kr, side_btns.alpha, close_bg, close_border, close_glyph, false);
     }
 }
 
@@ -158,31 +331,36 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
     use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
     use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
     use windows_sys::Win32::Graphics::Gdi::{
-        CreateCompatibleDC, CreateDIBSection, CreateFontW, CreateSolidBrush, DeleteDC, DeleteObject,
-        GetDC, InvalidateRect, ReleaseDC, SelectObject, SetBkColor, SetTextColor, AC_SRC_ALPHA,
-        AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, CLEARTYPE_QUALITY,
-        DIB_RGB_COLORS, HBRUSH, HDC,
+        BeginPaint, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreatePen,
+        CreateRoundRectRgn, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, Ellipse, EndPaint,
+        FillRect, GetDC, GetStockObject, InvalidateRect, LineTo, MoveToEx, ReleaseDC, RoundRect,
+        SelectObject, SetBkColor, SetBkMode, SetTextColor, SetWindowRgn, UpdateWindow,
+        AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
+        CLEARTYPE_QUALITY, DIB_RGB_COLORS, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
+        DT_SINGLELINE, DT_VCENTER, HBRUSH, HDC, HFONT, NULL_BRUSH, PAINTSTRUCT, PS_SOLID,
+        TRANSPARENT,
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        RegisterHotKey, ReleaseCapture, SetCapture, SetFocus, UnregisterHotKey, MOD_ALT,
+        GetFocus, RegisterHotKey, ReleaseCapture, SetCapture, SetFocus, UnregisterHotKey, MOD_ALT,
         MOD_NOREPEAT,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CallWindowProcW, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
-        DestroyMenu, DispatchMessageW, GetCursorPos, GetMessageW, GetWindowTextLengthW,
-        GetWindowTextW, IsWindowVisible, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage,
-        RegisterClassW, SendMessageW, SetForegroundWindow, SetLayeredWindowAttributes, SetTimer,
-        SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
-        TrackPopupMenu, TranslateMessage, UpdateLayeredWindow, BS_PUSHBUTTON, EN_CHANGE,
-        ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, GWLP_WNDPROC, HWND_TOPMOST,
-        IDC_ARROW, LWA_ALPHA, MF_CHECKED, MF_SEPARATOR, MF_STRING, MSG, SWP_NOACTIVATE,
-        SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, TPM_LEFTALIGN, TPM_RETURNCMD,
-        TPM_RIGHTBUTTON, ULW_ALPHA, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_COMMAND,
-        WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DESTROY, WM_ERASEBKGND, WM_HOTKEY,
-        WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WM_SETFONT,
-        WM_TIMER, WNDCLASSW, WS_CHILD, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
-        WS_VISIBLE, WS_VSCROLL,
+        DestroyMenu, DispatchMessageW, GetClientRect, GetCursorPos, GetMessageW, GetWindowRect,
+        GetWindowTextLengthW, GetWindowTextW, IsWindowVisible, KillTimer, LoadCursorW,
+        PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW, SetCursor, SetForegroundWindow,
+        SetLayeredWindowAttributes, SetTimer, SetWindowDisplayAffinity, SetWindowLongPtrW,
+        SetWindowPos, SetWindowTextW, ShowWindow, TrackPopupMenu, TranslateMessage,
+        UpdateLayeredWindow, EN_CHANGE, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY,
+        GWLP_WNDPROC, HWND_TOPMOST, IDC_ARROW, IDC_HAND, LWA_ALPHA, MF_CHECKED, MF_SEPARATOR,
+        MF_STRING, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE,
+        TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, ULW_ALPHA, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+        WM_APP, WM_CHAR, WM_COMMAND, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DESTROY,
+        WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN,
+        WM_LBUTTONUP, WM_MOUSEMOVE, WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS,
+        WM_SETFONT, WM_TIMER, WNDCLASSW, WS_CHILD, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        WS_POPUP, WS_VISIBLE, WS_VSCROLL,
     };
 
     const TIMER_ANIM: usize = 1;
@@ -190,12 +368,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
     const TIMER_SMOKE: usize = 3;
     const HOTKEY_TOGGLE: i32 = 1;
     const WM_HUD_EVENT: u32 = WM_APP + 10;
-    const EM_SETCUEBANNER: u32 = 0x1501;
 
     const ID_EDIT_INPUT: isize = 1001;
-    const ID_BTN_SEND: isize = 1002;
-    const ID_BTN_COPY: isize = 2001;
-    const ID_BTN_CLOSE_REPLY: isize = 2002;
 
     const CMD_CTRL_OBSERVE: usize = 101;
     const CMD_CTRL_TUTOR: usize = 102;
@@ -209,7 +383,15 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
     const CMD_OPEN_EDGE: usize = 302;
     const CMD_TOGGLE_STEALTH: usize = 303;
     const CMD_CLEAR_HISTORY: usize = 304;
+    const CMD_TOGGLE_THEME: usize = 305;
     const CMD_EXIT: usize = 399;
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum PressedSideBtn {
+        None,
+        Stop,
+        Close,
+    }
 
     enum HudUiEvent {
         Progress { seq: u64, text: String },
@@ -225,12 +407,13 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         orb_hwnd: HWND,
         input_hwnd: HWND,
         edit_hwnd: HWND,
-        send_btn_hwnd: HWND,
         reply_hwnd: HWND,
         reply_meta_hwnd: HWND,
         reply_edit_hwnd: HWND,
         reply_steps_hwnd: HWND,
         orb_size: u32,
+        stage_w: u32,
+        stage_h: u32,
         input_w: i32,
         input_h: i32,
         reply_w: i32,
@@ -241,6 +424,15 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         drag_moved: bool,
         drag_down_pt: POINT,
         drag_win_pt: POINT,
+        pressed_side_btn: PressedSideBtn,
+        side_btn_alpha: f32,
+        stop_hovered: bool,
+        close_hovered: bool,
+        input_active: bool,
+        send_hovered: bool,
+        copy_hovered: bool,
+        reply_close_hovered: bool,
+        menu_open: bool,
         poke_at: Option<Instant>,
         last_sim_t: f32,
         last_frame: Instant,
@@ -261,6 +453,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         pixel_buf: Vec<u8>,
         bg_brush: HBRUSH,
         card_brush: HBRUSH,
+        font_ui: HFONT,
+        font_small: HFONT,
         old_edit_proc: isize,
     }
 
@@ -276,21 +470,54 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
     }
 
+    #[inline]
+    fn pt_in_tuple(x: i32, y: i32, r: (i32, i32, i32, i32)) -> bool {
+        x >= r.0 && x < r.2 && y >= r.1 && y < r.3
+    }
+
+    #[inline]
+    fn pt_in_circle(px: f32, py: f32, c: (f32, f32, f32)) -> bool {
+        let dx = px - c.0;
+        let dy = py - c.1;
+        dx * dx + dy * dy <= (c.2 + 2.0).powi(2)
+    }
+
     unsafe fn apply_win11_round(hwnd: HWND, border_color: COLORREF) {
         let pref_round: u32 = 2; // DWMWCP_ROUND
         let _ = DwmSetWindowAttribute(hwnd, 33, &pref_round as *const _ as *const _, 4);
         let _ = DwmSetWindowAttribute(hwnd, 34, &border_color as *const _ as *const _, 4);
     }
 
-    unsafe fn layout_docked_windows(st: &HudState, reassert_topmost: bool) {
-        let z_flags = if reassert_topmost { SWP_NOACTIVATE } else { SWP_NOACTIVATE };
-        SetWindowPos(st.orb_hwnd, HWND_TOPMOST, st.orb_x, st.orb_y, st.orb_size as i32, st.orb_size as i32, z_flags);
+    /// True rounded capsule pill & card clipping on BOTH Windows 10 and Windows 11.
+    /// After SetWindowRgn succeeds, the OS owns the HRGN handle (must NOT DeleteObject it).
+    unsafe fn apply_window_regions(st: &HudState) {
+        let pill_rgn = CreateRoundRectRgn(0, 0, st.input_w + 1, st.input_h + 1, st.input_h, st.input_h);
+        if !pill_rgn.is_null() {
+            SetWindowRgn(st.input_hwnd, pill_rgn, 1);
+        }
+        let d = (28.0 * st.scale).round() as i32;
+        let card_rgn = CreateRoundRectRgn(0, 0, st.reply_w + 1, st.reply_h + 1, d, d);
+        if !card_rgn.is_null() {
+            SetWindowRgn(st.reply_hwnd, card_rgn, 1);
+        }
+    }
+
+    unsafe fn layout_docked_windows(st: &HudState) {
+        SetWindowPos(
+            st.orb_hwnd,
+            HWND_TOPMOST,
+            st.orb_x,
+            st.orb_y,
+            st.stage_w as i32,
+            st.stage_h as i32,
+            SWP_NOACTIVATE,
+        );
 
         let gap = (6.0 * st.scale).round() as i32;
-        let orb_cx = st.orb_x + (st.orb_size as i32) / 2;
+        let orb_cx = st.orb_x + (st.stage_w as i32) / 2;
         let in_x = (orb_cx - st.input_w / 2).clamp(12, (st.screen_w - st.input_w - 12).max(12));
-        let in_y = (st.orb_y + st.orb_size as i32 + gap).clamp(12, (st.screen_h - st.input_h - 12).max(12));
-        SetWindowPos(st.input_hwnd, HWND_TOPMOST, in_x, in_y, st.input_w, st.input_h, z_flags);
+        let in_y = (st.orb_y + st.stage_h as i32 + gap).clamp(12, (st.screen_h - st.input_h - 12).max(12));
+        SetWindowPos(st.input_hwnd, HWND_TOPMOST, in_x, in_y, st.input_w, st.input_h, SWP_NOACTIVATE);
 
         let rp_x = (orb_cx - st.reply_w / 2).clamp(12, (st.screen_w - st.reply_w - 12).max(12));
         let below_y = in_y + st.input_h + gap;
@@ -299,36 +526,36 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         } else {
             (st.orb_y - st.reply_h - gap).max(12)
         };
-        SetWindowPos(st.reply_hwnd, HWND_TOPMOST, rp_x, rp_y, st.reply_w, st.reply_h, z_flags);
+        SetWindowPos(st.reply_hwnd, HWND_TOPMOST, rp_x, rp_y, st.reply_w, st.reply_h, SWP_NOACTIVATE);
     }
 
     unsafe fn refresh_theme_brushes(st: &mut HudState) {
-        if !st.bg_brush.is_null() { DeleteObject(st.bg_brush); }
-        if !st.card_brush.is_null() { DeleteObject(st.card_brush); }
+        if !st.bg_brush.is_null() {
+            DeleteObject(st.bg_brush);
+        }
+        if !st.card_brush.is_null() {
+            DeleteObject(st.card_brush);
+        }
         let (pill_bg, card_bg, border) = if st.dark_mode {
-            (rgb(20, 25, 34), rgb(24, 29, 40), rgb(82, 128, 224))
+            (rgb(24, 30, 42), rgb(24, 29, 40), rgb(78, 92, 118))
         } else {
-            (rgb(246, 248, 252), rgb(252, 253, 255), rgb(175, 190, 214))
+            (rgb(248, 250, 253), rgb(252, 253, 255), rgb(176, 189, 210))
         };
         st.bg_brush = CreateSolidBrush(pill_bg);
         st.card_brush = CreateSolidBrush(card_bg);
         apply_win11_round(st.input_hwnd, border);
         apply_win11_round(st.reply_hwnd, border);
         InvalidateRect(st.input_hwnd, std::ptr::null(), 1);
+        InvalidateRect(st.edit_hwnd, std::ptr::null(), 1);
         InvalidateRect(st.reply_hwnd, std::ptr::null(), 1);
+        InvalidateRect(st.reply_meta_hwnd, std::ptr::null(), 1);
+        InvalidateRect(st.reply_edit_hwnd, std::ptr::null(), 1);
+        InvalidateRect(st.reply_steps_hwnd, std::ptr::null(), 1);
     }
 
     unsafe fn sync_input_controls(st: &HudState) {
-        let txt_len = GetWindowTextLengthW(st.edit_hwnd);
-        let cue = if st.is_working {
-            if st.working_text.is_empty() { "正在思考与执行…" } else { st.working_text.as_str() }
-        } else {
-            "问点什么…"
-        };
-        let cue_w = wide(cue);
-        SendMessageW(st.edit_hwnd, EM_SETCUEBANNER, 1, cue_w.as_ptr() as LPARAM);
-        let btn_lbl = if st.is_working && txt_len == 0 { "■" } else { "↑" };
-        SetWindowTextW(st.send_btn_hwnd, wide(btn_lbl).as_ptr());
+        InvalidateRect(st.edit_hwnd, std::ptr::null(), 1);
+        InvalidateRect(st.input_hwnd, std::ptr::null(), 0);
     }
 
     unsafe fn submit_prompt(prompt: String) {
@@ -410,15 +637,31 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         } else {
             OrbState::Nap
         };
-        render_orb_frame(&mut st.pixel_buf, st.orb_size, st.last_sim_t, orb_state, poke_gain, st.dark_mode);
+        render_orb_frame(
+            &mut st.pixel_buf,
+            st.stage_w,
+            st.stage_h,
+            st.orb_size,
+            st.scale,
+            st.last_sim_t,
+            orb_state,
+            poke_gain,
+            st.dark_mode,
+            SideBtnRender {
+                alpha: st.side_btn_alpha,
+                stop_hovered: st.stop_hovered,
+                close_hovered: st.close_hovered,
+                is_stopped: st.is_stopped,
+            },
+        );
 
         let screen_dc = GetDC(std::ptr::null_mut());
         let mem_dc = CreateCompatibleDC(screen_dc);
         let bmi = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: st.orb_size as i32,
-                biHeight: -(st.orb_size as i32),
+                biWidth: st.stage_w as i32,
+                biHeight: -(st.stage_h as i32),
                 biPlanes: 1,
                 biBitCount: 32,
                 biCompression: BI_RGB,
@@ -436,7 +679,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             let old = SelectObject(mem_dc, hbm);
             std::ptr::copy_nonoverlapping(st.pixel_buf.as_ptr(), bits as *mut u8, st.pixel_buf.len());
             let pt_dst = POINT { x: st.orb_x, y: st.orb_y };
-            let sz = SIZE { cx: st.orb_size as i32, cy: st.orb_size as i32 };
+            let sz = SIZE { cx: st.stage_w as i32, cy: st.stage_h as i32 };
             let pt_src = POINT { x: 0, y: 0 };
             let blend = BLENDFUNCTION {
                 BlendOp: AC_SRC_OVER as u8,
@@ -444,7 +687,17 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 SourceConstantAlpha: 255,
                 AlphaFormat: AC_SRC_ALPHA as u8,
             };
-            UpdateLayeredWindow(st.orb_hwnd, screen_dc, &pt_dst, &sz, mem_dc, &pt_src, COLORREF::default(), &blend, ULW_ALPHA);
+            UpdateLayeredWindow(
+                st.orb_hwnd,
+                screen_dc,
+                &pt_dst,
+                &sz,
+                mem_dc,
+                &pt_src,
+                COLORREF::default(),
+                &blend,
+                ULW_ALPHA,
+            );
             SelectObject(mem_dc, old);
             DeleteObject(hbm);
         }
@@ -452,63 +705,220 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         ReleaseDC(std::ptr::null_mut(), screen_dc);
     }
 
+    unsafe fn paint_edit_placeholder(hwnd: HWND) {
+        if GetWindowTextLengthW(hwnd) != 0 {
+            return;
+        }
+        HUD_STATE.with(|cell| {
+            let b = cell.borrow();
+            let Some(st) = b.as_ref() else { return; };
+            let cue = if st.is_working {
+                if st.working_text.is_empty() {
+                    "正在思考与执行…"
+                } else {
+                    st.working_text.as_str()
+                }
+            } else {
+                "问点什么…"
+            };
+            let color = if st.is_working {
+                if st.dark_mode { rgb(126, 184, 255) } else { rgb(37, 99, 235) }
+            } else if st.dark_mode {
+                rgb(148, 163, 184)
+            } else {
+                rgb(100, 116, 139)
+            };
+            let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            GetClientRect(hwnd, &mut rc);
+            rc.left += 2;
+            let hdc = GetDC(hwnd);
+            if !hdc.is_null() {
+                let old_font = SelectObject(hdc, st.font_ui);
+                SetBkMode(hdc, TRANSPARENT as i32);
+                SetTextColor(hdc, color);
+                let mut text_w = wide(cue);
+                // Remove null terminator for DrawTextW length
+                let text_len = text_w.len().saturating_sub(1) as i32;
+                DrawTextW(
+                    hdc,
+                    text_w.as_mut_ptr(),
+                    text_len,
+                    &mut rc,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+                );
+                SelectObject(hdc, old_font);
+                ReleaseDC(hwnd, hdc);
+            }
+        });
+    }
+
     unsafe extern "system" fn edit_subclass_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         let old_proc = HUD_STATE.with(|c| c.borrow().as_ref().map(|s| s.old_edit_proc).unwrap_or(0));
-        if msg == WM_KEYDOWN {
-            if wparam == 0x0D {
-                // Enter -> submit or interrupt+submit
-                let len = GetWindowTextLengthW(hwnd);
-                if len > 0 {
-                    let mut buf = vec![0u16; (len + 1) as usize];
-                    let got = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
-                    let text = String::from_utf16_lossy(&buf[..got.max(0) as usize]);
-                    submit_prompt(text);
-                }
-                return 0;
-            }
-            if wparam == 0x1B {
-                // Escape -> cancel active task or hide reply card
-                HUD_STATE.with(|cell| {
-                    if let Some(st) = cell.borrow_mut().as_mut() {
-                        if st.is_working {
-                            if let Some(c) = &st.cancel_flag { c.store(true, Ordering::Relaxed); }
-                        } else if st.reply_visible {
-                            st.reply_visible = false;
-                            ShowWindow(st.reply_hwnd, SW_HIDE);
-                        }
+        match msg {
+            WM_KEYDOWN => {
+                if wparam == 0x0D {
+                    let len = GetWindowTextLengthW(hwnd);
+                    if len > 0 {
+                        let mut buf = vec![0u16; (len + 1) as usize];
+                        let got = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+                        let text = String::from_utf16_lossy(&buf[..got.max(0) as usize]);
+                        submit_prompt(text);
                     }
-                });
-                return 0;
+                    return 0;
+                }
+                if wparam == 0x1B {
+                    HUD_STATE.with(|cell| {
+                        if let Some(st) = cell.borrow_mut().as_mut() {
+                            if st.is_working {
+                                if let Some(c) = &st.cancel_flag {
+                                    c.store(true, Ordering::Relaxed);
+                                }
+                            } else if st.reply_visible {
+                                st.reply_visible = false;
+                                ShowWindow(st.reply_hwnd, SW_HIDE);
+                            }
+                        }
+                    });
+                    return 0;
+                }
             }
+            WM_CHAR => {
+                // Silence default single-line EDIT beep for Enter / Escape.
+                if wparam == 0x0D || wparam == 0x1B {
+                    return 0;
+                }
+            }
+            WM_PAINT => {
+                let res = if old_proc != 0 {
+                    let f: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT =
+                        std::mem::transmute(old_proc);
+                    CallWindowProcW(Some(f), hwnd, msg, wparam, lparam)
+                } else {
+                    DefWindowProcW(hwnd, msg, wparam, lparam)
+                };
+                paint_edit_placeholder(hwnd);
+                return res;
+            }
+            WM_SETFOCUS | WM_KILLFOCUS | WM_KEYUP => {
+                let res = if old_proc != 0 {
+                    let f: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT =
+                        std::mem::transmute(old_proc);
+                    CallWindowProcW(Some(f), hwnd, msg, wparam, lparam)
+                } else {
+                    DefWindowProcW(hwnd, msg, wparam, lparam)
+                };
+                if GetWindowTextLengthW(hwnd) == 0 {
+                    InvalidateRect(hwnd, std::ptr::null(), 1);
+                }
+                return res;
+            }
+            _ => {}
         }
-        if old_proc != 0 {
-            let f: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT = std::mem::transmute(old_proc);
+        let res = if old_proc != 0 {
+            let f: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT =
+                std::mem::transmute(old_proc);
             CallWindowProcW(Some(f), hwnd, msg, wparam, lparam)
         } else {
             DefWindowProcW(hwnd, msg, wparam, lparam)
+        };
+        if msg == WM_CHAR && GetWindowTextLengthW(hwnd) == 0 {
+            InvalidateRect(hwnd, std::ptr::null(), 1);
         }
+        res
     }
 
     unsafe extern "system" fn input_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         match msg {
-            WM_ERASEBKGND => {
+            WM_ERASEBKGND => 1,
+            WM_PAINT => {
+                let mut ps: PAINTSTRUCT = std::mem::zeroed();
+                let hdc = BeginPaint(hwnd, &mut ps);
                 let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-                windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut rc);
+                GetClientRect(hwnd, &mut rc);
                 HUD_STATE.with(|cell| {
-                    if let Some(st) = cell.borrow().as_ref() {
-                        windows_sys::Win32::Graphics::Gdi::FillRect(wparam as HDC, &rc, st.bg_brush);
-                    }
+                    let b = cell.borrow();
+                    let Some(st) = b.as_ref() else { return; };
+
+                    FillRect(hdc, &rc, st.bg_brush);
+
+                    let border_col = if st.input_active {
+                        if st.dark_mode { rgb(96, 165, 250) } else { rgb(59, 130, 246) }
+                    } else if st.dark_mode {
+                        rgb(78, 92, 118)
+                    } else {
+                        rgb(176, 189, 210)
+                    };
+                    let border_w = if st.input_active { 2 } else { 1 };
+                    let pen = CreatePen(PS_SOLID as i32, border_w, border_col);
+                    let null_br = GetStockObject(NULL_BRUSH as i32);
+                    let old_pen = SelectObject(hdc, pen);
+                    let old_br = SelectObject(hdc, null_br);
+                    let inset = if st.input_active { 1 } else { 0 };
+                    RoundRect(
+                        hdc,
+                        inset,
+                        inset,
+                        rc.right - inset,
+                        rc.bottom - inset,
+                        st.input_h - inset * 2,
+                        st.input_h - inset * 2,
+                    );
+                    SelectObject(hdc, old_br);
+                    SelectObject(hdc, old_pen);
+                    DeleteObject(pen);
+
+                    // Circular send / stop button
+                    let edit_empty = GetWindowTextLengthW(st.edit_hwnd) == 0;
+                    let is_stop = st.is_working && edit_empty;
+                    let (btn_fill, btn_fg, glyph) = if is_stop {
+                        let fill = if st.send_hovered { rgb(239, 83, 80) } else { rgb(220, 68, 68) };
+                        (fill, rgb(255, 255, 255), "■")
+                    } else if !edit_empty || st.send_hovered {
+                        let fill = if st.send_hovered { rgb(96, 165, 250) } else { rgb(59, 130, 246) };
+                        (fill, rgb(255, 255, 255), "↑")
+                    } else if st.dark_mode {
+                        (rgb(44, 54, 72), rgb(203, 213, 225), "↑")
+                    } else {
+                        (rgb(226, 232, 240), rgb(51, 65, 85), "↑")
+                    };
+
+                    let br = send_btn_rect(st.input_w, st.input_h, st.scale);
+                    let btn_brush = CreateSolidBrush(btn_fill);
+                    let btn_pen = CreatePen(PS_SOLID as i32, 1, btn_fill);
+                    let op = SelectObject(hdc, btn_pen);
+                    let ob = SelectObject(hdc, btn_brush);
+                    Ellipse(hdc, br.0, br.1, br.2, br.3);
+                    SelectObject(hdc, ob);
+                    SelectObject(hdc, op);
+                    DeleteObject(btn_brush);
+                    DeleteObject(btn_pen);
+
+                    let mut text_rc = RECT { left: br.0, top: br.1, right: br.2, bottom: br.3 };
+                    let old_font = SelectObject(hdc, st.font_ui);
+                    SetBkMode(hdc, TRANSPARENT as i32);
+                    SetTextColor(hdc, btn_fg);
+                    let mut gw = wide(glyph);
+                    let gl = gw.len().saturating_sub(1) as i32;
+                    DrawTextW(
+                        hdc,
+                        gw.as_mut_ptr(),
+                        gl,
+                        &mut text_rc,
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                    );
+                    SelectObject(hdc, old_font);
                 });
-                1
+                EndPaint(hwnd, &ps);
+                0
             }
-            WM_CTLCOLOREDIT | WM_CTLCOLORBTN => {
+            WM_CTLCOLOREDIT => {
                 let hdc = wparam as HDC;
                 HUD_STATE.with(|cell| {
                     if let Some(st) = cell.borrow().as_ref() {
                         let (fg, bg) = if st.dark_mode {
-                            (rgb(242, 246, 255), rgb(20, 25, 34))
+                            (rgb(242, 246, 255), rgb(24, 30, 42))
                         } else {
-                            (rgb(18, 24, 38), rgb(246, 248, 252))
+                            (rgb(18, 24, 38), rgb(248, 250, 253))
                         };
                         SetTextColor(hdc, fg);
                         SetBkColor(hdc, bg);
@@ -517,6 +927,49 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                         0
                     }
                 })
+            }
+            WM_SETCURSOR => {
+                let hovered = HUD_STATE.with(|c| c.borrow().as_ref().map(|s| s.send_hovered).unwrap_or(false));
+                let cur = LoadCursorW(std::ptr::null_mut(), if hovered { IDC_HAND } else { IDC_ARROW });
+                SetCursor(cur);
+                1
+            }
+            WM_LBUTTONDOWN => {
+                let x = (lparam & 0xFFFF) as i16 as i32;
+                let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                let action = HUD_STATE.with(|cell| {
+                    if let Some(st) = cell.borrow().as_ref() {
+                        let br = send_btn_rect(st.input_w, st.input_h, st.scale);
+                        if pt_in_tuple(x, y, br) {
+                            let len = GetWindowTextLengthW(st.edit_hwnd);
+                            let txt = if len > 0 {
+                                let mut buf = vec![0u16; (len + 1) as usize];
+                                let got = GetWindowTextW(st.edit_hwnd, buf.as_mut_ptr(), buf.len() as i32);
+                                String::from_utf16_lossy(&buf[..got.max(0) as usize])
+                            } else {
+                                String::new()
+                            };
+                            return Some((true, txt, st.is_working, st.cancel_flag.clone(), st.edit_hwnd));
+                        }
+                        return Some((false, String::new(), false, None, st.edit_hwnd));
+                    }
+                    None
+                });
+                if let Some((is_btn, text, working, cancel, edit_h)) = action {
+                    if is_btn {
+                        if !text.trim().is_empty() {
+                            submit_prompt(text);
+                        } else if working {
+                            if let Some(c) = cancel {
+                                c.store(true, Ordering::Relaxed);
+                            }
+                        }
+                    } else {
+                        SetForegroundWindow(hwnd);
+                        SetFocus(edit_h);
+                    }
+                }
+                0
             }
             WM_COMMAND => {
                 let id = (wparam & 0xFFFF) as isize;
@@ -527,27 +980,6 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                             sync_input_controls(st);
                         }
                     });
-                } else if id == ID_BTN_SEND {
-                    let (text, working, cancel) = HUD_STATE.with(|cell| {
-                        if let Some(st) = cell.borrow().as_ref() {
-                            let len = GetWindowTextLengthW(st.edit_hwnd);
-                            let txt = if len > 0 {
-                                let mut buf = vec![0u16; (len + 1) as usize];
-                                let got = GetWindowTextW(st.edit_hwnd, buf.as_mut_ptr(), buf.len() as i32);
-                                String::from_utf16_lossy(&buf[..got.max(0) as usize])
-                            } else {
-                                String::new()
-                            };
-                            (txt, st.is_working, st.cancel_flag.clone())
-                        } else {
-                            (String::new(), false, None)
-                        }
-                    });
-                    if !text.trim().is_empty() {
-                        submit_prompt(text);
-                    } else if working {
-                        if let Some(c) = cancel { c.store(true, Ordering::Relaxed); }
-                    }
                 }
                 0
             }
@@ -557,17 +989,81 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
 
     unsafe extern "system" fn reply_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         match msg {
-            WM_ERASEBKGND => {
+            WM_ERASEBKGND => 1,
+            WM_PAINT => {
+                let mut ps: PAINTSTRUCT = std::mem::zeroed();
+                let hdc = BeginPaint(hwnd, &mut ps);
                 let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-                windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut rc);
+                GetClientRect(hwnd, &mut rc);
                 HUD_STATE.with(|cell| {
-                    if let Some(st) = cell.borrow().as_ref() {
-                        windows_sys::Win32::Graphics::Gdi::FillRect(wparam as HDC, &rc, st.card_brush);
-                    }
+                    let b = cell.borrow();
+                    let Some(st) = b.as_ref() else { return; };
+                    FillRect(hdc, &rc, st.card_brush);
+
+                    let d = (28.0 * st.scale).round() as i32;
+                    let border_col = if st.dark_mode { rgb(72, 86, 112) } else { rgb(186, 198, 218) };
+                    let pen = CreatePen(PS_SOLID as i32, 1, border_col);
+                    let null_br = GetStockObject(NULL_BRUSH as i32);
+                    let op = SelectObject(hdc, pen);
+                    let ob = SelectObject(hdc, null_br);
+                    RoundRect(hdc, 0, 0, rc.right, rc.bottom, d, d);
+                    SelectObject(hdc, ob);
+                    SelectObject(hdc, op);
+                    DeleteObject(pen);
+
+                    // Header hairline divider
+                    let div_y = (34.0 * st.scale).round() as i32;
+                    let div_col = if st.dark_mode { rgb(46, 56, 74) } else { rgb(222, 229, 240) };
+                    let div_pen = CreatePen(PS_SOLID as i32, 1, div_col);
+                    let odp = SelectObject(hdc, div_pen);
+                    MoveToEx(hdc, (10.0 * st.scale).round() as i32, div_y, std::ptr::null_mut());
+                    LineTo(hdc, rc.right - (10.0 * st.scale).round() as i32, div_y);
+                    SelectObject(hdc, odp);
+                    DeleteObject(div_pen);
+
+                    let (copy_r, close_r) = reply_header_btn_rects(st.reply_w, st.scale);
+                    let draw_flat_pill = |rect: (i32, i32, i32, i32), label: &str, fill: COLORREF, fg: COLORREF| {
+                        let br = CreateSolidBrush(fill);
+                        let pn = CreatePen(PS_SOLID as i32, 1, fill);
+                        let p0 = SelectObject(hdc, pn);
+                        let b0 = SelectObject(hdc, br);
+                        RoundRect(hdc, rect.0, rect.1, rect.2, rect.3, 12, 12);
+                        SelectObject(hdc, b0);
+                        SelectObject(hdc, p0);
+                        DeleteObject(br);
+                        DeleteObject(pn);
+
+                        let mut tr = RECT { left: rect.0, top: rect.1, right: rect.2, bottom: rect.3 };
+                        let of = SelectObject(hdc, st.font_small);
+                        SetBkMode(hdc, TRANSPARENT as i32);
+                        SetTextColor(hdc, fg);
+                        let mut lw = wide(label);
+                        let ll = lw.len().saturating_sub(1) as i32;
+                        DrawTextW(hdc, lw.as_mut_ptr(), ll, &mut tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                        SelectObject(hdc, of);
+                    };
+
+                    let (copy_bg, copy_fg) = if st.copy_hovered {
+                        (rgb(59, 130, 246), rgb(255, 255, 255))
+                    } else if st.dark_mode {
+                        (rgb(40, 50, 68), rgb(203, 213, 225))
+                    } else {
+                        (rgb(232, 238, 246), rgb(51, 65, 85))
+                    };
+                    let (close_bg, close_fg) = if st.reply_close_hovered {
+                        (rgb(220, 68, 68), rgb(255, 255, 255))
+                    } else if st.dark_mode {
+                        (rgb(40, 50, 68), rgb(203, 213, 225))
+                    } else {
+                        (rgb(232, 238, 246), rgb(51, 65, 85))
+                    };
+                    draw_flat_pill(copy_r, "复制", copy_bg, copy_fg);
+                    draw_flat_pill(close_r, "×", close_bg, close_fg);
                 });
-                1
+                EndPaint(hwnd, &ps);
+                0
             }
-            WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
+            WM_CTLCOLOREDIT => {
                 let hdc = wparam as HDC;
                 HUD_STATE.with(|cell| {
                     if let Some(st) = cell.borrow().as_ref() {
@@ -584,21 +1080,45 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     }
                 })
             }
-            WM_COMMAND => {
-                let id = (wparam & 0xFFFF) as isize;
-                if id == ID_BTN_CLOSE_REPLY {
-                    HUD_STATE.with(|cell| {
-                        if let Some(st) = cell.borrow_mut().as_mut() {
+            WM_CTLCOLORSTATIC => {
+                let hdc = wparam as HDC;
+                HUD_STATE.with(|cell| {
+                    if let Some(st) = cell.borrow().as_ref() {
+                        let (fg, bg) = if st.dark_mode {
+                            (rgb(148, 163, 184), rgb(24, 29, 40))
+                        } else {
+                            (rgb(100, 116, 139), rgb(252, 253, 255))
+                        };
+                        SetTextColor(hdc, fg);
+                        SetBkColor(hdc, bg);
+                        st.card_brush as LRESULT
+                    } else {
+                        0
+                    }
+                })
+            }
+            WM_SETCURSOR => {
+                let hovered = HUD_STATE.with(|c| {
+                    c.borrow().as_ref().map(|s| s.copy_hovered || s.reply_close_hovered).unwrap_or(false)
+                });
+                let cur = LoadCursorW(std::ptr::null_mut(), if hovered { IDC_HAND } else { IDC_ARROW });
+                SetCursor(cur);
+                1
+            }
+            WM_LBUTTONDOWN => {
+                let x = (lparam & 0xFFFF) as i16 as i32;
+                let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                HUD_STATE.with(|cell| {
+                    if let Some(st) = cell.borrow_mut().as_mut() {
+                        let (copy_r, close_r) = reply_header_btn_rects(st.reply_w, st.scale);
+                        if pt_in_tuple(x, y, close_r) {
                             st.reply_visible = false;
                             ShowWindow(st.reply_hwnd, SW_HIDE);
+                        } else if pt_in_tuple(x, y, copy_r) && !st.last_reply_text.is_empty() {
+                            let _ = stage_draft_to_clipboard(&st.last_reply_text);
                         }
-                    });
-                } else if id == ID_BTN_COPY {
-                    let txt = HUD_STATE.with(|c| c.borrow().as_ref().map(|s| s.last_reply_text.clone()).unwrap_or_default());
-                    if !txt.is_empty() {
-                        let _ = stage_draft_to_clipboard(&txt);
                     }
-                }
+                });
                 0
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -614,6 +1134,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                         .and_then(|st| st.event_queue.lock().ok().map(|mut q| q.drain(..).collect()))
                         .unwrap_or_default()
                 });
+                let mut show_reply: Option<HWND> = None;
                 HUD_STATE.with(|cell| {
                     if let Some(st) = cell.borrow_mut().as_mut() {
                         for ev in events {
@@ -650,13 +1171,18 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                     };
                                     SetWindowTextW(st.reply_steps_hwnd, wide(&steps_txt).as_ptr());
                                     st.reply_visible = true;
-                                    layout_docked_windows(st, true);
-                                    ShowWindow(st.reply_hwnd, SW_SHOWNOACTIVATE);
+                                    layout_docked_windows(st);
+                                    show_reply = Some(st.reply_hwnd);
                                 }
                             }
                         }
                     }
                 });
+                if let Some(rp) = show_reply {
+                    ShowWindow(rp, SW_SHOWNOACTIVATE);
+                    InvalidateRect(rp, std::ptr::null(), 1);
+                    UpdateWindow(rp);
+                }
                 0
             }
             WM_TIMER => {
@@ -677,7 +1203,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                 st.dark_mode = next_dark;
                                 refresh_theme_brushes(st);
                             }
-                            if !st.dragging {
+                            // Critical Z-order fix: never re-assert topmost while context menu is open!
+                            if !st.dragging && !st.menu_open {
                                 SetWindowPos(st.orb_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                                 if st.input_visible {
                                     SetWindowPos(st.input_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -687,11 +1214,91 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                 }
                             }
                         } else if wparam == TIMER_ANIM {
+                            let mut cur = POINT { x: 0, y: 0 };
+                            GetCursorPos(&mut cur);
+
+                            // Side button hover & smooth reveal around orb stage
+                            let rel_x = (cur.x - st.orb_x) as f32;
+                            let rel_y = (cur.y - st.orb_y) as f32;
+                            let in_stage = rel_x >= -6.0
+                                && rel_x <= st.stage_w as f32 + 6.0
+                                && rel_y >= -6.0
+                                && rel_y <= st.stage_h as f32 + 6.0;
+                            let target_alpha = if in_stage || st.is_stopped || st.is_working || st.menu_open {
+                                1.0f32
+                            } else {
+                                0.0f32
+                            };
+                            if st.side_btn_alpha < target_alpha {
+                                st.side_btn_alpha = (st.side_btn_alpha + 0.18).min(target_alpha);
+                            } else if st.side_btn_alpha > target_alpha {
+                                st.side_btn_alpha = (st.side_btn_alpha - 0.12).max(target_alpha);
+                            }
+                            let (stop_c, close_c) = orb_side_buttons(st.stage_w, st.stage_h, st.orb_size, st.scale);
+                            st.stop_hovered = st.side_btn_alpha > 0.15 && pt_in_circle(rel_x, rel_y, stop_c);
+                            st.close_hovered = st.side_btn_alpha > 0.15 && pt_in_circle(rel_x, rel_y, close_c);
+
+                            // Input pill resting vs active opacity & send hover
+                            if st.input_visible {
+                                let mut in_rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                                GetWindowRect(st.input_hwnd, &mut in_rc);
+                                let over_input = cur.x >= in_rc.left
+                                    && cur.x < in_rc.right
+                                    && cur.y >= in_rc.top
+                                    && cur.y < in_rc.bottom;
+                                let focused = GetFocus() == st.edit_hwnd;
+                                let next_active = over_input || focused || st.is_working;
+                                let br = send_btn_rect(st.input_w, st.input_h, st.scale);
+                                let next_send_hover = over_input
+                                    && pt_in_tuple(cur.x - in_rc.left, cur.y - in_rc.top, br);
+                                let active_changed = next_active != st.input_active;
+                                let hover_changed = next_send_hover != st.send_hovered;
+                                st.input_active = next_active;
+                                st.send_hovered = next_send_hover;
+                                if active_changed {
+                                    SetLayeredWindowAttributes(
+                                        st.input_hwnd,
+                                        0,
+                                        if next_active { 242 } else { 196 },
+                                        LWA_ALPHA,
+                                    );
+                                }
+                                if active_changed || hover_changed {
+                                    InvalidateRect(st.input_hwnd, std::ptr::null(), 0);
+                                }
+                            }
+
+                            // Reply header flat button hover
+                            if st.reply_visible {
+                                let mut rp_rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                                GetWindowRect(st.reply_hwnd, &mut rp_rc);
+                                let over_rp = cur.x >= rp_rc.left
+                                    && cur.x < rp_rc.right
+                                    && cur.y >= rp_rc.top
+                                    && cur.y < rp_rc.bottom;
+                                let (copy_r, close_r) = reply_header_btn_rects(st.reply_w, st.scale);
+                                let next_copy = over_rp && pt_in_tuple(cur.x - rp_rc.left, cur.y - rp_rc.top, copy_r);
+                                let next_close = over_rp && pt_in_tuple(cur.x - rp_rc.left, cur.y - rp_rc.top, close_r);
+                                if next_copy != st.copy_hovered || next_close != st.reply_close_hovered {
+                                    st.copy_hovered = next_copy;
+                                    st.reply_close_hovered = next_close;
+                                    InvalidateRect(st.reply_hwnd, std::ptr::null(), 0);
+                                }
+                            }
+
                             paint_orb(st);
                         }
                     }
                 });
                 0
+            }
+            WM_SETCURSOR => {
+                let hovered = HUD_STATE.with(|c| {
+                    c.borrow().as_ref().map(|s| s.stop_hovered || s.close_hovered).unwrap_or(false)
+                });
+                let cur = LoadCursorW(std::ptr::null_mut(), if hovered { IDC_HAND } else { IDC_ARROW });
+                SetCursor(cur);
+                1
             }
             WM_HOTKEY => {
                 if wparam as i32 == HOTKEY_TOGGLE {
@@ -703,7 +1310,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                 ShowWindow(st.input_hwnd, SW_HIDE);
                                 ShowWindow(st.reply_hwnd, SW_HIDE);
                             } else {
-                                layout_docked_windows(st, true);
+                                layout_docked_windows(st);
                                 ShowWindow(st.orb_hwnd, SW_SHOW);
                                 if st.input_visible {
                                     ShowWindow(st.input_hwnd, SW_SHOW);
@@ -724,6 +1331,20 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 GetCursorPos(&mut cur);
                 HUD_STATE.with(|cell| {
                     if let Some(st) = cell.borrow_mut().as_mut() {
+                        let rel_x = (cur.x - st.orb_x) as f32;
+                        let rel_y = (cur.y - st.orb_y) as f32;
+                        let (stop_c, close_c) = orb_side_buttons(st.stage_w, st.stage_h, st.orb_size, st.scale);
+                        if st.side_btn_alpha > 0.15 && pt_in_circle(rel_x, rel_y, stop_c) {
+                            st.pressed_side_btn = PressedSideBtn::Stop;
+                            st.dragging = false;
+                            return;
+                        }
+                        if st.side_btn_alpha > 0.15 && pt_in_circle(rel_x, rel_y, close_c) {
+                            st.pressed_side_btn = PressedSideBtn::Close;
+                            st.dragging = false;
+                            return;
+                        }
+                        st.pressed_side_btn = PressedSideBtn::None;
                         st.dragging = true;
                         st.drag_moved = false;
                         st.drag_down_pt = cur;
@@ -746,9 +1367,9 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                 st.drag_moved = true;
                             }
                             if st.drag_moved {
-                                st.orb_x = (st.drag_win_pt.x + dx).clamp(0, (st.screen_w - st.orb_size as i32).max(0));
-                                st.orb_y = (st.drag_win_pt.y + dy).clamp(0, (st.screen_h - st.orb_size as i32).max(0));
-                                layout_docked_windows(st, true);
+                                st.orb_x = (st.drag_win_pt.x + dx).clamp(0, (st.screen_w - st.stage_w as i32).max(0));
+                                st.orb_y = (st.drag_win_pt.y + dy).clamp(0, (st.screen_h - st.stage_h as i32).max(0));
+                                layout_docked_windows(st);
                             }
                         }
                     }
@@ -756,9 +1377,45 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 0
             }
             WM_LBUTTONUP => {
+                let mut cur = POINT { x: 0, y: 0 };
+                GetCursorPos(&mut cur);
                 ReleaseCapture();
+                let mut should_quit = false;
                 HUD_STATE.with(|cell| {
                     if let Some(st) = cell.borrow_mut().as_mut() {
+                        let pressed = st.pressed_side_btn;
+                        st.pressed_side_btn = PressedSideBtn::None;
+                        let rel_x = (cur.x - st.orb_x) as f32;
+                        let rel_y = (cur.y - st.orb_y) as f32;
+                        let (stop_c, close_c) = orb_side_buttons(st.stage_w, st.stage_h, st.orb_size, st.scale);
+
+                        match pressed {
+                            PressedSideBtn::Stop => {
+                                if pt_in_circle(rel_x, rel_y, stop_c) {
+                                    if st.is_working {
+                                        if let Some(c) = &st.cancel_flag {
+                                            c.store(true, Ordering::Relaxed);
+                                        }
+                                    } else if st.is_stopped {
+                                        let _ = st.ks.reset();
+                                        st.is_stopped = false;
+                                    } else {
+                                        let _ = st.ks.trigger("hud_stop_btn");
+                                        st.is_stopped = true;
+                                    }
+                                    paint_orb(st);
+                                }
+                                return;
+                            }
+                            PressedSideBtn::Close => {
+                                if pt_in_circle(rel_x, rel_y, close_c) {
+                                    should_quit = true;
+                                }
+                                return;
+                            }
+                            PressedSideBtn::None => {}
+                        }
+
                         let was_drag = st.dragging && st.drag_moved;
                         st.dragging = false;
                         st.drag_moved = false;
@@ -767,29 +1424,33 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                             patch.insert("x".to_string(), json!(st.orb_x));
                             patch.insert("y".to_string(), json!(st.orb_y));
                             let _ = save_prefs_patch(&st.state_root, &patch);
-                            layout_docked_windows(st, true);
+                            layout_docked_windows(st);
                         } else {
-                            // Quick click on orb toggles/focuses the single-pill input bar!
                             st.input_visible = true;
-                            layout_docked_windows(st, true);
+                            layout_docked_windows(st);
                             ShowWindow(st.input_hwnd, SW_SHOW);
                             SetForegroundWindow(st.input_hwnd);
                             SetFocus(st.edit_hwnd);
                         }
                     }
                 });
+                if should_quit {
+                    PostQuitMessage(0);
+                }
                 0
             }
             WM_RBUTTONUP => {
                 let mut pt = POINT { x: 0, y: 0 };
                 GetCursorPos(&mut pt);
                 let hmenu = CreatePopupMenu();
-                let (cm, wm, stopped, stealth, in_vis, root) = HUD_STATE.with(|cell| {
-                    let b = cell.borrow();
-                    let st = b.as_ref().unwrap();
+                let (cm, wm, dark, stopped, stealth, in_vis, root) = HUD_STATE.with(|cell| {
+                    let mut b = cell.borrow_mut();
+                    let st = b.as_mut().unwrap();
+                    st.menu_open = true;
                     (
                         st.control_mode.clone(),
                         st.wechat_mode.clone(),
+                        st.dark_mode,
                         st.is_stopped,
                         st.stealth,
                         st.input_visible,
@@ -809,6 +1470,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 AppendMenuW(hmenu, flag_if(wm == "draft_assist"), CMD_WX_DRAFT, wide("微信: 辅助填草稿").as_ptr());
                 AppendMenuW(hmenu, flag_if(wm == "interactive_confirm"), CMD_WX_CONFIRM, wide("微信: 确认后交互").as_ptr());
                 AppendMenuW(hmenu, MF_SEPARATOR, 0, std::ptr::null());
+                let theme_lbl = if dark { "外观: 切换为浅色" } else { "外观: 切换为深色" };
+                AppendMenuW(hmenu, MF_STRING, CMD_TOGGLE_THEME, wide(theme_lbl).as_ptr());
                 let kill_lbl = if stopped { "解除急停" } else { "紧急停止" };
                 AppendMenuW(hmenu, MF_STRING, CMD_TOGGLE_KILL, wide(kill_lbl).as_ptr());
                 AppendMenuW(hmenu, MF_STRING, CMD_OPEN_EDGE, wide("打开正常 Edge 工作窗").as_ptr());
@@ -816,8 +1479,23 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 AppendMenuW(hmenu, MF_SEPARATOR, 0, std::ptr::null());
                 AppendMenuW(hmenu, MF_STRING, CMD_EXIT, wide("退出 BobPilot").as_ptr());
 
-                let cmd = TrackPopupMenu(hmenu, TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_RETURNCMD, pt.x, pt.y, 0, hwnd, std::ptr::null()) as usize;
+                SetForegroundWindow(hwnd);
+                let cmd = TrackPopupMenu(
+                    hmenu,
+                    TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_RETURNCMD,
+                    pt.x,
+                    pt.y,
+                    0,
+                    hwnd,
+                    std::ptr::null(),
+                ) as usize;
                 DestroyMenu(hmenu);
+                PostMessageW(hwnd, WM_NULL, 0, 0);
+                HUD_STATE.with(|cell| {
+                    if let Some(st) = cell.borrow_mut().as_mut() {
+                        st.menu_open = false;
+                    }
+                });
 
                 let set_pref = |k: &str, v: &str| {
                     let mut patch = Map::new();
@@ -840,7 +1518,9 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     CMD_CLEAR_HISTORY => {
                         HUD_STATE.with(|cell| {
                             if let Some(st) = cell.borrow_mut().as_mut() {
-                                if let Ok(mut h) = st.history.lock() { h.clear(); }
+                                if let Ok(mut h) = st.history.lock() {
+                                    h.clear();
+                                }
                                 st.reply_visible = false;
                                 ShowWindow(st.reply_hwnd, SW_HIDE);
                             }
@@ -853,11 +1533,28 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     CMD_WX_READONLY => set_pref("wechat_mode", "readonly"),
                     CMD_WX_DRAFT => set_pref("wechat_mode", "draft_assist"),
                     CMD_WX_CONFIRM => set_pref("wechat_mode", "interactive_confirm"),
+                    CMD_TOGGLE_THEME => {
+                        let next_theme = if dark { "light" } else { "dark" };
+                        set_pref("theme", next_theme);
+                        HUD_STATE.with(|cell| {
+                            if let Some(st) = cell.borrow_mut().as_mut() {
+                                st.dark_mode = !dark;
+                                refresh_theme_brushes(st);
+                                paint_orb(st);
+                            }
+                        });
+                    }
                     CMD_TOGGLE_KILL => {
                         let ks = KillSwitch::new(&root);
-                        if stopped { let _ = ks.reset(); } else { let _ = ks.trigger("hud_menu_stop"); }
+                        if stopped {
+                            let _ = ks.reset();
+                        } else {
+                            let _ = ks.trigger("hud_menu_stop");
+                        }
                     }
-                    CMD_OPEN_EDGE => { let _ = launch_clean_edge(&root, "https://www.youtube.com/", 9222); }
+                    CMD_OPEN_EDGE => {
+                        let _ = launch_clean_edge(&root, "https://www.youtube.com/", 9222);
+                    }
                     CMD_TOGGLE_STEALTH => {
                         let next = !stealth;
                         HUD_STATE.with(|cell| {
@@ -877,6 +1574,26 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             }
             WM_DESTROY => {
                 UnregisterHotKey(hwnd, HOTKEY_TOGGLE);
+                HUD_STATE.with(|cell| {
+                    if let Some(st) = cell.borrow_mut().as_mut() {
+                        if !st.bg_brush.is_null() {
+                            DeleteObject(st.bg_brush);
+                            st.bg_brush = std::ptr::null_mut();
+                        }
+                        if !st.card_brush.is_null() {
+                            DeleteObject(st.card_brush);
+                            st.card_brush = std::ptr::null_mut();
+                        }
+                        if !st.font_ui.is_null() {
+                            DeleteObject(st.font_ui);
+                            st.font_ui = std::ptr::null_mut();
+                        }
+                        if !st.font_small.is_null() {
+                            DeleteObject(st.font_small);
+                            st.font_small = std::ptr::null_mut();
+                        }
+                    }
+                });
                 PostQuitMessage(0);
                 0
             }
@@ -888,16 +1605,19 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
     let metrics = get_screen_metrics();
     let scale = metrics.scale.max(1.0);
     let orb_size = (84.0 * scale).round().clamp(72.0, 160.0) as u32;
+    let side_pad = (42.0 * scale).round() as u32;
+    let stage_w = orb_size + side_pad * 2;
+    let stage_h = orb_size;
     let input_w = (350.0 * scale).round() as i32;
     let input_h = (42.0 * scale).round() as i32;
     let reply_w = (350.0 * scale).round() as i32;
     let reply_h = (250.0 * scale).round() as i32;
 
     let prefs = load_prefs(&state_root);
-    let default_x = (metrics.primary_width - orb_size as i32 - 160).max(20);
-    let default_y = (metrics.primary_height - orb_size as i32 - 140).max(20);
-    let orb_x = prefs.x.unwrap_or(default_x).clamp(16, (metrics.primary_width - orb_size as i32 - 16).max(16));
-    let orb_y = prefs.y.unwrap_or(default_y).clamp(16, (metrics.primary_height - orb_size as i32 - 16).max(16));
+    let default_x = (metrics.primary_width - stage_w as i32 - 120).max(20);
+    let default_y = (metrics.primary_height - stage_h as i32 - 140).max(20);
+    let orb_x = prefs.x.unwrap_or(default_x).clamp(16, (metrics.primary_width - stage_w as i32 - 16).max(16));
+    let orb_y = prefs.y.unwrap_or(default_y).clamp(16, (metrics.primary_height - stage_h as i32 - 16).max(16));
     let dark_mode = prefs.theme != "light";
     let ks = KillSwitch::new(&state_root);
 
@@ -951,8 +1671,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             WS_POPUP | WS_VISIBLE,
             orb_x,
             orb_y,
-            orb_size as i32,
-            orb_size as i32,
+            stage_w as i32,
+            stage_h as i32,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             hinst,
@@ -962,21 +1682,23 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             return Err("CreateWindowExW failed for BobPilot Orb".to_string());
         }
 
+        // Create input_hwnd and reply_hwnd WITHOUT WS_VISIBLE and WITHOUT owner HWND so
+        // HUD_STATE is populated before first paint and context menus layer cleanly.
         let input_hwnd = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             cls_in.as_ptr(),
             wide("BobPilot Input").as_ptr(),
-            WS_POPUP | WS_VISIBLE,
+            WS_POPUP,
             orb_x,
-            orb_y + orb_size as i32 + 6,
+            orb_y + stage_h as i32 + 6,
             input_w,
             input_h,
-            orb_hwnd,
+            std::ptr::null_mut(),
             std::ptr::null_mut(),
             hinst,
             std::ptr::null(),
         );
-        SetLayeredWindowAttributes(input_hwnd, 0, 236, LWA_ALPHA);
+        SetLayeredWindowAttributes(input_hwnd, 0, 196, LWA_ALPHA);
 
         let reply_hwnd = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
@@ -984,40 +1706,40 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             wide("BobPilot Reply").as_ptr(),
             WS_POPUP,
             orb_x,
-            orb_y + orb_size as i32 + input_h + 12,
+            orb_y + stage_h as i32 + input_h + 12,
             reply_w,
             reply_h,
-            orb_hwnd,
+            std::ptr::null_mut(),
             std::ptr::null_mut(),
             hinst,
             std::ptr::null(),
         );
-        SetLayeredWindowAttributes(reply_hwnd, 0, 242, LWA_ALPHA);
+        SetLayeredWindowAttributes(reply_hwnd, 0, 240, LWA_ALPHA);
 
         let font_ui = CreateFontW(
-            (15.0 * scale).round() as i32,
+            -((15.0 * scale).round() as i32),
             0, 0, 0, 400, 0, 0, 0, 1, 0, 0, CLEARTYPE_QUALITY as u32, 0,
             wide("Microsoft YaHei UI").as_ptr(),
         );
         let font_small = CreateFontW(
-            (12.0 * scale).round() as i32,
+            -((12.0 * scale).round() as i32),
             0, 0, 0, 400, 0, 0, 0, 1, 0, 0, CLEARTYPE_QUALITY as u32, 0,
             wide("Microsoft YaHei UI").as_ptr(),
         );
 
-        let pad = (12.0 * scale).round() as i32;
-        let btn_w = (34.0 * scale).round() as i32;
-        let btn_h = (28.0 * scale).round() as i32;
-        let edit_h = (24.0 * scale).round() as i32;
+        let br = send_btn_rect(input_w, input_h, scale);
+        let edit_left = (18.0 * scale).round() as i32;
+        let edit_h = (22.0 * scale).round() as i32;
+        let edit_w = (br.0 - edit_left - (10.0 * scale).round() as i32).max(40);
 
         let edit_hwnd = CreateWindowExW(
             0,
             wide("EDIT").as_ptr(),
             wide("").as_ptr(),
             WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL as u32,
-            pad,
+            edit_left,
             (input_h - edit_h) / 2,
-            input_w - pad * 2 - btn_w - 4,
+            edit_w,
             edit_h,
             input_hwnd,
             ID_EDIT_INPUT as _,
@@ -1026,28 +1748,12 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         );
         SendMessageW(edit_hwnd, WM_SETFONT, font_ui as usize, 1);
 
-        let send_btn_hwnd = CreateWindowExW(
-            0,
-            wide("BUTTON").as_ptr(),
-            wide("↑").as_ptr(),
-            WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON as u32,
-            input_w - pad - btn_w + 4,
-            (input_h - btn_h) / 2,
-            btn_w,
-            btn_h,
-            input_hwnd,
-            ID_BTN_SEND as _,
-            hinst,
-            std::ptr::null(),
-        );
-        SendMessageW(send_btn_hwnd, WM_SETFONT, font_ui as usize, 1);
-
-        // Reply card child controls
-        let r_pad = (10.0 * scale).round() as i32;
-        let hdr_h = (22.0 * scale).round() as i32;
+        // Reply card child controls (buttons are owner-drawn in reply_wnd_proc)
+        let r_pad = (12.0 * scale).round() as i32;
+        let (copy_r, _) = reply_header_btn_rects(reply_w, scale);
+        let hdr_h = (20.0 * scale).round() as i32;
         let ftr_h = (20.0 * scale).round() as i32;
-        let sm_btn_w = (44.0 * scale).round() as i32;
-        let x_btn_w = (24.0 * scale).round() as i32;
+        let div_y = (34.0 * scale).round() as i32;
 
         let reply_meta_hwnd = CreateWindowExW(
             0,
@@ -1055,8 +1761,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             wide("BobPilot").as_ptr(),
             WS_CHILD | WS_VISIBLE,
             r_pad,
-            (7.0 * scale).round() as i32,
-            reply_w - r_pad * 2 - sm_btn_w - x_btn_w - 8,
+            (8.0 * scale).round() as i32,
+            (copy_r.0 - r_pad - 6).max(40),
             hdr_h,
             reply_hwnd,
             std::ptr::null_mut(),
@@ -1065,47 +1771,15 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         );
         SendMessageW(reply_meta_hwnd, WM_SETFONT, font_small as usize, 1);
 
-        let copy_btn = CreateWindowExW(
-            0,
-            wide("BUTTON").as_ptr(),
-            wide("复制").as_ptr(),
-            WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON as u32,
-            reply_w - r_pad - sm_btn_w - x_btn_w - 4,
-            (5.0 * scale).round() as i32,
-            sm_btn_w,
-            hdr_h,
-            reply_hwnd,
-            ID_BTN_COPY as _,
-            hinst,
-            std::ptr::null(),
-        );
-        SendMessageW(copy_btn, WM_SETFONT, font_small as usize, 1);
-
-        let close_btn = CreateWindowExW(
-            0,
-            wide("BUTTON").as_ptr(),
-            wide("×").as_ptr(),
-            WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON as u32,
-            reply_w - r_pad - x_btn_w,
-            (5.0 * scale).round() as i32,
-            x_btn_w,
-            hdr_h,
-            reply_hwnd,
-            ID_BTN_CLOSE_REPLY as _,
-            hinst,
-            std::ptr::null(),
-        );
-        SendMessageW(close_btn, WM_SETFONT, font_small as usize, 1);
-
         let reply_edit_hwnd = CreateWindowExW(
             0,
             wide("EDIT").as_ptr(),
             wide("").as_ptr(),
             WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE as u32 | ES_READONLY as u32 | ES_AUTOVSCROLL as u32,
             r_pad,
-            hdr_h + (10.0 * scale).round() as i32,
+            div_y + (8.0 * scale).round() as i32,
             reply_w - r_pad * 2,
-            reply_h - hdr_h - ftr_h - (18.0 * scale).round() as i32,
+            reply_h - div_y - ftr_h - (18.0 * scale).round() as i32,
             reply_hwnd,
             std::ptr::null_mut(),
             hinst,
@@ -1119,7 +1793,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             wide("").as_ptr(),
             WS_CHILD | WS_VISIBLE,
             r_pad,
-            reply_h - ftr_h - (5.0 * scale).round() as i32,
+            reply_h - ftr_h - (6.0 * scale).round() as i32,
             reply_w - r_pad * 2,
             ftr_h,
             reply_hwnd,
@@ -1131,7 +1805,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
 
         let old_edit_proc = SetWindowLongPtrW(edit_hwnd, GWLP_WNDPROC, edit_subclass_proc as *const () as isize);
 
-        let mut init_state = HudState {
+        let init_state = HudState {
             state_root,
             is_stopped: ks.is_triggered(),
             ks,
@@ -1141,12 +1815,13 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             orb_hwnd,
             input_hwnd,
             edit_hwnd,
-            send_btn_hwnd,
             reply_hwnd,
             reply_meta_hwnd,
             reply_edit_hwnd,
             reply_steps_hwnd,
             orb_size,
+            stage_w,
+            stage_h,
             input_w,
             input_h,
             reply_w,
@@ -1157,6 +1832,15 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             drag_moved: false,
             drag_down_pt: POINT { x: 0, y: 0 },
             drag_win_pt: POINT { x: orb_x, y: orb_y },
+            pressed_side_btn: PressedSideBtn::None,
+            side_btn_alpha: 0.0,
+            stop_hovered: false,
+            close_hovered: false,
+            input_active: false,
+            send_hovered: false,
+            copy_hovered: false,
+            reply_close_hovered: false,
+            menu_open: false,
             poke_at: None,
             last_sim_t: 0.0,
             last_frame: Instant::now(),
@@ -1173,19 +1857,33 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             wechat_mode: prefs.wechat_mode,
             history: Arc::new(Mutex::new(Vec::new())),
             event_queue: Arc::new(Mutex::new(VecDeque::new())),
-            pixel_buf: vec![0u8; (orb_size * orb_size * 4) as usize],
+            pixel_buf: vec![0u8; (stage_w * stage_h * 4) as usize],
             bg_brush: std::ptr::null_mut(),
             card_brush: std::ptr::null_mut(),
+            font_ui,
+            font_small,
             old_edit_proc,
         };
-        refresh_theme_brushes(&mut init_state);
-        layout_docked_windows(&init_state, true);
-        paint_orb(&mut init_state);
-        sync_input_controls(&init_state);
 
+        // Store HUD_STATE BEFORE any painting or ShowWindow so WM_PAINT/WM_ERASEBKGND never see None.
         HUD_STATE.with(|cell| {
             *cell.borrow_mut() = Some(init_state);
         });
+        HUD_STATE.with(|cell| {
+            if let Some(st) = cell.borrow_mut().as_mut() {
+                refresh_theme_brushes(st);
+                apply_window_regions(st);
+                layout_docked_windows(st);
+                paint_orb(st);
+                sync_input_controls(st);
+            }
+        });
+        // Show & synchronously paint AFTER releasing borrow_mut() so WM_PAINT/WM_CTLCOLOR* can borrow safely.
+        ShowWindow(input_hwnd, SW_SHOWNOACTIVATE);
+        InvalidateRect(input_hwnd, std::ptr::null(), 1);
+        UpdateWindow(input_hwnd);
+        InvalidateRect(edit_hwnd, std::ptr::null(), 1);
+        UpdateWindow(edit_hwnd);
 
         let _ = RegisterHotKey(orb_hwnd, HOTKEY_TOGGLE, MOD_ALT | MOD_NOREPEAT, 0x20);
         SetTimer(orb_hwnd, TIMER_ANIM, 33, None);
@@ -1214,12 +1912,68 @@ mod tests {
 
     #[test]
     fn orb_renderer_draws_dots_and_solid_hit_disc() {
-        let mut buf = vec![0u8; 80 * 80 * 4];
-        render_orb_frame(&mut buf, 80, 0.5, OrbState::Think, 1.0, true);
-        // Center pixel inside orb always has alpha >= 2 so clicks never fall through!
-        let center_a = buf[(40 * 80 + 40) * 4 + 3];
+        let (stage_w, stage_h, orb_size, scale) = (168u32, 84u32, 84u32, 1.0f32);
+        let mut buf = vec![0u8; (stage_w * stage_h * 4) as usize];
+        render_orb_frame(
+            &mut buf,
+            stage_w,
+            stage_h,
+            orb_size,
+            scale,
+            0.5,
+            OrbState::Think,
+            1.0,
+            true,
+            SideBtnRender::default(),
+        );
+        // Center pixel inside orb always has alpha >= 2 so clicks never fall through.
+        let center_a = buf[(42 * stage_w as usize + 84) * 4 + 3];
         assert!(center_a >= 2);
-        // Corner pixel outside hit disc stays strictly transparent.
+        // Side wing stays strictly transparent when side buttons are hidden.
+        let ((sx, sy, _), (kx, ky, _)) = orb_side_buttons(stage_w, stage_h, orb_size, scale);
+        let stop_a = buf[(sy as usize * stage_w as usize + sx as usize) * 4 + 3];
+        let close_a = buf[(ky as usize * stage_w as usize + kx as usize) * 4 + 3];
+        assert_eq!(stop_a, 0);
+        assert_eq!(close_a, 0);
+        // Top-left corner stays strictly transparent.
         assert_eq!(buf[3], 0);
+    }
+
+    #[test]
+    fn side_buttons_render_when_visible() {
+        let (stage_w, stage_h, orb_size, scale) = (252u32, 126u32, 126u32, 1.5f32);
+        let mut buf = vec![0u8; (stage_w * stage_h * 4) as usize];
+        render_orb_frame(
+            &mut buf,
+            stage_w,
+            stage_h,
+            orb_size,
+            scale,
+            0.5,
+            OrbState::Nap,
+            1.0,
+            true,
+            SideBtnRender {
+                alpha: 1.0,
+                stop_hovered: false,
+                close_hovered: true,
+                is_stopped: false,
+            },
+        );
+        let ((sx, sy, _), (kx, ky, _)) = orb_side_buttons(stage_w, stage_h, orb_size, scale);
+        let stop_a = buf[(sy as usize * stage_w as usize + sx as usize) * 4 + 3];
+        let close_a = buf[(ky as usize * stage_w as usize + kx as usize) * 4 + 3];
+        assert!(stop_a > 100);
+        assert!(close_a > 100);
+        assert!(sx > 0.0 && kx < stage_w as f32);
+    }
+
+    #[test]
+    fn send_btn_rect_fits_inside_pill() {
+        let (iw, ih, s) = (525, 63, 1.5f32);
+        let (l, t, r, b) = send_btn_rect(iw, ih, s);
+        assert!(l > 0 && t > 0);
+        assert!(r < iw && b < ih);
+        assert!(r - l >= 36 && b - t >= 36);
     }
 }
