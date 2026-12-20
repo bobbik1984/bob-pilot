@@ -173,3 +173,18 @@
      - 4 个极客标签页：**模型与推理**（8 服务商 Key 槽位矩阵、视觉筛选目录表、思考程度与实时 JSON 参数预览、用户触发的连通性探测）、**安全与模式**、**规则与记忆（AGENTS.md）**、**极客遥测与 MCP（28 工具配置片段 + `audit.jsonl` 延迟统计）**。
   3. **极简右键菜单重构**（`rust/src/settings_panel.rs`）：
      - 移除拥挤双标签与 Win32 子 `EDIT` 控件，改为 `256px` 宽单列极简风格（顶部大脑状态 + `高级 ↗`、权限/微信分段胶囊、3 个平滑开关、`⚙ 高级控制台…` 快捷入口、急停/退出），保持双缓冲无闪烁渲染。
+
+## BP-D-018：吸收 `dsh-cua-linux` 0.4.0 架构审视结论 — 立项 P8.3b 四项高价值收口与明确不采纳边界
+- **状态**：Accepted（2026-12-21，排期交由本机 Codex 执行 P8.3b）
+- **背景**：对照 `xqcherry/dsh-cua-linux` 0.4.0 评审建议，结合 BobPilot「**后台无感互不干扰 + 独立 App 与 MCP 双轨同核**」两大核心定位做逐项取舍。
+- **采纳并立项为 P8.3b（待本机 Codex 实现）**：
+  1. **统一执行回执分级字段 `execution_status`**：向后兼容现有 `ok`/`status` 字段，为桌面点击/输入/快捷键/滚动/批动作/填表与后台 CDP 动作统一补齐 `confirmed` / `dispatched` / `partially_dispatched` / `not_executed` / `failed` 五档机器可读回执。
+  2. **UIA 密码控件硬隐藏 + 批动作回执统一脱敏**：在 `rust/src/uia_html.rs` 缓存并校验 `UIA_IsPasswordPropertyId`（`CachedIsPassword`），密码框在伪 HTML 中彻底抹除名称与值；`desktop_batch` 与 `sheet_*` 返回文本统一经 `sanitize_text` 脱敏。
+  3. **`pilot_doctor` 升级为结构化能力矩阵**：输出 `capabilities`（`cdp_work_edge_ready`、`uia_available`、`voice_backend`、`elevation_uipi`、`known_boundaries`），帮助宿主启动即选对最优通道与降级路线。
+  4. **清理最后旧 Python 契约残留**：更新 `plugins/deepseek-harness/mcp-snippet.json` 与 `plugins/deepseek-harness/README.md` 为纯 Rust 单二进制 `bob-pilot.exe mcp`（28 工具 + `connect --json` 自描述契约）。
+- **明确不采纳 / 延后（严禁破坏）**：
+  - 严禁“任何用户输入一刀切中断所有任务”：后台 CDP 与只读探测必须保持与用户操作**完全互不干扰**，仅前台共享物理键鼠写操作走礼让暂停。
+  - 严禁砍薄独立桌宠 HUD 与原生 WebView2 高级设置窗（保持双轨同核）。
+  - 严禁把内存直编直传的截屏改为落盘临时文件（保持零落盘）。
+  - 暂不引入脆弱的全局短命快照令牌（保持执行前 `GetForegroundWindow` + 进程名校验）。
+  - 暂不提前抽取跨平台 Linux Provider Trait 层。

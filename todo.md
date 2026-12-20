@@ -21,3 +21,9 @@
 - [x] **P7 Phase 2（纯 Rust 独立大脑与原生对话界面）**：修复圆球命中穿透/置顶 + 原生 Win32 单胶囊输入条/回复卡 + WinHTTP BYOK 大脑与有界 ReAct 循环（1.58 MB）
 - [ ] **P7 Phase 2.5（Gemini 4 Live WebSocket 双向语音流）**：借鉴 DeskDive 帧合并与有序延迟取消，替代单向 PTT 录音转写
 - [x] **P7 Phase 3（纯 Rust 原生 CDP 后台网页桥）**：在单二进制内直连本机 9222 CDP，实现零 Python 后台网页快读与交互（`rust/src/cdp.rs`，已交付）
+
+## P8.3b 待提升项（已排期交由本机 Codex 执行，见 `BP-D-018`）
+- [ ] 为桌面与后台 CDP 执行工具补齐统一 `execution_status` 五档回执字段（`confirmed` / `dispatched` / `partially_dispatched` / `not_executed` / `failed`），保持兼容 `ok`/`status`
+- [ ] 在 `rust/src/uia_html.rs` 缓存并检测 `UIA_IsPasswordPropertyId`（`CachedIsPassword`），密码控件彻底抹除名称与值；并对 `desktop_batch` / `sheet_*` 回执统一经 `sanitize_text` 脱敏
+- [ ] 将 `pilot_doctor` 升级为结构化能力矩阵（`capabilities`: `cdp_work_edge_ready`、`uia_available`、`voice_backend`、`elevation_uipi`、`known_boundaries`）
+- [ ] 更新 `plugins/deepseek-harness/mcp-snippet.json` 与 `plugins/deepseek-harness/README.md` 为纯 Rust 单二进制 `bob-pilot.exe mcp`（28 工具 + `connect --json` 自描述契约）

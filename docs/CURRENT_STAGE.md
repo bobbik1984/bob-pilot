@@ -102,7 +102,16 @@
   - 8 家服务商 API Key 槽位（DeepSeek / Qwen / Zhipu / Kimi / Doubao / MiniMax / OpenAI / Gemini）已在本机 `brain_config.json` 完成预填并保留备份。
   - 单测：**56/56 通过（0 warnings）**；Release LTO 单二进制 **`2.14 MB`（`2,245,632` bytes）**，`dist\bob-pilot.exe` 与 `%LOCALAPPDATA%\bob-pilot\bin\bob-pilot.exe` SHA-256 字节级一致；`mcp --self-test` 返回 `tool_count: 28`。
 
-## 2. 立即体验
+## 2. 下一施工包：P8.3b（待本机 Codex 执行，详见 `BP-D-018`）
+
+1. **`execution_status` 五档统一回执**：在桌面与后台 CDP 执行工具返回体中补充 `execution_status`（`confirmed` / `dispatched` / `partially_dispatched` / `not_executed` / `failed`），兼容保留既有 `ok` / `status` 字段。
+2. **UIA 密码控件硬隐藏 + 批动作回执脱敏**：在 `rust/src/uia_html.rs` 缓存 `UIA_IsPasswordPropertyId` 并彻底隐藏密码框名称与值；`sheet_*` / `desktop_batch` 回执经 `sanitize_text` 脱敏。
+3. **`pilot_doctor` 结构化能力矩阵**：输出 `cdp_work_edge_ready`、`uia_available`、`voice_backend`、`elevation_uipi` 及 `known_boundaries`（UAC、锁屏、WSL 等）。
+4. **DSH 插件契约对齐**：更新 `plugins/deepseek-harness/mcp-snippet.json` 与 `plugins/deepseek-harness/README.md` 为纯 Rust `bob-pilot.exe mcp`（28 工具 + `connect --json` 自描述契约）。
+
+> **硬红线**：后台 CDP/只读探测绝不因用户动鼠标中断；保留独立 HUD 与原生设置窗（双轨同核）；截屏零落盘；微信 PC 4.0 / 飞书永久禁 UIA；严禁强杀在线 MCP 会话（使用 `.\scripts\build-rs.ps1 -Offline` 无损热替换）。
+
+## 3. 立即体验
 
 ```powershell
 cd d:\Code\bob-pilot
