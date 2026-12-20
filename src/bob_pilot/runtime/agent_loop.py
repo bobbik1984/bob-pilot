@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import threading
 from collections.abc import Callable
@@ -164,6 +165,29 @@ _TOOL_SCHEMAS: list[dict[str, Any]] = [
             "name": "budget_status",
             "description": "Inspect daily and monthly API budget ledger.",
             "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "recipe_list",
+            "description": "List saved $0 deterministic web recipes.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "recipe_replay",
+            "description": "Replay a saved $0 web recipe through ActionGate safety checks.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "recipe_name": {"type": "string"},
+                    "params_json": {"type": "string"},
+                },
+                "required": ["recipe_name"],
+            },
         },
     },
     {
@@ -353,6 +377,77 @@ _TOOL_SCHEMAS: list[dict[str, Any]] = [
 ]
 
 
+_WEB_TOOL_NAMES = frozenset({
+    "browser_open",
+    "browser_snapshot",
+    "browser_act",
+    "recipe_list",
+    "recipe_replay",
+    "budget_status",
+})
+
+_WECHAT_TOOL_NAMES = frozenset({
+    "desktop_list_windows",
+    "desktop_capture_window",
+    "desktop_zoom_crop",
+    "desktop_view_click",
+    "desktop_scroll",
+    "desktop_press_escape",
+    "desktop_focus_window",
+    "wechat_capture_readonly",
+    "wechat_crop_last_capture",
+    "clipboard_stage_draft",
+    "budget_status",
+})
+
+_BUDGET_TOOL_NAMES = frozenset({"budget_status", "feishu_status", "recipe_list"})
+
+_WEB_KEYS = ("http://", "https://", "www.", ".com", ".cn", ".org", "网页", "网站", "新闻", "百度", "配方", "recipe", "飞书网页")
+_DESKTOP_KEYS = ("微信", "wechat", "桌面", "窗口", "壁纸", "设置", "settings", "屏幕", "计算器", "资源管理器", "程序")
+_WECHAT_KEYS = ("微信", "wechat")
+_BUDGET_KEYS = ("预算", "花费", "额度", "budget", "飞书状态")
+
+
+def _select_tool_schemas(user_text: str, *, prune: bool) -> list[dict[str, Any]]:
+    if not prune:
+        return _TOOL_SCHEMAS
+    lowered = str(user_text or "").lower()
+    has_web = any(k in lowered for k in _WEB_KEYS)
+    has_desktop = any(k in lowered for k in _DESKTOP_KEYS)
+    has_wechat = any(k in lowered for k in _WECHAT_KEYS)
+    has_budget = any(k in lowered for k in _BUDGET_KEYS)
+    if has_web and not has_desktop:
+        return [s for s in _TOOL_SCHEMAS if s.get("function", {}).get("name") in _WEB_TOOL_NAMES]
+    if has_wechat and not has_web and not any(k in lowered for k in ("壁纸", "设置", "settings")):
+        return [s for s in _TOOL_SCHEMAS if s.get("function", {}).get("name") in _WECHAT_TOOL_NAMES]
+    if has_budget and len(lowered) <= 30 and not has_web and not has_desktop:
+        return [s for s in _TOOL_SCHEMAS if s.get("function", {}).get("name") in _BUDGET_TOOL_NAMES]
+    return _TOOL_SCHEMAS
+
+
+def _call_brain_chat(
+    brain_client: Any,
+    messages: list[dict[str, Any]],
+    *,
+    tools: list[dict[str, Any]],
+    image_png_bytes: bytes | None,
+    max_long_edge: int,
+    task_state: Any,
+) -> dict[str, Any]:
+    kwargs: dict[str, Any] = {"tools": tools, "image_png_bytes": image_png_bytes}
+    try:
+        sig = inspect.signature(brain_client.chat_with_tools)
+        params = sig.parameters
+        accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        if accepts_var_kw or "max_long_edge" in params:
+            kwargs["max_long_edge"] = max_long_edge
+        if accepts_var_kw or "task_state" in params:
+            kwargs["task_state"] = task_state
+    except (TypeError, ValueError):
+        pass
+    return brain_client.chat_with_tools(messages, **kwargs)
+
+
 def _prune_old_screenshots(messages: list[dict[str, Any]], *, keep_last: int = 2) -> None:
     """Keep only the latest `keep_last` image_url parts across conversation history to prevent token bloat."""
     locations: list[tuple[int, int]] = []
@@ -424,6 +519,49 @@ class StandaloneAgentLoop:
         self.brain_store = brain_store
         self.brain_client = brain_client or BrainClient(brain_store, service.budget_ledger)
         self.max_turns = max(1, min(24, int(max_turns)))
+        self._history: list[dict[str, str]] = []
+        self._max_history_pairs: int = 6
+        self._pending_hitl_task: dict[str, Any] | None = None
+
+    def clear_history(self) -> None:
+        """Reset short-term multi-turn text context and any pending HITL continuation."""
+        self._history.clear()
+        self._pending_hitl_task = None
+
+    def get_pending_hitl_task(self) -> dict[str, Any] | None:
+        if self._pending_hitl_task is None:
+            return None
+        return dict(self._pending_hitl_task)
+
+    def _remember_turn(self, user_text: str, assistant_summary: str) -> None:
+        self._history.append({"role": "user", "content": str(user_text or "")[:600]})
+        self._history.append({"role": "assistant", "content": str(assistant_summary or "")[:800]})
+        max_entries = self._max_history_pairs * 2
+        if len(self._history) > max_entries:
+            self._history = self._history[-max_entries:]
+
+    def continue_after_hitl(
+        self,
+        *,
+        on_progress: Callable[[str], None] | None = None,
+        on_event: Callable[[dict[str, Any]], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
+        task = self._pending_hitl_task
+        self._pending_hitl_task = None
+        if task is None:
+            return {"ok": True, "status": "resumed_idle", "reply": "已恢复会话，当前无待续跑任务。", "tool_events": []}
+        continuation_prompt = (
+            f"用户已完成人工接管/确认（原任务：{task['user_message']}）。"
+            "请先重新读取当前网页快照或桌面状态，核对用户是否已亲自完成原步骤，"
+            "绝不要重复执行已完成的提交/发送动作，然后继续完成剩余目标。"
+        )
+        return self.run(
+            continuation_prompt,
+            on_progress=on_progress,
+            on_event=on_event,
+            cancel_event=cancel_event,
+        )
 
     def _dispatch_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         if name == "browser_open":
@@ -466,6 +604,13 @@ class StandaloneAgentLoop:
             return self.service.feishu_status()
         if name == "budget_status":
             return self.service.budget_status()
+        if name == "recipe_list":
+            return {"ok": True, "recipes": self.service.recipe_list()}
+        if name == "recipe_replay":
+            return self.service.recipe_replay(
+                recipe_name=str(args.get("recipe_name", "")),
+                params_json=str(args.get("params_json", "{}")),
+            )
         if name == "desktop_list_windows":
             return self.service.desktop_list_windows(max_windows=int(args.get("max_windows", 30)))
         if name == "desktop_focus_window":
@@ -553,6 +698,7 @@ class StandaloneAgentLoop:
         on_progress: Callable[[str], None] | None = None,
         on_event: Callable[[dict[str, Any]], None] | None = None,
         cancel_event: threading.Event | None = None,
+        reset_history: bool = False,
     ) -> dict[str, Any]:
         def _emit(msg: str) -> None:
             if on_progress is not None:
@@ -603,14 +749,37 @@ class StandaloneAgentLoop:
                 "tool_events": [],
             }
 
+        if reset_history:
+            self.clear_history()
+
         if hasattr(self.service, "start_new_task"):
             self.service.start_new_task()
 
         control_mode = str(getattr(self.service, "control_mode", "copilot") or "copilot")
         resource_mode = str(getattr(self.service, "resource_mode", "balanced") or "balanced")
-        turn_budget = 24 if control_mode == "auto" else self.max_turns
+        task_state = getattr(getattr(self.service, "web_executor", None), "task_state", None)
+        pre_degraded = False
+        try:
+            _, pre_degraded, _ = self.service.budget_ledger.check(0.001, task_state=task_state)
+        except Exception:
+            pre_degraded = False
+        if hasattr(self.service, "get_resource_profile"):
+            profile = self.service.get_resource_profile(degraded=pre_degraded)
+        else:
+            profile = {
+                "tier": "eco" if pre_degraded else resource_mode,
+                "max_long_edge": 1280,
+                "keep_last_screenshots": 2,
+                "max_turns": self.max_turns,
+                "post_action_wait_s": 0.30,
+                "prune_tools": False,
+            }
+        degraded_flag = bool(pre_degraded)
+        turn_budget = int(profile["max_turns"]) if control_mode == "auto" else min(self.max_turns, int(profile["max_turns"]))
+        active_tools = _select_tool_schemas(text, prune=bool(profile.get("prune_tools", False)))
         messages: list[dict[str, Any]] = [
-            {"role": "system", "content": _build_system_prompt(control_mode, resource_mode)},
+            {"role": "system", "content": _build_system_prompt(control_mode, str(profile["tier"]))},
+            *self._history,
             {"role": "user", "content": text},
         ]
         tool_events: list[dict[str, Any]] = []
@@ -620,6 +789,9 @@ class StandaloneAgentLoop:
 
         for turn_idx in range(turn_budget):
             if _is_cancelled():
+                if tool_events:
+                    steps = ", ".join(str(e.get("tool", "")) for e in tool_events[-6:])
+                    self._remember_turn(text, f"任务已按用户要求中断；已执行步骤：{steps}")
                 return {"ok": False, "status": "cancelled", "reply": "已按你的指令中断当前任务。", "tool_events": tool_events}
             if self.service.kill_switch.is_triggered:
                 return {
@@ -630,14 +802,24 @@ class StandaloneAgentLoop:
                 }
             _emit("正在思考下一步..." if turn_idx == 0 else "正在读取界面并决定下一步...")
             if pending_image is not None:
-                _prune_old_screenshots(messages, keep_last=2)
-            resp = self.brain_client.chat_with_tools(
+                _prune_old_screenshots(messages, keep_last=int(profile.get("keep_last_screenshots", 2)))
+            resp = _call_brain_chat(
+                self.brain_client,
                 messages,
-                tools=_TOOL_SCHEMAS,
+                tools=active_tools,
                 image_png_bytes=pending_image,
+                max_long_edge=int(profile.get("max_long_edge", 1280)),
+                task_state=task_state,
             )
             pending_image = None  # Attach screenshot only once to avoid quadratic token growth.
+            if resp.get("budget_degraded") and not degraded_flag:
+                degraded_flag = True
+                if hasattr(self.service, "get_resource_profile"):
+                    profile = self.service.get_resource_profile(degraded=True)
             if _is_cancelled():
+                if tool_events:
+                    steps = ", ".join(str(e.get("tool", "")) for e in tool_events[-6:])
+                    self._remember_turn(text, f"任务已按用户要求中断；已执行步骤：{steps}")
                 return {"ok": False, "status": "cancelled", "reply": "已按你的指令中断当前任务。", "tool_events": tool_events}
             if self.service.kill_switch.is_triggered:
                 return {
@@ -658,12 +840,16 @@ class StandaloneAgentLoop:
             if not tool_calls:
                 clean_reply = str(resp.get("content", "")).strip()
                 if clean_reply:
+                    self._pending_hitl_task = None
+                    self._remember_turn(text, clean_reply)
                     return {
                         "ok": True,
                         "status": "ok",
                         "reply": clean_reply,
                         "provider": resp.get("provider", cfg.provider),
                         "model": resp.get("model", cfg.model),
+                        "resource_tier": profile["tier"],
+                        "budget_degraded": degraded_flag,
                         "tool_events": tool_events,
                     }
                 if any(not ev.get("ok") for ev in tool_events):
@@ -673,6 +859,8 @@ class StandaloneAgentLoop:
                         "reply": "任务未能完成：执行工具时出现错误且模型未返回有效结果。",
                         "provider": resp.get("provider", cfg.provider),
                         "model": resp.get("model", cfg.model),
+                        "resource_tier": profile["tier"],
+                        "budget_degraded": degraded_flag,
                         "tool_events": tool_events,
                     }
                 if not tool_events:
@@ -682,14 +870,20 @@ class StandaloneAgentLoop:
                         "reply": "模型返回空内容，未完成任务。",
                         "provider": resp.get("provider", cfg.provider),
                         "model": resp.get("model", cfg.model),
+                        "resource_tier": profile["tier"],
+                        "budget_degraded": degraded_flag,
                         "tool_events": tool_events,
                     }
+                self._pending_hitl_task = None
+                self._remember_turn(text, "已完成。")
                 return {
                     "ok": True,
                     "status": "ok",
                     "reply": "已完成。",
                     "provider": resp.get("provider", cfg.provider),
                     "model": resp.get("model", cfg.model),
+                    "resource_tier": profile["tier"],
+                    "budget_degraded": degraded_flag,
                     "tool_events": tool_events,
                 }
 
@@ -836,13 +1030,21 @@ class StandaloneAgentLoop:
                     }
 
                 if result.get("status") in {"requires_human_confirm", "paused_for_human"}:
+                    reason = str(result.get("message", "等待人工确认"))
+                    self._pending_hitl_task = {
+                        "user_message": text,
+                        "tool": tc["name"],
+                        "reason": reason,
+                        "completed_steps": [str(e.get("tool", "")) for e in tool_events],
+                    }
+                    self._remember_turn(text, f"已按安全门禁暂停等待人工确认：{reason}")
                     return {
                         "ok": False,
                         "status": str(result.get("status")),
-                        "reply": f"已按安全门禁暂停：{result.get('message', '等待人工确认')}",
+                        "reply": f"已按安全门禁暂停：{reason}",
                         "approval_card": {
                             "tool": tc["name"],
-                            "reason": result.get("message", "等待人工确认"),
+                            "reason": reason,
                             "status": result.get("status"),
                         },
                         "tool_events": tool_events,

@@ -292,6 +292,17 @@ class UiServerTests(unittest.TestCase):
         self.assertEqual(payload["tool"], "budget_status")
         self.assertIn("monthly_spend_usd", payload["result"])
 
+    def test_chat_reset_endpoint_requires_token_and_clears_history(self) -> None:
+        code_no_tok, _ = self._req("/api/chat/reset", method="POST", body={})
+        self.assertEqual(code_no_tok, 403)
+
+        self.app.agent_loop._remember_turn("旧问题", "旧回答")
+        self.assertTrue(len(self.app.agent_loop._history) > 0)
+        code_ok, raw_ok = self._req("/api/chat/reset", method="POST", body={}, token=self.app.session_token)
+        self.assertEqual(code_ok, 200)
+        self.assertTrue(json.loads(raw_ok)["ok"])
+        self.assertEqual(self.app.agent_loop._history, [])
+
 
 if __name__ == "__main__":
     unittest.main()

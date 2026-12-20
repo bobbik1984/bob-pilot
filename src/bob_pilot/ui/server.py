@@ -396,6 +396,11 @@ def create_http_server(
                 self._send_json(200, {"ok": True, "cancelled": cancelled})
                 return
 
+            if self.path == "/api/chat/reset":
+                app.agent_loop.clear_history()
+                self._send_json(200, {"ok": True})
+                return
+
             if self.path == "/api/control/tool":
                 tool_name = str(body.get("tool", "") or "").strip()
                 raw_args = body.get("args")
@@ -624,10 +629,29 @@ def create_http_server(
 
             if self.path == "/api/actions/hitl-resume":
                 # Local authenticated human UI button supplies the private server-side token.
+                continue_task = bool(body.get("continue_task", False))
+
                 def _resume_on_pw_thread() -> dict[str, Any]:
                     tok = app.service.session.peek_resume_token_for_local_human()
                     res = app.service.web_executor.resume(resume_token=tok, require_token=True)
-                    return {"ok": res.ok, "status": res.status, "message": res.message}
+                    if res.ok and continue_task and app.agent_loop.get_pending_hitl_task() is not None:
+                        cont = app.agent_loop.continue_after_hitl(on_progress=app.set_activity)
+                        return {
+                            "ok": bool(cont.get("ok", False)),
+                            "status": str(cont.get("status", "ok")),
+                            "message": res.message,
+                            "continued": True,
+                            "reply": str(cont.get("reply", "")),
+                            "tool_events": cont.get("tool_events", []),
+                            "approval_card": cont.get("approval_card"),
+                        }
+                    return {
+                        "ok": res.ok,
+                        "status": res.status,
+                        "message": res.message,
+                        "continued": False,
+                        "has_pending_task": app.agent_loop.get_pending_hitl_task() is not None,
+                    }
 
                 try:
                     self._send_json(200, app.run_in_browser_thread(_resume_on_pw_thread))

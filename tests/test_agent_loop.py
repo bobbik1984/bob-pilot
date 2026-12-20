@@ -486,6 +486,104 @@ class AgentLoopTests(unittest.TestCase):
             self.assertIn("control_mode=tutor", sys_msg)
             self.assertIn("desktop_click", sys_msg)
 
+    def test_eco_mode_prunes_tool_schemas_for_web_task(self) -> None:
+        class _ToolCaptureBrain:
+            def __init__(self) -> None:
+                self.seen_tools: list[str] = []
+
+            def chat_with_tools(self, messages, tools=None, *, image_png_bytes=None):
+                self.seen_tools = [t["function"]["name"] for t in (tools or [])]
+                return {"ok": True, "content": "已读取网页。", "tool_calls": []}
+
+        with tempfile.TemporaryDirectory() as td:
+            svc = BobPilotMcpService(state_root=Path(td))
+            svc.set_modes(resource_mode="eco")
+            store = BrainConfigStore(Path(td) / "brain.json")
+            store.update_config(provider="openai", api_key="sk-fake1234567890")
+            brain = _ToolCaptureBrain()
+            res = StandaloneAgentLoop(svc, store, brain_client=brain).run("打开 https://example.com 查新闻")
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["resource_tier"], "eco")
+            self.assertLessEqual(len(brain.seen_tools), 6)
+            self.assertIn("browser_open", brain.seen_tools)
+            self.assertIn("recipe_replay", brain.seen_tools)
+
+    def test_standalone_recipe_tools_dispatched(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            svc = BobPilotMcpService(state_root=Path(td))
+            store = BrainConfigStore(Path(td) / "brain.json")
+            store.update_config(provider="openai", api_key="sk-fake1234567890")
+            fake = _FakeBrain(
+                [
+                    {"ok": True, "content": "", "tool_calls": [{"id": "r1", "name": "recipe_list", "arguments": "{}"}]},
+                    {"ok": True, "content": "当前无已保存配方。", "tool_calls": []},
+                ]
+            )
+            res = StandaloneAgentLoop(svc, store, brain_client=fake).run("查看已保存的配方")
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["tool_events"][0]["tool"], "recipe_list")
+            self.assertTrue(res["tool_events"][0]["ok"])
+
+    def test_multi_turn_history_handoff_and_clear(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            svc = BobPilotMcpService(state_root=Path(td))
+            store = BrainConfigStore(Path(td) / "brain.json")
+            store.update_config(provider="openai", api_key="sk-fake1234567890")
+            fake = _FakeBrain(
+                [
+                    {"ok": True, "content": "第一条已读：版本 A", "tool_calls": []},
+                    {"ok": True, "content": "好的，改看第二条。", "tool_calls": []},
+                    {"ok": True, "content": "全新对话。", "tool_calls": []},
+                ]
+            )
+            loop = StandaloneAgentLoop(svc, store, brain_client=fake)
+            r1 = loop.run("读第一条")
+            self.assertTrue(r1["ok"])
+            r2 = loop.run("改看第二条")
+            self.assertTrue(r2["ok"])
+            turn2_contents = [str(m.get("content", "")) for m in fake.calls[1]["messages"]]
+            self.assertTrue(any("第一条已读" in c for c in turn2_contents))
+            self.assertFalse(any(isinstance(m.get("content"), list) for m in fake.calls[1]["messages"]))
+
+            loop.clear_history()
+            r3 = loop.run("新任务")
+            self.assertTrue(r3["ok"])
+            turn3_contents = [str(m.get("content", "")) for m in fake.calls[2]["messages"]]
+            self.assertFalse(any("第一条已读" in c for c in turn3_contents))
+
+    def test_hitl_pause_and_continue_after_hitl(self) -> None:
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as td:
+            svc = BobPilotMcpService(state_root=Path(td))
+            store = BrainConfigStore(Path(td) / "brain.json")
+            store.update_config(provider="openai", api_key="sk-fake1234567890")
+            fake = _FakeBrain(
+                [
+                    {"ok": True, "content": "", "tool_calls": [{"id": "h1", "name": "browser_act", "arguments": '{"action":"click_som","som_id":3}'}]},
+                    {"ok": True, "content": "已核对并完成剩余步骤。", "tool_calls": []},
+                ]
+            )
+            loop = StandaloneAgentLoop(svc, store, brain_client=fake)
+            with patch.object(
+                svc,
+                "browser_act",
+                return_value={"ok": False, "status": "requires_human_confirm", "message": "请确认提交"},
+            ):
+                r_pause = loop.run("提交审批表单")
+            self.assertFalse(r_pause["ok"])
+            self.assertEqual(r_pause["status"], "requires_human_confirm")
+            pending = loop.get_pending_hitl_task()
+            self.assertIsNotNone(pending)
+            self.assertEqual(pending["user_message"], "提交审批表单")
+
+            r_cont = loop.continue_after_hitl()
+            self.assertTrue(r_cont["ok"])
+            self.assertIsNone(loop.get_pending_hitl_task())
+            cont_prompt = fake.calls[1]["messages"][-1]["content"]
+            self.assertIn("提交审批表单", cont_prompt)
+            self.assertIn("绝不要重复执行", cont_prompt)
+
 
 if __name__ == "__main__":
     unittest.main()

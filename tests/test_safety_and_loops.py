@@ -207,6 +207,78 @@ class SafetyAndLoopTests(unittest.TestCase):
             self.assertEqual(svc.web_executor.task_state.steps, 3)
             self.assertGreaterEqual(svc.web_executor.task_state.elapsed_seconds(), 190.0)
 
+    def test_desktop_writer_lock_blocks_concurrent_writer_and_releases(self) -> None:
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from bob_pilot.executor.desktop_actuator import DesktopWindowInfo
+        from bob_pilot.host.safety import DesktopBusyError, DesktopWriterLock
+        from bob_pilot.mcp_server.server import BobPilotMcpService
+
+        with tempfile.TemporaryDirectory() as td:
+            lock_path = Path(td) / "desktop_writer.lock"
+            lock_a = DesktopWriterLock(lock_path)
+            lock_b = DesktopWriterLock(lock_path)
+            with lock_a.acquire("task_a"):
+                with self.assertRaises(DesktopBusyError):
+                    with lock_b.acquire("task_b"):
+                        pass
+            with lock_b.acquire("task_b"):
+                pass
+
+            # Service method returns desktop_busy cleanly when another lock holder owns the file.
+            svc = BobPilotMcpService(state_root=Path(td))
+            win = DesktopWindowInfo(
+                hwnd=555,
+                title="Notepad",
+                process_name="notepad.exe",
+                pid=999,
+                left=0,
+                top=0,
+                right=800,
+                bottom=600,
+                is_minimized=False,
+                is_foreground=True,
+            )
+            with lock_b.acquire("external"):
+                with patch("bob_pilot.mcp_server.server.get_window_info", return_value=win):
+                    res = svc.desktop_focus_window(hwnd=555)
+            self.assertFalse(res["ok"])
+            self.assertEqual(res["status"], "desktop_busy")
+
+    def test_resource_mode_profiles_and_soft_degrade(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        from bob_pilot.mcp_server.server import BobPilotMcpService
+
+        with tempfile.TemporaryDirectory() as td:
+            svc = BobPilotMcpService(state_root=Path(td))
+            svc.set_modes(resource_mode="eco")
+            eco = svc.get_resource_profile()
+            self.assertEqual(eco["tier"], "eco")
+            self.assertEqual(eco["max_long_edge"], 1024)
+            self.assertEqual(eco["keep_last_screenshots"], 1)
+            self.assertEqual(eco["max_turns"], 10)
+            self.assertTrue(eco["prune_tools"])
+
+            svc.set_modes(resource_mode="balanced")
+            bal = svc.get_resource_profile()
+            self.assertEqual(bal["tier"], "balanced")
+            self.assertEqual(bal["max_long_edge"], 1440)
+            self.assertEqual(bal["keep_last_screenshots"], 2)
+            self.assertEqual(bal["max_turns"], 16)
+
+            svc.set_modes(resource_mode="live")
+            live = svc.get_resource_profile()
+            self.assertEqual(live["tier"], "live")
+            self.assertEqual(live["max_long_edge"], 1600)
+            self.assertEqual(live["post_action_wait_s"], 0.18)
+
+            degraded = svc.get_resource_profile(degraded=True)
+            self.assertEqual(degraded["tier"], "eco")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -27,7 +27,7 @@ from bob_pilot.executor.desktop_actuator import (
     show_tutor_overlay,
 )
 from bob_pilot.executor.web_executor import WebExecutor
-from bob_pilot.host.safety import KillSwitch, default_foreground_probe
+from bob_pilot.host.safety import DesktopBusyError, DesktopWriterLock, KillSwitch, default_foreground_probe
 from bob_pilot.perception.browser_session import BrowserSessionManager, SessionState
 from bob_pilot.perception.desktop_vision import (
     FrameDiffTracker,
@@ -158,6 +158,7 @@ class BobPilotMcpService:
         )
         self.action_gate = ActionGate(policy=policy_data, budget_ledger=self.budget_ledger)
         self.kill_switch = KillSwitch(state_path=self.state_root / "kill_switch.json")
+        self.desktop_writer_lock = DesktopWriterLock(self.state_root / "desktop_writer.lock")
         self.audit_logger = AuditLogger(self.state_root / "logs" / "audit.jsonl")
         self.session = BrowserSessionManager(self.state_root)
         self.web_executor = WebExecutor(
@@ -198,6 +199,36 @@ class BobPilotMcpService:
             if rm in {"eco", "balanced", "live"}:
                 self.resource_mode = rm
         return self.get_modes()
+
+    def get_resource_profile(self, *, degraded: bool = False) -> dict[str, Any]:
+        """Return concrete execution budgets driven by resource_mode (forced to eco on soft degrade)."""
+        tier = "eco" if degraded else self.resource_mode
+        if tier == "eco":
+            return {
+                "tier": "eco",
+                "max_long_edge": 1024,
+                "keep_last_screenshots": 1,
+                "max_turns": 10,
+                "post_action_wait_s": 0.35,
+                "prune_tools": True,
+            }
+        if tier == "live":
+            return {
+                "tier": "live",
+                "max_long_edge": 1600,
+                "keep_last_screenshots": 2,
+                "max_turns": 24 if self.control_mode == "auto" else 20,
+                "post_action_wait_s": 0.18,
+                "prune_tools": False,
+            }
+        return {
+            "tier": "balanced",
+            "max_long_edge": 1440,
+            "keep_last_screenshots": 2,
+            "max_turns": 16,
+            "post_action_wait_s": 0.30,
+            "prune_tools": False,
+        }
 
     def start_new_task(self) -> None:
         """Reset per-task step/time/cost bounds without closing the browser or clearing cookies."""
@@ -669,7 +700,15 @@ class BobPilotMcpService:
         if not decision.allowed:
             self.audit_logger.record("desktop_focus_denied", hwnd=win.hwnd, rule_id=decision.rule_id)
             return {"ok": False, "status": "denied", "message": decision.reason}
-        res = focus_desktop_window(win.hwnd)
+        try:
+            with self.desktop_writer_lock.acquire("desktop_focus_window"):
+                res = focus_desktop_window(win.hwnd)
+        except DesktopBusyError:
+            return {
+                "ok": False,
+                "status": "desktop_busy",
+                "message": "另一个 BobPilot 任务正在操控桌面，已避免并发抢夺鼠标。请稍后重试。",
+            }
         self.audit_logger.record("desktop_focus_window", hwnd=win.hwnd, ok=res.get("ok"), process=win.process_name)
         return res
 
@@ -678,11 +717,12 @@ class BobPilotMcpService:
         *,
         hwnd: int | None = None,
         focus_first: bool = True,
-        max_long_edge: int = 1600,
+        max_long_edge: int | None = None,
     ) -> dict[str, Any]:
         """Capture a window (or current foreground window if hwnd is None) into memory."""
         if self.kill_switch.is_triggered:
             return {"ok": False, "status": "emergency_stopped", "message": self.kill_switch.reason}
+        edge = int(max_long_edge) if max_long_edge is not None else int(self.get_resource_profile()["max_long_edge"])
         if hwnd is not None and focus_first:
             fres = self.desktop_focus_window(hwnd=int(hwnd))
             if not fres.get("ok"):
@@ -711,7 +751,7 @@ class BobPilotMcpService:
                 "message": "Target window is not foreground; pass focus_first=true or bring it to front",
             }
         with stealth_hud_for_capture():
-            frame = capture_region_png(bbox=win.bbox, max_long_edge=max_long_edge)
+            frame = capture_region_png(bbox=win.bbox, max_long_edge=edge)
         self._last_desktop_capture = (win, frame.png_bytes)
         self.audit_logger.record(
             "desktop_capture_window",
@@ -803,43 +843,53 @@ class BobPilotMcpService:
                 "message": "已在目标位置显示高亮框指引（未自动点击）。",
                 "guided_px": [px, py],
             }
-        if not win.is_foreground:
-            fres = focus_desktop_window(win.hwnd)
-            if not fres.get("ok"):
-                return fres
-            win = get_window_info(win.hwnd) or win
-        pre_png: bytes = b""
-        pre_hash = ""
+        prof = self.get_resource_profile()
+        edge = int(prof["max_long_edge"])
         try:
-            pre_png, pre_hash, _, _ = self._capture_for_verify(win.hwnd, max_long_edge=1600)
-        except Exception:
-            pass
-        res = self.desktop_actuator.move_and_click(
-            win.hwnd,
-            win.bbox,
-            x_norm,
-            y_norm,
-            double_click=double_click,
-        )
-        new_fg: DesktopWindowInfo | None = None
-        diff_dist: int | None = None
-        roi_changed: bool | None = None
-        if res.get("ok"):
-            time.sleep(0.35)
-            new_fg = get_window_info(None)
-            try:
-                post_png, post_hash, _bbox, post_win = self._capture_for_verify(
-                    new_fg.hwnd if new_fg else win.hwnd, max_long_edge=1600
+            with self.desktop_writer_lock.acquire("desktop_view_click"):
+                if not win.is_foreground:
+                    fres = focus_desktop_window(win.hwnd)
+                    if not fres.get("ok"):
+                        return fres
+                    win = get_window_info(win.hwnd) or win
+                pre_png: bytes = b""
+                pre_hash = ""
+                try:
+                    pre_png, pre_hash, _, _ = self._capture_for_verify(win.hwnd, max_long_edge=edge)
+                except Exception:
+                    pass
+                res = self.desktop_actuator.move_and_click(
+                    win.hwnd,
+                    win.bbox,
+                    x_norm,
+                    y_norm,
+                    double_click=double_click,
                 )
-                self._last_action_capture_png = post_png
-                if post_win is not None:
-                    self._last_desktop_capture = (post_win, post_png)
-                if pre_hash:
-                    diff_dist = hamming_distance_hex(pre_hash, post_hash)
-                if pre_png:
-                    roi_changed = _compute_roi_changed(pre_png, post_png, x_norm, y_norm)
-            except Exception:
-                pass
+                new_fg: DesktopWindowInfo | None = None
+                diff_dist: int | None = None
+                roi_changed: bool | None = None
+                if res.get("ok"):
+                    time.sleep(float(prof["post_action_wait_s"]))
+                    new_fg = get_window_info(None)
+                    try:
+                        post_png, post_hash, _bbox, post_win = self._capture_for_verify(
+                            new_fg.hwnd if new_fg else win.hwnd, max_long_edge=edge
+                        )
+                        self._last_action_capture_png = post_png
+                        if post_win is not None:
+                            self._last_desktop_capture = (post_win, post_png)
+                        if pre_hash:
+                            diff_dist = hamming_distance_hex(pre_hash, post_hash)
+                        if pre_png:
+                            roi_changed = _compute_roi_changed(pre_png, post_png, x_norm, y_norm)
+                    except Exception:
+                        pass
+        except DesktopBusyError:
+            return {
+                "ok": False,
+                "status": "desktop_busy",
+                "message": "另一个 BobPilot 任务正在操控桌面，已避免并发抢夺鼠标。请稍后重试。",
+            }
         self.audit_logger.record(
             "desktop_view_click",
             hwnd=win.hwnd,
@@ -859,10 +909,11 @@ class BobPilotMcpService:
             out_res["post_capture_attached"] = self._last_action_capture_png is not None
         return out_res
 
-    def desktop_capture_screen(self, *, max_long_edge: int = 1600) -> dict[str, Any]:
+    def desktop_capture_screen(self, *, max_long_edge: int | None = None) -> dict[str, Any]:
         """Capture the full virtual desktop screen into memory (0..1000 screen coords)."""
         if self.kill_switch.is_triggered:
             return {"ok": False, "status": "emergency_stopped", "message": self.kill_switch.reason}
+        edge = int(max_long_edge) if max_long_edge is not None else int(self.get_resource_profile()["max_long_edge"])
         fg = default_foreground_probe()
         if fg.is_elevated:
             self.audit_logger.record("desktop_capture_screen_denied", rule_id="foreground_elevated")
@@ -881,7 +932,7 @@ class BobPilotMcpService:
             return {"ok": False, "status": "denied", "message": decision.reason}
         rect = get_virtual_screen_rect()
         with stealth_hud_for_capture():
-            frame = capture_region_png(bbox=rect, max_long_edge=max_long_edge)
+            frame = capture_region_png(bbox=rect, max_long_edge=edge)
         self._last_screen_capture = (rect, frame.png_bytes, frame.phash_hex)
         self._last_action_capture_png = frame.png_bytes
         self.audit_logger.record(
@@ -1018,48 +1069,58 @@ class BobPilotMcpService:
                 "guided_px": [px, py],
             }
 
-        if win is not None and not win.is_foreground:
-            fres = focus_desktop_window(win.hwnd)
-            if not fres.get("ok"):
-                return fres
-            win = get_window_info(win.hwnd) or win
-            rect = win.bbox
-
-        pre_png: bytes = b""
-        pre_hash = ""
+        prof = self.get_resource_profile()
+        edge = int(prof["max_long_edge"])
         try:
-            pre_png, pre_hash, _, _ = self._capture_for_verify(target_hwnd if target_hwnd else None, max_long_edge=1600)
-        except Exception:
-            pass
+            with self.desktop_writer_lock.acquire("desktop_click"):
+                if win is not None and not win.is_foreground:
+                    fres = focus_desktop_window(win.hwnd)
+                    if not fres.get("ok"):
+                        return fres
+                    win = get_window_info(win.hwnd) or win
+                    rect = win.bbox
 
-        res = self.desktop_actuator.move_and_click(
-            target_hwnd,
-            rect,
-            x_norm,
-            y_norm,
-            button=btn,
-            double_click=double_click,
-        )
-        new_fg: DesktopWindowInfo | None = None
-        diff_dist: int | None = None
-        roi_changed: bool | None = None
-        if res.get("ok"):
-            time.sleep(0.35)
-            new_fg = get_window_info(None)
-            try:
-                cap_hwnd = target_hwnd if target_hwnd else None
-                post_png, post_hash, post_bbox, post_win = self._capture_for_verify(cap_hwnd, max_long_edge=1600)
-                self._last_action_capture_png = post_png
-                if cap_hwnd and post_win is not None:
-                    self._last_desktop_capture = (post_win, post_png)
-                else:
-                    self._last_screen_capture = (post_bbox, post_png, post_hash)
-                if pre_hash:
-                    diff_dist = hamming_distance_hex(pre_hash, post_hash)
-                if pre_png:
-                    roi_changed = _compute_roi_changed(pre_png, post_png, x_norm, y_norm)
-            except Exception:
-                pass
+                pre_png: bytes = b""
+                pre_hash = ""
+                try:
+                    pre_png, pre_hash, _, _ = self._capture_for_verify(target_hwnd if target_hwnd else None, max_long_edge=edge)
+                except Exception:
+                    pass
+
+                res = self.desktop_actuator.move_and_click(
+                    target_hwnd,
+                    rect,
+                    x_norm,
+                    y_norm,
+                    button=btn,
+                    double_click=double_click,
+                )
+                new_fg: DesktopWindowInfo | None = None
+                diff_dist: int | None = None
+                roi_changed: bool | None = None
+                if res.get("ok"):
+                    time.sleep(float(prof["post_action_wait_s"]))
+                    new_fg = get_window_info(None)
+                    try:
+                        cap_hwnd = target_hwnd if target_hwnd else None
+                        post_png, post_hash, post_bbox, post_win = self._capture_for_verify(cap_hwnd, max_long_edge=edge)
+                        self._last_action_capture_png = post_png
+                        if cap_hwnd and post_win is not None:
+                            self._last_desktop_capture = (post_win, post_png)
+                        else:
+                            self._last_screen_capture = (post_bbox, post_png, post_hash)
+                        if pre_hash:
+                            diff_dist = hamming_distance_hex(pre_hash, post_hash)
+                        if pre_png:
+                            roi_changed = _compute_roi_changed(pre_png, post_png, x_norm, y_norm)
+                    except Exception:
+                        pass
+        except DesktopBusyError:
+            return {
+                "ok": False,
+                "status": "desktop_busy",
+                "message": "另一个 BobPilot 任务正在操控桌面，已避免并发抢夺鼠标。请稍后重试。",
+            }
         self.audit_logger.record(
             "desktop_click",
             hwnd=target_hwnd,
@@ -1112,41 +1173,50 @@ class BobPilotMcpService:
                 return {"ok": False, "status": "denied", "message": decision.reason}
             target_hwnd = win.hwnd
             rect = win.bbox
-            if not win.is_foreground:
-                fres = focus_desktop_window(win.hwnd)
-                if not fres.get("ok"):
-                    return fres
-                win = get_window_info(win.hwnd) or win
-                rect = win.bbox
         else:
             rect = get_virtual_screen_rect()
             px, py = norm_to_screen_pixel(rect, x1_norm, y1_norm)
             ok_target, deny_res = self._check_screen_target_allowed("desktop_drag", px=px, py=py)
             if not ok_target:
                 return deny_res or {"ok": False, "status": "denied", "message": "Denied by ActionGate"}
-
-        pre_hash = ""
+        prof = self.get_resource_profile()
+        edge = int(prof["max_long_edge"])
         try:
-            _, pre_hash, _, _ = self._capture_for_verify(target_hwnd if target_hwnd else None, max_long_edge=1600)
-        except Exception:
-            pass
-        res = self.desktop_actuator.drag_between(target_hwnd, rect, x1_norm, y1_norm, x2_norm, y2_norm)
-        diff_dist: int | None = None
-        if res.get("ok"):
-            time.sleep(0.3)
-            try:
-                post_png, post_hash, post_bbox, post_win = self._capture_for_verify(
-                    target_hwnd if target_hwnd else None, max_long_edge=1600
-                )
-                self._last_action_capture_png = post_png
-                if target_hwnd and post_win is not None:
-                    self._last_desktop_capture = (post_win, post_png)
-                else:
-                    self._last_screen_capture = (post_bbox, post_png, post_hash)
-                if pre_hash:
-                    diff_dist = hamming_distance_hex(pre_hash, post_hash)
-            except Exception:
-                pass
+            with self.desktop_writer_lock.acquire("desktop_drag"):
+                if win is not None and not win.is_foreground:
+                    fres = focus_desktop_window(win.hwnd)
+                    if not fres.get("ok"):
+                        return fres
+                    win = get_window_info(win.hwnd) or win
+                    rect = win.bbox
+                pre_hash = ""
+                try:
+                    _, pre_hash, _, _ = self._capture_for_verify(target_hwnd if target_hwnd else None, max_long_edge=edge)
+                except Exception:
+                    pass
+                res = self.desktop_actuator.drag_between(target_hwnd, rect, x1_norm, y1_norm, x2_norm, y2_norm)
+                diff_dist: int | None = None
+                if res.get("ok"):
+                    time.sleep(float(prof["post_action_wait_s"]))
+                    try:
+                        post_png, post_hash, post_bbox, post_win = self._capture_for_verify(
+                            target_hwnd if target_hwnd else None, max_long_edge=edge
+                        )
+                        self._last_action_capture_png = post_png
+                        if target_hwnd and post_win is not None:
+                            self._last_desktop_capture = (post_win, post_png)
+                        else:
+                            self._last_screen_capture = (post_bbox, post_png, post_hash)
+                        if pre_hash:
+                            diff_dist = hamming_distance_hex(pre_hash, post_hash)
+                    except Exception:
+                        pass
+        except DesktopBusyError:
+            return {
+                "ok": False,
+                "status": "desktop_busy",
+                "message": "另一个 BobPilot 任务正在操控桌面，已避免并发抢夺鼠标。请稍后重试。",
+            }
         self.audit_logger.record("desktop_drag", hwnd=target_hwnd, ok=res.get("ok"), diff_distance=diff_dist)
         if diff_dist is not None:
             res["diff_distance"] = diff_dist
@@ -1180,29 +1250,39 @@ class BobPilotMcpService:
         if not decision.allowed:
             self.audit_logger.record("desktop_type_denied", hwnd=win.hwnd, rule_id=decision.rule_id)
             return {"ok": False, "status": "denied", "message": decision.reason}
-        if not win.is_foreground:
-            fres = focus_desktop_window(win.hwnd)
-            if not fres.get("ok"):
-                return fres
-            win = get_window_info(win.hwnd) or win
-        pre_hash = ""
+        prof = self.get_resource_profile()
+        edge = int(prof["max_long_edge"])
         try:
-            _, pre_hash, _, _ = self._capture_for_verify(win.hwnd, max_long_edge=1600)
-        except Exception:
-            pass
-        res = self.desktop_actuator.type_text(text, target_hwnd=win.hwnd, press_enter=press_enter)
-        diff_dist: int | None = None
-        if res.get("ok"):
-            time.sleep(0.3)
-            try:
-                post_png, post_hash, _, post_win = self._capture_for_verify(win.hwnd, max_long_edge=1600)
-                self._last_action_capture_png = post_png
-                if post_win is not None:
-                    self._last_desktop_capture = (post_win, post_png)
-                if pre_hash:
-                    diff_dist = hamming_distance_hex(pre_hash, post_hash)
-            except Exception:
-                pass
+            with self.desktop_writer_lock.acquire("desktop_type"):
+                if not win.is_foreground:
+                    fres = focus_desktop_window(win.hwnd)
+                    if not fres.get("ok"):
+                        return fres
+                    win = get_window_info(win.hwnd) or win
+                pre_hash = ""
+                try:
+                    _, pre_hash, _, _ = self._capture_for_verify(win.hwnd, max_long_edge=edge)
+                except Exception:
+                    pass
+                res = self.desktop_actuator.type_text(text, target_hwnd=win.hwnd, press_enter=press_enter)
+                diff_dist: int | None = None
+                if res.get("ok"):
+                    time.sleep(float(prof["post_action_wait_s"]))
+                    try:
+                        post_png, post_hash, _, post_win = self._capture_for_verify(win.hwnd, max_long_edge=edge)
+                        self._last_action_capture_png = post_png
+                        if post_win is not None:
+                            self._last_desktop_capture = (post_win, post_png)
+                        if pre_hash:
+                            diff_dist = hamming_distance_hex(pre_hash, post_hash)
+                    except Exception:
+                        pass
+        except DesktopBusyError:
+            return {
+                "ok": False,
+                "status": "desktop_busy",
+                "message": "另一个 BobPilot 任务正在操控桌面，已避免并发抢夺鼠标。请稍后重试。",
+            }
         self.audit_logger.record(
             "desktop_type",
             hwnd=win.hwnd,
@@ -1241,27 +1321,37 @@ class BobPilotMcpService:
             if not decision.allowed:
                 self.audit_logger.record("desktop_hotkey_denied", hwnd=win.hwnd, rule_id=decision.rule_id)
                 return {"ok": False, "status": "denied", "message": decision.reason}
-            if hwnd is not None and not win.is_foreground:
-                fres = focus_desktop_window(win.hwnd)
-                if not fres.get("ok"):
-                    return fres
-        pre_hash = ""
+        prof = self.get_resource_profile()
+        edge = int(prof["max_long_edge"])
         try:
-            _, pre_hash, _, _ = self._capture_for_verify(hwnd, max_long_edge=1600)
-        except Exception:
-            pass
-        res = self.desktop_actuator.press_hotkey(keys, target_hwnd=int(hwnd) if hwnd is not None else None)
-        diff_dist: int | None = None
-        if res.get("ok"):
-            time.sleep(0.45)
-            try:
-                post_png, post_hash, post_bbox, _ = self._capture_for_verify(None, max_long_edge=1600)
-                self._last_action_capture_png = post_png
-                self._last_screen_capture = (post_bbox, post_png, post_hash)
-                if pre_hash:
-                    diff_dist = hamming_distance_hex(pre_hash, post_hash)
-            except Exception:
-                pass
+            with self.desktop_writer_lock.acquire("desktop_hotkey"):
+                if win is not None and hwnd is not None and not win.is_foreground:
+                    fres = focus_desktop_window(win.hwnd)
+                    if not fres.get("ok"):
+                        return fres
+                pre_hash = ""
+                try:
+                    _, pre_hash, _, _ = self._capture_for_verify(hwnd, max_long_edge=edge)
+                except Exception:
+                    pass
+                res = self.desktop_actuator.press_hotkey(keys, target_hwnd=int(hwnd) if hwnd is not None else None)
+                diff_dist: int | None = None
+                if res.get("ok"):
+                    time.sleep(float(prof["post_action_wait_s"]) + 0.1)
+                    try:
+                        post_png, post_hash, post_bbox, _ = self._capture_for_verify(None, max_long_edge=edge)
+                        self._last_action_capture_png = post_png
+                        self._last_screen_capture = (post_bbox, post_png, post_hash)
+                        if pre_hash:
+                            diff_dist = hamming_distance_hex(pre_hash, post_hash)
+                    except Exception:
+                        pass
+        except DesktopBusyError:
+            return {
+                "ok": False,
+                "status": "desktop_busy",
+                "message": "另一个 BobPilot 任务正在操控桌面，已避免并发抢夺鼠标。请稍后重试。",
+            }
         self.audit_logger.record("desktop_hotkey", keys=keys, ok=res.get("ok"), status=res.get("status"))
         if diff_dist is not None:
             res["diff_distance"] = diff_dist
@@ -1296,12 +1386,20 @@ class BobPilotMcpService:
         )
         if not decision.allowed:
             return {"ok": False, "status": "denied", "message": decision.reason}
-        if not win.is_foreground:
-            fres = focus_desktop_window(win.hwnd)
-            if not fres.get("ok"):
-                return fres
-            win = get_window_info(win.hwnd) or win
-        res = self.desktop_actuator.scroll_at(win.hwnd, win.bbox, dy, x_norm=x_norm, y_norm=y_norm)
+        try:
+            with self.desktop_writer_lock.acquire("desktop_scroll"):
+                if not win.is_foreground:
+                    fres = focus_desktop_window(win.hwnd)
+                    if not fres.get("ok"):
+                        return fres
+                    win = get_window_info(win.hwnd) or win
+                res = self.desktop_actuator.scroll_at(win.hwnd, win.bbox, dy, x_norm=x_norm, y_norm=y_norm)
+        except DesktopBusyError:
+            return {
+                "ok": False,
+                "status": "desktop_busy",
+                "message": "另一个 BobPilot 任务正在操控桌面，已避免并发抢夺鼠标。请稍后重试。",
+            }
         self.audit_logger.record("desktop_scroll", hwnd=win.hwnd, dy=int(dy), ok=res.get("ok"))
         return res
 
@@ -1323,7 +1421,15 @@ class BobPilotMcpService:
         )
         if not decision.allowed:
             return {"ok": False, "status": "denied", "message": decision.reason}
-        res = self.desktop_actuator.press_escape(target_hwnd=int(hwnd) if hwnd is not None else None)
+        try:
+            with self.desktop_writer_lock.acquire("desktop_press_escape"):
+                res = self.desktop_actuator.press_escape(target_hwnd=int(hwnd) if hwnd is not None else None)
+        except DesktopBusyError:
+            return {
+                "ok": False,
+                "status": "desktop_busy",
+                "message": "另一个 BobPilot 任务正在操控桌面，已避免并发抢夺鼠标。请稍后重试。",
+            }
         self.audit_logger.record("desktop_press_escape", hwnd=hwnd, ok=res.get("ok"))
         return res
 

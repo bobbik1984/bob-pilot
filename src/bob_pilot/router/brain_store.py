@@ -24,7 +24,7 @@ from urllib.parse import urlparse
 
 from bob_pilot.perception.desktop_vision import downscale_image
 from bob_pilot.security.audit import sanitize_text
-from bob_pilot.security.policy import BudgetLedger
+from bob_pilot.security.policy import BudgetLedger, TaskBudgetState
 
 BRAIN_PRESETS: dict[str, dict[str, Any]] = {
     "openai": {
@@ -377,13 +377,14 @@ class BrainClient:
         image_png_bytes: bytes | None = None,
         estimated_cost_usd: float = 0.005,
         max_long_edge: int = 1280,
+        task_state: TaskBudgetState | None = None,
         timeout: float = 90.0,
     ) -> dict[str, Any]:
         cfg = self.store.load()
         if not cfg.api_key:
             return {"ok": False, "error": "No API key configured for the selected Brain provider"}
 
-        allowed, _degrade, reason = self.budget_ledger.check(estimated_cost_usd)
+        allowed, degrade, reason = self.budget_ledger.check(estimated_cost_usd, task_state=task_state)
         if not allowed:
             return {"ok": False, "error": f"Blocked by budget guard: {reason}"}
 
@@ -456,6 +457,7 @@ class BrainClient:
                 "provider": cfg.provider,
                 "model": cfg.model,
                 "cost_usd": billed_cost,
+                "budget_degraded": bool(degrade),
                 "usage": {
                     "prompt_tokens": prompt_toks,
                     "completion_tokens": comp_toks,

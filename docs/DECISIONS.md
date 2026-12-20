@@ -83,3 +83,12 @@
      - **任务生命周期与诚实完成契约**：每次新 `agent_loop.run()` 重置任务步数/耗时预算，空闲过期后的 `browser_open` 自动刷新（活动任务 `steps > 0` 严禁重置）；LLM 返回后二次校验 `cancel_event` 与 `KillSwitch`；工具失败且模型空回复严禁伪造 `"已完成。"`；单轮最多执行 1 个状态变更动作（强制先观察后行动）；连续 3 次目标区域及全屏无变化硬中止（`loop_halted`）。
      - **同尺度验证与局部 ROI 差分**：操作前后验证截图统一使用 `max_long_edge=1600` 消除尺度错配误报，并新增目标坐标 `48×48` ROI 像素差分（`roi_changed`）；`desktop_vision` 复用单例 `dxcam` 消除重复创建日志噪声。
   2. **P1（归入 `todo.md` 持续推进）**：落实三档 `resource_mode` 调度、独立对话接入配方工具、多轮短期任务状态承接与 HITL 自动续跑、桌面单写者锁、以及 10 个固定回归验收场景。
+
+## BP-D-011：P6.8 闭环竞品审计遗留项（资源三档、独立配方、多轮/HITL 续跑、桌面单写者锁）
+- **状态**：Accepted（2026-12-20）
+- **背景**：在 P6.7 完成 HUD 零卡死与 P0 信任加固后，将 `references/2026-12-20-bobpilot-competitive-analysis.md` 中的 4 项工程遗留闭环落地，并归档新锐 Rust 竞品 `lymvista/DeskDive`（MIT/Apache-2.0）。
+- **结论**：
+  1. **跨进程 `DesktopWriterLock`**：在 `state_root/desktop_writer.lock` 上以非阻塞 OS 文件锁（Windows `msvcrt.locking` / POSIX `flock`）保护全部物理桌面写/焦/滚/按键操作，并发冲突返回 `desktop_busy`，避免 UI 与 MCP 抢鼠标。
+  2. **`resource_mode` 三档真实调度**：`eco`（`1024px`、保留 1 张历史图、上限 10 轮、启用按意图工具裁剪）、`balanced`（`1440px`、保留 2 张、16 轮）、`live`（`1600px`、保留 2 张、20–24 轮、更短动作等待）；`BudgetLedger` 触发软降级时自动切入 `eco` 且前后验证图保持同尺度。
+  3. **独立对话接入配方工具**：将 `recipe_list` / `recipe_replay` 纳入 `StandaloneAgentLoop` 工具表。
+  4. **多轮短期上下文与 HITL 原任务续跑**：保留最多 6 轮纯文本历史（绝不存图）并提供 `POST /api/chat/reset`；暂停等待人工接管时记录 `_pending_hitl_task`，前端点击「我已完成，继续执行」携带 `continue_task: true` 自动重读现场并续跑剩余目标。

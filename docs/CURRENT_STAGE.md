@@ -1,6 +1,6 @@
 # BobPilot — 当前阶段与施工合同（CURRENT_STAGE）
 
-> **当前阶段**：**P0–P6.7 全部交付（HUD 零卡死架构修复 + P0 信任与验证加固包）**
+> **当前阶段**：**P0–P6.8 全部交付（资源三档真实调度 + 独立对话配方 + 多轮与 HITL 续跑 + 跨进程桌面单写者锁 + DeskDive 归档）**
 
 ## 1. 已完成里程碑
 
@@ -37,6 +37,11 @@
   - `host/safety.py` + `mcp_server/server.py`：`KillSwitch` 跨进程原子落盘同步；集中式 `_check_control_mode()` 全通道强制（封堵只看/指引写网页草稿与配方重放）；验证截图统一 `1600` 同尺度并新增目标 `48×48` ROI 像素差分（`roi_changed`）
   - `perception/desktop_vision.py`：复用单例 `dxcam` 消除重复实例日志噪声
   - `runtime/agent_loop.py`：新任务/空闲过期自动重置预算（严禁中途重置）、LLM 返回后二次取消校验、诚实完成契约（绝不把工具失败+空回复报为 `"已完成。"`）、单轮单写先观察后行动、连续 3 次无变化硬中止（`loop_halted`）及动态模式系统提示词
+- `[x]` **P6.8（闭环竞品审计遗留项 + DeskDive 竞品归档，见 `BP-D-011`）**：
+  - `host/safety.py` + `mcp_server/server.py`：新增跨进程 `DesktopWriterLock`（OS 非阻塞文件锁保护物理桌面写/焦/滚/按键）；新增 `get_resource_profile()` 驱动 `eco`/`balanced`/`live` 截图尺度、动作等待与历史保留（同尺度验证不变）
+  - `router/brain_store.py` + `runtime/agent_loop.py`：`BrainClient` 传递 `task_state` 并回传 `budget_degraded` 软降级信号；独立对话接入 `recipe_list` / `recipe_replay`、`eco` 档按意图工具裁剪、6 轮纯文本短期历史与 HITL `continue_after_hitl()` 自动续跑
+  - `ui/server.py` + `ui/static/hud.html`：新增 `POST /api/chat/reset`，HITL 恢复按钮传 `continue_task: true` 自动续跑并展示回复/步骤/审批卡
+  - `references/2026-12-20-bobpilot-competitive-analysis.md`：补充归档 `lymvista/DeskDive`（MIT/Apache-2.0，纯 Rust 单二进制、Named Pipes + `runtime.lock`、Gemini 4 Live）
 
 ## 2. 立即体验
 

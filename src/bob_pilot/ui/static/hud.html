@@ -1033,8 +1033,13 @@
         btn.style.marginTop = "8px";
         btn.textContent = t("resumeBtn");
         btn.onclick = async () => {
-          const r = await api("/api/actions/hitl-resume", "POST", {});
-          await showReply({ ok: r.ok, reply: r.ok ? "已恢复执行。" : `恢复失败: ${r.message}` });
+          const r = await api("/api/actions/hitl-resume", "POST", { continue_task: true });
+          await showReply({
+            ok: r.ok,
+            reply: r.reply || (r.ok ? "已恢复执行。" : `恢复失败: ${r.message}`),
+            tool_events: r.tool_events,
+            approval_card: r.approval_card,
+          });
         };
         body.appendChild(btn);
       }

@@ -319,3 +319,17 @@ OpenAI 在 [发布说明](https://openai.com/index/meet-skydive/) 中于 2026-12
 BobPilot 已经有做这件事需要的大部分基础构件。**最优先的产品承诺是，用户说“只看”就不改，用户说“停”就不再动作，助手说“办好了”就能交代如何确认。** 先用网页查阅、桌面指引和微信只读这三类任务兑现承诺，再把速度、成本和适用范围一点点做大。
 
 研究范围以 [项目愿景](../docs/PROJECT_VISION.md)、[架构](../docs/ARCHITECTURE.md)、[功能验收](../docs/FEATURES.md)、[路线](../docs/DEVELOPMENT_ROUTE.md)、[决策](../docs/DECISIONS.md)、[当前阶段](../docs/CURRENT_STAGE.md) 和固定提交为基础。项目阶段文档、结构化进度和历史证据的时间点不同，均未作为独立的日常可用性证明。外部资料按 2026-12-20 查阅，仓库主分支会变化。未进行商业竞品同机跑分、真实模型费用复核或五天实测。本报告提出的改动和试验参数均待评审。
+
+---
+
+## 补充归档（2026-12-20）：`lymvista/DeskDive`
+
+- **项目地址**：[lymvista/DeskDive](https://github.com/lymvista/DeskDive)（`deskdive.org`，**MIT OR Apache-2.0** 双协议，已迭代至 `v0.3`–`v0.4`）。
+- **核心架构亮点**：
+  - **~17 MB 纯 Rust 单二进制**：零 Electron/Chromium/WebView2 壳，原生透明穿透浮层（截屏隐身）与 `--hud-scale` HiDPI 适配。
+  - **常驻守护进程与单写者锁**：Windows 端采用 **SID 锁定的 Named Pipes + `runtime.lock`**，防止 CLI / TUI / MCP 并发抢占鼠标。
+  - **5 角色路由（`Speech` / `Brain` / `Decide` / `Motor` / `Verify`）**：支持 **Gemini 4 Live WebSocket**（帧合并 + 有序延迟取消）、DeepSeek、Ollama 及任意 OpenAI 兼容接口。
+  - **物理安全门禁**：**Calm Guard**（物理鼠标/键盘干预立即暂停）、双击 `Esc` 急停（~10ms）、高危点击强制本机 **Confirm 按钮**（MCP 无法绕过）。
+- **对 BobPilot 的借鉴定位**：
+  - **不替代 BobPilot**：DeskDive 无独立无头后台网页快读、无微信 PC 4.0 / 飞书专门风控隔离、无跨进程美元预算硬熔断。
+  - **直接吸收**：单写者锁机制已先行在 P6.8 落地为跨进程 `DesktopWriterLock`；其纯 Rust 单二进制 + Win32 原生透明浮层 + Gemini 4 Live 帧合并是 BobPilot 下一阶段二进制化演进的直接参考标杆。
