@@ -95,14 +95,23 @@ fn start_console_listener(state_root: PathBuf) -> Result<ConsoleHandle, String> 
     Ok(ConsoleHandle { port, token })
 }
 
-/// Computes a centered desktop rectangle `(x, y, w, h)` clamped to the primary screen.
-pub fn compute_centered_console_rect(screen_w: i32, screen_h: i32) -> (i32, i32, i32, i32) {
-    let w = 880.min((screen_w - 40).max(640));
-    let h = 680.min((screen_h - 60).max(480));
+/// Computes a DPI-aware centered desktop rectangle `(x, y, w, h)` clamped to the primary screen.
+pub fn compute_centered_console_rect(screen_w: i32, screen_h: i32, scale: f32) -> (i32, i32, i32, i32) {
+    let s = scale.clamp(1.0, 2.5);
+    let target_w = (960.0 * s).round() as i32;
+    let target_h = (840.0 * s).round() as i32;
+    let w = target_w.min((screen_w - 48).max(720));
+    let h = target_h.min((screen_h - 64).max(560));
     let x = ((screen_w - w) / 2).max(16);
     let y = ((screen_h - h) / 2).max(16);
     (x, y, w, h)
 }
+
+const WM_WIN_CMD: u32 = 0x8000 + 88;
+const WIN_CMD_DRAG: usize = 1;
+const WIN_CMD_MINIMIZE: usize = 2;
+const WIN_CMD_TOGGLE_MAX: usize = 3;
+const WIN_CMD_CLOSE: usize = 4;
 
 #[cfg(windows)]
 static CONSOLE_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
@@ -176,11 +185,35 @@ mod win32_native {
     use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
     use windows_sys::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, VK_LBUTTON};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW, LoadCursorW,
-        PostQuitMessage, RegisterClassW, SetForegroundWindow, ShowWindow, TranslateMessage,
-        IDC_ARROW, MSG, SW_SHOW, WM_DESTROY, WM_SIZE, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW,
+        GetSystemMetrics, GetWindowRect, IsZoomed, LoadCursorW, PostMessageW, PostQuitMessage,
+        RegisterClassW, SendMessageW, SetForegroundWindow, ShowWindow, TranslateMessage,
+        HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP,
+        HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, MSG, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SW_MAXIMIZE,
+        SW_MINIMIZE, SW_RESTORE, SW_SHOW, WM_CLOSE, WM_DESTROY, WM_NCCALCSIZE, WM_NCHITTEST,
+        WM_NCLBUTTONDOWN, WM_SIZE, WNDCLASSW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP,
+        WS_SYSMENU, WS_THICKFRAME,
     };
+
+    #[repr(C)]
+    struct DwmMargins {
+        cx_left: i32,
+        cx_right: i32,
+        cy_top: i32,
+        cy_bottom: i32,
+    }
+
+    #[repr(C)]
+    struct NcCalcSizeParams {
+        rgrc: [RECT; 3],
+        lppos: *mut std::ffi::c_void,
+    }
+
+    extern "system" {
+        fn DwmExtendFrameIntoClientArea(hwnd: HWND, margins: *const DwmMargins) -> i32;
+    }
 
     thread_local! {
         static CONTROLLER: RefCell<Option<ICoreWebView2Controller>> = const { RefCell::new(None) };
@@ -190,21 +223,90 @@ mod win32_native {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
+    unsafe fn apply_wv_bounds(hwnd: HWND, ctrl: &ICoreWebView2Controller) {
+        let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        GetClientRect(hwnd, &mut rc);
+        let rim = if IsZoomed(hwnd) != 0 { 0 } else { 4 };
+        let _ = ctrl.SetBounds(WinRect {
+            left: rim,
+            top: rim,
+            right: (rc.right - rim).max(1),
+            bottom: (rc.bottom - rim).max(1),
+        });
+    }
+
     unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         match msg {
+            WM_NCCALCSIZE => {
+                if wparam != 0 && IsZoomed(hwnd) != 0 {
+                    let params = &mut *(lparam as *mut NcCalcSizeParams);
+                    let pad = GetSystemMetrics(SM_CXSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+                    params.rgrc[0].left += pad;
+                    params.rgrc[0].top += pad;
+                    params.rgrc[0].right -= pad;
+                    params.rgrc[0].bottom -= pad;
+                }
+                0
+            }
+            WM_NCHITTEST => {
+                if IsZoomed(hwnd) == 0 {
+                    let px = (lparam & 0xFFFF) as i16 as i32;
+                    let py = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                    let mut wr = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                    GetWindowRect(hwnd, &mut wr);
+                    let edge = 7;
+                    let left = px < wr.left + edge;
+                    let right = px >= wr.right - edge;
+                    let top = py < wr.top + edge;
+                    let bottom = py >= wr.bottom - edge;
+                    let hit = match (left, right, top, bottom) {
+                        (true, _, true, _) => HTTOPLEFT,
+                        (_, true, true, _) => HTTOPRIGHT,
+                        (true, _, _, true) => HTBOTTOMLEFT,
+                        (_, true, _, true) => HTBOTTOMRIGHT,
+                        (true, _, _, _) => HTLEFT,
+                        (_, true, _, _) => HTRIGHT,
+                        (_, _, true, _) => HTTOP,
+                        (_, _, _, true) => HTBOTTOM,
+                        _ => HTCLIENT,
+                    };
+                    if hit != HTCLIENT {
+                        return hit as LRESULT;
+                    }
+                }
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
             WM_SIZE => {
-                let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-                GetClientRect(hwnd, &mut rc);
                 CONTROLLER.with(|cell| {
                     if let Some(ctrl) = cell.borrow().as_ref() {
-                        let _ = ctrl.SetBounds(WinRect {
-                            left: 0,
-                            top: 0,
-                            right: rc.right.max(1),
-                            bottom: rc.bottom.max(1),
-                        });
+                        apply_wv_bounds(hwnd, ctrl);
                     }
                 });
+                0
+            }
+            m if m == WM_WIN_CMD => {
+                match wparam {
+                    WIN_CMD_DRAG => {
+                        if (GetAsyncKeyState(VK_LBUTTON as i32) as u16 & 0x8000) != 0 {
+                            ReleaseCapture();
+                            SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
+                        }
+                    }
+                    WIN_CMD_MINIMIZE => {
+                        ShowWindow(hwnd, SW_MINIMIZE);
+                    }
+                    WIN_CMD_TOGGLE_MAX => {
+                        if IsZoomed(hwnd) != 0 {
+                            ShowWindow(hwnd, SW_RESTORE);
+                        } else {
+                            ShowWindow(hwnd, SW_MAXIMIZE);
+                        }
+                    }
+                    WIN_CMD_CLOSE => {
+                        PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                    }
+                    _ => {}
+                }
                 0
             }
             WM_DESTROY => {
@@ -229,7 +331,7 @@ mod win32_native {
         let is_dark = prefs.theme != "light";
         let bg_colorref: u32 = if is_dark { 0x0A0A0A } else { 0xFAFAFA };
         let m = crate::win32_desktop::get_screen_metrics();
-        let (x, y, w, h) = compute_centered_console_rect(m.primary_width, m.primary_height);
+        let (x, y, w, h) = compute_centered_console_rect(m.primary_width, m.primary_height, m.scale);
 
         let user_data_dir = state_root.join("console_webview_data");
         let _ = std::fs::create_dir_all(&user_data_dir);
@@ -255,11 +357,12 @@ mod win32_native {
             };
             RegisterClassW(&wc);
 
+            let style = WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU;
             let hwnd = CreateWindowExW(
                 0,
                 cls.as_ptr(),
                 title.as_ptr(),
-                WS_OVERLAPPEDWINDOW,
+                style,
                 x, y, w, h,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
@@ -273,11 +376,11 @@ mod win32_native {
             }
             CONSOLE_HWND.store(hwnd as isize, Ordering::Relaxed);
 
-            // Win11 dark titlebar (DWMWA_USE_IMMERSIVE_DARK_MODE = 20) & rounded corners (33)
-            let dark_val: i32 = if is_dark { 1 } else { 0 };
-            let _ = DwmSetWindowAttribute(hwnd, 20, &dark_val as *const _ as *const _, 4);
+            // Win11 rounded corners (33) & subtle DWM drop shadow (zero native titlebar).
             let corner_pref: i32 = 2;
             let _ = DwmSetWindowAttribute(hwnd, 33, &corner_pref as *const _ as *const _, 4);
+            let margins = DwmMargins { cx_left: 1, cx_right: 1, cy_top: 1, cy_bottom: 1 };
+            let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
 
             ShowWindow(hwnd, SW_SHOW);
             SetForegroundWindow(hwnd);
@@ -344,14 +447,7 @@ mod win32_native {
                 }
             };
 
-            let mut rc = RECT { left: 0, top: 0, right: w, bottom: h };
-            GetClientRect(hwnd, &mut rc);
-            let _ = ctrl.SetBounds(WinRect {
-                left: 0,
-                top: 0,
-                right: rc.right.max(1),
-                bottom: rc.bottom.max(1),
-            });
+            apply_wv_bounds(hwnd, &ctrl);
             let _ = ctrl.SetIsVisible(true);
 
             if let Ok(wv) = ctrl.CoreWebView2() {
@@ -673,6 +769,24 @@ fn handle_connection(stream: &mut TcpStream, state_root: &Path, port: u16, token
             Ok(()) => write_json(stream, 200, &json!({ "ok": true, "chat_turns": 0 })),
             Err(e) => write_json(stream, 400, &json!({ "ok": false, "error": e })),
         },
+        ("POST", "/api/window") => {
+            let action = body_json.get("action").and_then(|v| v.as_str()).unwrap_or("");
+            let code = match action {
+                "drag" => WIN_CMD_DRAG,
+                "minimize" => WIN_CMD_MINIMIZE,
+                "maximize" => WIN_CMD_TOGGLE_MAX,
+                "close" => WIN_CMD_CLOSE,
+                _ => 0,
+            };
+            #[cfg(windows)]
+            if code != 0 && is_console_window_open() {
+                let h = CONSOLE_HWND.load(Ordering::Relaxed) as windows_sys::Win32::Foundation::HWND;
+                unsafe {
+                    windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(h, WM_WIN_CMD, code, 0);
+                }
+            }
+            write_json(stream, 200, &json!({ "ok": code != 0 }));
+        }
         _ => write_json(stream, 404, &json!({ "ok": false, "error": "not_found" })),
     }
 }
@@ -692,12 +806,15 @@ mod tests {
 
     #[test]
     fn centered_console_rect_clamps_to_screen() {
-        let (x, y, w, h) = compute_centered_console_rect(1920, 1080);
-        assert_eq!((w, h), (880, 680));
-        assert_eq!(x, 520);
-        assert_eq!(y, 200);
-        let (sx, sy, sw, sh) = compute_centered_console_rect(800, 600);
-        assert_eq!((sw, sh), (760, 540));
+        let (x, y, w, h) = compute_centered_console_rect(1920, 1080, 1.0);
+        assert_eq!((w, h), (960, 840));
+        assert_eq!(x, 480);
+        assert_eq!(y, 120);
+        let (hx, hy, hw, hh) = compute_centered_console_rect(2560, 1600, 1.5);
+        assert_eq!((hw, hh), (1440, 1260));
+        assert!(hx > 0 && hy > 0);
+        let (sx, sy, sw, sh) = compute_centered_console_rect(800, 600, 1.0);
+        assert_eq!((sw, sh), (752, 560));
         assert!(sx >= 16 && sy >= 16);
     }
 
