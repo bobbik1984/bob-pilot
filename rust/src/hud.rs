@@ -1,5 +1,5 @@
-//! Pure Win32 per-pixel alpha Spinning Fibonacci Orb HUD with hover-revealed
-//! Stop (■) & Close (×) buttons + docked glass single-pill input + rounded reply card
+//! Pure Win32 per-pixel alpha Spinning Fibonacci Orb HUD with top-right hover-only
+//! Close (×) badge + SDF anti-aliased glass single-pill input + rounded reply card
 //! (zero WebView2, zero Electron, zero click fall-through, Win10 & Win11 compatible).
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -10,39 +10,36 @@ pub enum OrbState {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-pub struct SideBtnRender {
+pub struct CloseBtnRender {
     pub alpha: f32,
-    pub stop_hovered: bool,
-    pub close_hovered: bool,
-    pub is_stopped: bool,
+    pub hovered: bool,
 }
 
-/// Pure geometry helper: returns `(stop_circle, close_circle)` where each tuple is `(cx, cy, r)`.
-pub fn orb_side_buttons(
-    stage_w: u32,
-    stage_h: u32,
-    orb_size: u32,
-    scale: f32,
-) -> ((f32, f32, f32), (f32, f32, f32)) {
-    let cx = stage_w as f32 / 2.0;
-    let cy = stage_h as f32 / 2.0;
+/// Pure geometry helper: orb center `(cx, cy)` inside `(stage_w, stage_h)`.
+pub fn orb_center(stage_w: u32, stage_h: u32, orb_size: u32) -> (f32, f32) {
+    let top_pad = stage_h.saturating_sub(orb_size) as f32;
+    (stage_w as f32 / 2.0, top_pad + orb_size as f32 / 2.0)
+}
+
+/// Pure geometry helper: returns `(close_cx, close_cy, btn_r)` for the small close (×) badge
+/// floating at the top-right shoulder of the Fibonacci orb.
+pub fn orb_close_button(stage_w: u32, stage_h: u32, orb_size: u32, scale: f32) -> (f32, f32, f32) {
+    let s = scale.max(0.8);
+    let (cx, cy) = orb_center(stage_w, stage_h, orb_size);
     let base_r = orb_size as f32 * 0.40;
-    let btn_r = (12.0 * scale.max(0.8)).round().max(9.0);
-    let gap = 10.0 * scale.max(0.8);
-    let offset = base_r + gap + btn_r;
-    ((cx - offset, cy, btn_r), (cx + offset, cy, btn_r))
+    let btn_r = (8.5 * s).round().max(7.0);
+    let close_cx = cx + base_r * 0.90 + btn_r * 0.35;
+    let close_cy = cy - base_r * 0.78;
+    (close_cx, close_cy, btn_r)
 }
 
-/// Pure geometry helper: returns `(left, top, right, bottom)` for the circular send/stop button
-/// inside `input_hwnd`.
-pub fn send_btn_rect(input_w: i32, input_h: i32, scale: f32) -> (i32, i32, i32, i32) {
-    let d = (28.0 * scale.max(0.8)).round() as i32;
-    let pad_r = (7.0 * scale.max(0.8)).round() as i32;
-    let right = (input_w - pad_r).max(d);
-    let left = (right - d).max(0);
-    let top = ((input_h - d) / 2).max(0);
-    let bottom = (top + d).min(input_h);
-    (left, top, right, bottom)
+/// Pure geometry helper: returns `(cx, cy, r)` for the circular send/stop button
+/// mathematically concentric with the pill's right semicircular cap.
+pub fn send_btn_circle(input_w: i32, input_h: i32, scale: f32) -> (f32, f32, f32) {
+    let cap_r = input_h as f32 / 2.0;
+    let inset = (6.0 * scale.max(0.8)).round();
+    let r = (cap_r - inset).max(6.0);
+    (input_w as f32 - cap_r, cap_r, r)
 }
 
 /// Pure geometry helper: returns `(copy_rect, close_rect)` inside `reply_hwnd` header.
@@ -164,10 +161,140 @@ fn draw_side_button(
     }
 }
 
+/// Pure software SDF anti-aliased BGRA renderer for the capsule input pill,
+/// its smooth border, and the mathematically centered concentric circular `↑` / `■` button.
+#[allow(clippy::too_many_arguments)]
+pub fn render_input_pill(
+    buf: &mut [u8],
+    w: u32,
+    h: u32,
+    scale: f32,
+    dark_mode: bool,
+    active: bool,
+    is_stop: bool,
+    has_text: bool,
+    btn_hovered: bool,
+) {
+    let wi = w as usize;
+    let hi = h as usize;
+    if buf.len() < wi * hi * 4 || wi == 0 || hi == 0 {
+        return;
+    }
+    let s = scale.max(0.8);
+    let (bg_r, bg_g, bg_b) = if dark_mode {
+        (24.0f32, 30.0f32, 42.0f32)
+    } else {
+        (248.0f32, 250.0f32, 253.0f32)
+    };
+    let (bd_r, bd_g, bd_b) = if active {
+        if dark_mode { (96.0, 165.0, 250.0) } else { (59.0, 130.0, 246.0) }
+    } else if dark_mode {
+        (78.0, 92.0, 118.0)
+    } else {
+        (176.0, 189.0, 210.0)
+    };
+    let (btn_r_col, btn_g_col, btn_b_col, glyph_r, glyph_g, glyph_b) = if is_stop {
+        if btn_hovered {
+            (239.0, 83.0, 80.0, 255.0, 255.0, 255.0)
+        } else {
+            (220.0, 68.0, 68.0, 255.0, 255.0, 255.0)
+        }
+    } else if has_text || btn_hovered {
+        if btn_hovered {
+            (96.0, 165.0, 250.0, 255.0, 255.0, 255.0)
+        } else {
+            (59.0, 130.0, 246.0, 255.0, 255.0, 255.0)
+        }
+    } else if dark_mode {
+        (44.0, 54.0, 72.0, 203.0, 213.0, 225.0)
+    } else {
+        (226.0, 232.0, 240.0, 51.0, 65.0, 85.0)
+    };
+
+    let wf = w as f32;
+    let hf = h as f32;
+    let cap_r = hf / 2.0;
+    let cy = cap_r;
+    let seg_x0 = cap_r;
+    let seg_x1 = (wf - cap_r).max(seg_x0);
+    let border_w = if active { 1.6 * s.min(1.5) } else { 1.1 };
+    let border_mid = cap_r - 1.25 - border_w * 0.5;
+    let (bcx, bcy, br) = send_btn_circle(w as i32, h as i32, scale);
+
+    // Stop rounded-square glyph geometry (centered at bcx, bcy)
+    let sq_half = br * 0.32;
+    let sq_round = (br * 0.10).max(0.8);
+
+    // Up-arrow glyph geometry (centered at bcx, bcy)
+    let arrow_half_h = br * 0.42;
+    let arrow_wing = br * 0.30;
+    let arrow_stroke = (1.15 * s).clamp(1.0, 2.2);
+
+    for py in 0..hi {
+        let fy = py as f32 + 0.5;
+        for px in 0..wi {
+            let fx = px as f32 + 0.5;
+            let mut r = bg_r;
+            let mut g = bg_g;
+            let mut b = bg_b;
+
+            // Smooth capsule border stroke using exact capsule SDF
+            let qx = fx.clamp(seg_x0, seg_x1);
+            let cap_dist = ((fx - qx).powi(2) + (fy - cy).powi(2)).sqrt();
+            let ring_dist = (cap_dist - border_mid).abs() - border_w * 0.5;
+            let bd_cov = (0.55 - ring_dist).clamp(0.0, 1.0);
+            if bd_cov > 0.0 {
+                let inv = 1.0 - bd_cov;
+                r = bd_r * bd_cov + r * inv;
+                g = bd_g * bd_cov + g * inv;
+                b = bd_b * bd_cov + b * inv;
+            }
+
+            // Concentric circular button with analytical SDF AA
+            let bdist = ((fx - bcx).powi(2) + (fy - bcy).powi(2)).sqrt();
+            if bdist <= br + 1.5 {
+                let btn_cov = (br + 0.5 - bdist).clamp(0.0, 1.0);
+                if btn_cov > 0.0 {
+                    let inv = 1.0 - btn_cov;
+                    r = btn_r_col * btn_cov + r * inv;
+                    g = btn_g_col * btn_cov + g * inv;
+                    b = btn_b_col * btn_cov + b * inv;
+                }
+
+                // Centered vector glyph
+                let g_cov = if is_stop {
+                    let dx = (fx - bcx).abs() - (sq_half - sq_round);
+                    let dy = (fy - bcy).abs() - (sq_half - sq_round);
+                    let sd = dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - sq_round;
+                    (0.55 - sd).clamp(0.0, 1.0)
+                } else {
+                    let top_y = bcy - arrow_half_h;
+                    let bot_y = bcy + arrow_half_h;
+                    let d_stem = dist_to_segment(fx, fy, bcx, top_y + 0.4, bcx, bot_y);
+                    let d_left = dist_to_segment(fx, fy, bcx - arrow_wing, top_y + arrow_wing, bcx, top_y);
+                    let d_right = dist_to_segment(fx, fy, bcx + arrow_wing, top_y + arrow_wing, bcx, top_y);
+                    let d = d_stem.min(d_left).min(d_right);
+                    (arrow_stroke * 0.6 + 0.55 - d).clamp(0.0, 1.0)
+                };
+                if g_cov > 0.0 {
+                    let inv = 1.0 - g_cov;
+                    r = glyph_r * g_cov + r * inv;
+                    g = glyph_g * g_cov + g * inv;
+                    b = glyph_b * g_cov + b * inv;
+                }
+            }
+
+            let idx = (py * wi + px) * 4;
+            buf[idx] = b.round().clamp(0.0, 255.0) as u8;
+            buf[idx + 1] = g.round().clamp(0.0, 255.0) as u8;
+            buf[idx + 2] = r.round().clamp(0.0, 255.0) as u8;
+            buf[idx + 3] = 255;
+        }
+    }
+}
+
 /// Pure software premultiplied-BGRA renderer for the 64-dot 3D Fibonacci sphere centered in
-/// `(stage_w, stage_h)` plus optional hover-revealed Stop (■) and Close (×) flanking circles.
-/// Fills a nearly-invisible circular hit-test disc (alpha=2) inside the orb radius so clicks
-/// and drags hitting gaps between dots NEVER fall through, while side areas stay alpha=0 when hidden.
+/// `(stage_w, stage_h)` plus optional hover-only small Close (×) badge at its top-right shoulder.
 pub fn render_orb_frame(
     buf: &mut [u8],
     stage_w: u32,
@@ -178,7 +305,7 @@ pub fn render_orb_frame(
     state: OrbState,
     poke_gain: f32,
     dark_mode: bool,
-    side_btns: SideBtnRender,
+    close_btn: CloseBtnRender,
 ) {
     let w = stage_w as usize;
     let h = stage_h as usize;
@@ -187,12 +314,11 @@ pub fn render_orb_frame(
     }
     buf.fill(0);
 
-    let cx = stage_w as f32 / 2.0;
-    let cy = stage_h as f32 / 2.0;
+    let (cx, cy) = orb_center(stage_w, stage_h, orb_size);
     let base_r = orb_size as f32 * 0.40;
     let hit_r2 = (base_r * 1.12).powi(2);
 
-    // Circular hit-test mask inside orb radius only (side wings stay alpha=0 click-through).
+    // Circular hit-test mask inside orb radius only (outer regions stay alpha=0 click-through).
     for py in 0..h {
         let dy = py as f32 - cy;
         for px in 0..w {
@@ -286,31 +412,16 @@ pub fn render_orb_frame(
         }
     }
 
-    if side_btns.alpha > 0.02 {
-        let ((sx, sy, sr), (kx, ky, kr)) = orb_side_buttons(stage_w, stage_h, orb_size, scale);
-        let (stop_bg, stop_border, stop_glyph) = if side_btns.is_stopped {
-            if side_btns.stop_hovered {
-                ((235.0, 82.0, 82.0), (255.0, 148.0, 148.0), (255.0, 255.0, 255.0))
-            } else {
-                ((212.0, 66.0, 66.0), (244.0, 124.0, 120.0), (255.0, 255.0, 255.0))
-            }
-        } else if side_btns.stop_hovered {
-            ((216.0, 74.0, 74.0), (252.0, 140.0, 140.0), (255.0, 255.0, 255.0))
+    if close_btn.alpha > 0.02 {
+        let (kx, ky, kr) = orb_close_button(stage_w, stage_h, orb_size, scale);
+        let (close_bg, close_border, close_glyph) = if close_btn.hovered {
+            ((220.0, 68.0, 68.0), (255.0, 148.0, 148.0), (255.0, 255.0, 255.0))
         } else if dark_mode {
             ((36.0, 44.0, 58.0), (96.0, 112.0, 138.0), (226.0, 232.0, 240.0))
         } else {
             ((245.0, 248.0, 253.0), (176.0, 189.0, 210.0), (51.0, 65.0, 85.0))
         };
-        let (close_bg, close_border, close_glyph) = if side_btns.close_hovered {
-            ((216.0, 74.0, 74.0), (252.0, 140.0, 140.0), (255.0, 255.0, 255.0))
-        } else if dark_mode {
-            ((36.0, 44.0, 58.0), (96.0, 112.0, 138.0), (226.0, 232.0, 240.0))
-        } else {
-            ((245.0, 248.0, 253.0), (176.0, 189.0, 210.0), (51.0, 65.0, 85.0))
-        };
-
-        draw_side_button(buf, w, h, sx, sy, sr, side_btns.alpha, stop_bg, stop_border, stop_glyph, true);
-        draw_side_button(buf, w, h, kx, ky, kr, side_btns.alpha, close_bg, close_border, close_glyph, false);
+        draw_side_button(buf, w, h, kx, ky, kr, close_btn.alpha, close_bg, close_border, close_glyph, false);
     }
 }
 
@@ -331,13 +442,13 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
     use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
     use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
     use windows_sys::Win32::Graphics::Gdi::{
-        BeginPaint, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreatePen,
-        CreateRoundRectRgn, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, Ellipse, EndPaint,
+        BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreatePen,
+        CreateRoundRectRgn, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint,
         FillRect, GetDC, GetStockObject, InvalidateRect, LineTo, MoveToEx, ReleaseDC, RoundRect,
         SelectObject, SetBkColor, SetBkMode, SetTextColor, SetWindowRgn, UpdateWindow,
         AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
         CLEARTYPE_QUALITY, DIB_RGB_COLORS, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
-        DT_SINGLELINE, DT_VCENTER, HBRUSH, HDC, HFONT, NULL_BRUSH, PAINTSTRUCT, PS_SOLID,
+        DT_SINGLELINE, DT_VCENTER, HBRUSH, HDC, HFONT, NULL_BRUSH, PAINTSTRUCT, PS_SOLID, SRCCOPY,
         TRANSPARENT,
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -386,13 +497,6 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
     const CMD_TOGGLE_THEME: usize = 305;
     const CMD_EXIT: usize = 399;
 
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    enum PressedSideBtn {
-        None,
-        Stop,
-        Close,
-    }
-
     enum HudUiEvent {
         Progress { seq: u64, text: String },
         Finished { seq: u64, reply: AgentReply },
@@ -424,9 +528,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         drag_moved: bool,
         drag_down_pt: POINT,
         drag_win_pt: POINT,
-        pressed_side_btn: PressedSideBtn,
-        side_btn_alpha: f32,
-        stop_hovered: bool,
+        close_btn_pressed: bool,
+        close_btn_alpha: f32,
         close_hovered: bool,
         input_active: bool,
         send_hovered: bool,
@@ -558,33 +661,6 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         }
     }
 
-    unsafe fn layout_docked_windows(st: &HudState) {
-        SetWindowPos(
-            st.orb_hwnd,
-            HWND_TOPMOST,
-            st.orb_x,
-            st.orb_y,
-            st.stage_w as i32,
-            st.stage_h as i32,
-            SWP_NOACTIVATE,
-        );
-
-        let gap = (6.0 * st.scale).round() as i32;
-        let orb_cx = st.orb_x + (st.stage_w as i32) / 2;
-        let in_x = (orb_cx - st.input_w / 2).clamp(12, (st.screen_w - st.input_w - 12).max(12));
-        let in_y = (st.orb_y + st.stage_h as i32 + gap).clamp(12, (st.screen_h - st.input_h - 12).max(12));
-        SetWindowPos(st.input_hwnd, HWND_TOPMOST, in_x, in_y, st.input_w, st.input_h, SWP_NOACTIVATE);
-
-        let rp_x = (orb_cx - st.reply_w / 2).clamp(12, (st.screen_w - st.reply_w - 12).max(12));
-        let below_y = in_y + st.input_h + gap;
-        let rp_y = if below_y + st.reply_h <= st.screen_h - 16 {
-            below_y
-        } else {
-            (st.orb_y - st.reply_h - gap).max(12)
-        };
-        SetWindowPos(st.reply_hwnd, HWND_TOPMOST, rp_x, rp_y, st.reply_w, st.reply_h, SWP_NOACTIVATE);
-    }
-
     unsafe fn refresh_theme_brushes(st: &mut HudState) {
         if !st.bg_brush.is_null() {
             DeleteObject(st.bg_brush);
@@ -607,11 +683,6 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         InvalidateRect(st.reply_meta_hwnd, std::ptr::null(), 1);
         InvalidateRect(st.reply_edit_hwnd, std::ptr::null(), 1);
         InvalidateRect(st.reply_steps_hwnd, std::ptr::null(), 1);
-    }
-
-    unsafe fn sync_input_controls(st: &HudState) {
-        InvalidateRect(st.edit_hwnd, std::ptr::null(), 1);
-        InvalidateRect(st.input_hwnd, std::ptr::null(), 0);
     }
 
     unsafe fn submit_prompt(prompt: String) {
@@ -707,11 +778,9 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             orb_state,
             poke_gain,
             st.dark_mode,
-            SideBtnRender {
-                alpha: st.side_btn_alpha,
-                stop_hovered: st.stop_hovered,
-                close_hovered: st.close_hovered,
-                is_stopped: st.is_stopped,
+            CloseBtnRender {
+                alpha: st.close_btn_alpha,
+                hovered: st.close_hovered,
             },
         );
 
@@ -902,79 +971,54 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 let hdc = BeginPaint(hwnd, &mut ps);
                 let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
                 GetClientRect(hwnd, &mut rc);
-                HUD_STATE.with(|cell| {
-                    let Ok(b) = cell.try_borrow() else { return; };
-                    let Some(st) = b.as_ref() else { return; };
-
-                    FillRect(hdc, &rc, st.bg_brush);
-
-                    let border_col = if st.input_active {
-                        if st.dark_mode { rgb(96, 165, 250) } else { rgb(59, 130, 246) }
-                    } else if st.dark_mode {
-                        rgb(78, 92, 118)
-                    } else {
-                        rgb(176, 189, 210)
-                    };
-                    let border_w = if st.input_active { 2 } else { 1 };
-                    let pen = CreatePen(PS_SOLID as i32, border_w, border_col);
-                    let null_br = GetStockObject(NULL_BRUSH as i32);
-                    let old_pen = SelectObject(hdc, pen);
-                    let old_br = SelectObject(hdc, null_br);
-                    let inset = if st.input_active { 1 } else { 0 };
-                    RoundRect(
-                        hdc,
-                        inset,
-                        inset,
-                        rc.right - inset,
-                        rc.bottom - inset,
-                        st.input_h - inset * 2,
-                        st.input_h - inset * 2,
-                    );
-                    SelectObject(hdc, old_br);
-                    SelectObject(hdc, old_pen);
-                    DeleteObject(pen);
-
-                    // Circular send / stop button
+                let w = (rc.right - rc.left).max(0) as u32;
+                let h = (rc.bottom - rc.top).max(0) as u32;
+                let params = HUD_STATE.with(|cell| {
+                    let b = cell.try_borrow().ok()?;
+                    let st = b.as_ref()?;
                     let edit_empty = GetWindowTextLengthW(st.edit_hwnd) == 0;
-                    let is_stop = st.is_working && edit_empty;
-                    let (btn_fill, btn_fg, glyph) = if is_stop {
-                        let fill = if st.send_hovered { rgb(239, 83, 80) } else { rgb(220, 68, 68) };
-                        (fill, rgb(255, 255, 255), "■")
-                    } else if !edit_empty || st.send_hovered {
-                        let fill = if st.send_hovered { rgb(96, 165, 250) } else { rgb(59, 130, 246) };
-                        (fill, rgb(255, 255, 255), "↑")
-                    } else if st.dark_mode {
-                        (rgb(44, 54, 72), rgb(203, 213, 225), "↑")
-                    } else {
-                        (rgb(226, 232, 240), rgb(51, 65, 85), "↑")
-                    };
-
-                    let br = send_btn_rect(st.input_w, st.input_h, st.scale);
-                    let btn_brush = CreateSolidBrush(btn_fill);
-                    let btn_pen = CreatePen(PS_SOLID as i32, 1, btn_fill);
-                    let op = SelectObject(hdc, btn_pen);
-                    let ob = SelectObject(hdc, btn_brush);
-                    Ellipse(hdc, br.0, br.1, br.2, br.3);
-                    SelectObject(hdc, ob);
-                    SelectObject(hdc, op);
-                    DeleteObject(btn_brush);
-                    DeleteObject(btn_pen);
-
-                    let mut text_rc = RECT { left: br.0, top: br.1, right: br.2, bottom: br.3 };
-                    let old_font = SelectObject(hdc, st.font_ui);
-                    SetBkMode(hdc, TRANSPARENT as i32);
-                    SetTextColor(hdc, btn_fg);
-                    let mut gw = wide(glyph);
-                    let gl = gw.len().saturating_sub(1) as i32;
-                    DrawTextW(
-                        hdc,
-                        gw.as_mut_ptr(),
-                        gl,
-                        &mut text_rc,
-                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-                    );
-                    SelectObject(hdc, old_font);
+                    Some((
+                        st.scale,
+                        st.dark_mode,
+                        st.input_active,
+                        st.is_working && edit_empty,
+                        !edit_empty,
+                        st.send_hovered,
+                    ))
                 });
+                if w > 0 && h > 0 {
+                    if let Some((scale, dark_mode, active, is_stop, has_text, btn_hovered)) = params {
+                        let mut buf = vec![0u8; (w * h * 4) as usize];
+                        render_input_pill(&mut buf, w, h, scale, dark_mode, active, is_stop, has_text, btn_hovered);
+                        let mem_dc = CreateCompatibleDC(hdc);
+                        let bmi = BITMAPINFO {
+                            bmiHeader: BITMAPINFOHEADER {
+                                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                                biWidth: w as i32,
+                                biHeight: -(h as i32),
+                                biPlanes: 1,
+                                biBitCount: 32,
+                                biCompression: BI_RGB,
+                                biSizeImage: 0,
+                                biXPelsPerMeter: 0,
+                                biYPelsPerMeter: 0,
+                                biClrUsed: 0,
+                                biClrImportant: 0,
+                            },
+                            bmiColors: [std::mem::zeroed(); 1],
+                        };
+                        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+                        let hbm = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+                        if !hbm.is_null() && !bits.is_null() {
+                            let old = SelectObject(mem_dc, hbm);
+                            std::ptr::copy_nonoverlapping(buf.as_ptr(), bits as *mut u8, buf.len());
+                            BitBlt(hdc, 0, 0, w as i32, h as i32, mem_dc, 0, 0, SRCCOPY);
+                            SelectObject(mem_dc, old);
+                            DeleteObject(hbm);
+                        }
+                        DeleteDC(mem_dc);
+                    }
+                }
                 EndPaint(hwnd, &ps);
                 0
             }
@@ -1010,8 +1054,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 let action = HUD_STATE.with(|cell| {
                     let b = cell.try_borrow().ok()?;
                     let st = b.as_ref()?;
-                    let br = send_btn_rect(st.input_w, st.input_h, st.scale);
-                    if pt_in_tuple(x, y, br) {
+                    let bc = send_btn_circle(st.input_w, st.input_h, st.scale);
+                    if pt_in_circle(x as f32, y as f32, bc) {
                         let len = GetWindowTextLengthW(st.edit_hwnd);
                         let txt = if len > 0 {
                             let mut buf = vec![0u16; (len + 1) as usize];
@@ -1328,26 +1372,31 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                             let mut cur = POINT { x: 0, y: 0 };
                             GetCursorPos(&mut cur);
 
-                            // Side button hover & smooth reveal around orb stage
+                            // Top-right close badge: reveal ONLY while hovering orb (or the badge while fading).
                             let rel_x = (cur.x - st.orb_x) as f32;
                             let rel_y = (cur.y - st.orb_y) as f32;
-                            let in_stage = rel_x >= -6.0
-                                && rel_x <= st.stage_w as f32 + 6.0
-                                && rel_y >= -6.0
-                                && rel_y <= st.stage_h as f32 + 6.0;
-                            let target_alpha = if in_stage || st.is_stopped || st.is_working || st.menu_open {
+                            let (ocx, ocy) = orb_center(st.stage_w, st.stage_h, st.orb_size);
+                            let base_r = st.orb_size as f32 * 0.40;
+                            let dist_orb = ((rel_x - ocx).powi(2) + (rel_y - ocy).powi(2)).sqrt();
+                            let close_c = orb_close_button(st.stage_w, st.stage_h, st.orb_size, st.scale);
+                            let over_close = pt_in_circle(rel_x, rel_y, close_c);
+                            let over_orb = dist_orb <= base_r * 1.18;
+                            let in_corridor = st.close_btn_alpha > 0.05
+                                && rel_x >= ocx
+                                && rel_x <= close_c.0 + close_c.2 + 4.0
+                                && rel_y >= close_c.1 - close_c.2 - 4.0
+                                && rel_y <= ocy;
+                            let target_alpha = if over_orb || (st.close_btn_alpha > 0.05 && (over_close || in_corridor)) {
                                 1.0f32
                             } else {
                                 0.0f32
                             };
-                            if st.side_btn_alpha < target_alpha {
-                                st.side_btn_alpha = (st.side_btn_alpha + 0.18).min(target_alpha);
-                            } else if st.side_btn_alpha > target_alpha {
-                                st.side_btn_alpha = (st.side_btn_alpha - 0.12).max(target_alpha);
+                            if st.close_btn_alpha < target_alpha {
+                                st.close_btn_alpha = (st.close_btn_alpha + 0.22).min(target_alpha);
+                            } else if st.close_btn_alpha > target_alpha {
+                                st.close_btn_alpha = (st.close_btn_alpha - 0.14).max(target_alpha);
                             }
-                            let (stop_c, close_c) = orb_side_buttons(st.stage_w, st.stage_h, st.orb_size, st.scale);
-                            st.stop_hovered = st.side_btn_alpha > 0.15 && pt_in_circle(rel_x, rel_y, stop_c);
-                            st.close_hovered = st.side_btn_alpha > 0.15 && pt_in_circle(rel_x, rel_y, close_c);
+                            st.close_hovered = st.close_btn_alpha > 0.15 && over_close;
 
                             // Input pill resting vs active opacity & send hover
                             if st.input_visible {
@@ -1359,9 +1408,9 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                     && cur.y < in_rc.bottom;
                                 let focused = GetFocus() == st.edit_hwnd;
                                 let next_active = over_input || focused || st.is_working;
-                                let br = send_btn_rect(st.input_w, st.input_h, st.scale);
+                                let bc = send_btn_circle(st.input_w, st.input_h, st.scale);
                                 let next_send_hover = over_input
-                                    && pt_in_tuple(cur.x - in_rc.left, cur.y - in_rc.top, br);
+                                    && pt_in_circle((cur.x - in_rc.left) as f32, (cur.y - in_rc.top) as f32, bc);
                                 let active_changed = next_active != st.input_active;
                                 let hover_changed = next_send_hover != st.send_hovered;
                                 st.input_active = next_active;
@@ -1412,7 +1461,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             }
             WM_SETCURSOR => {
                 let hovered = HUD_STATE.with(|c| {
-                    c.try_borrow().ok().and_then(|b| b.as_ref().map(|s| s.stop_hovered || s.close_hovered)).unwrap_or(false)
+                    c.try_borrow().ok().and_then(|b| b.as_ref().map(|s| s.close_hovered)).unwrap_or(false)
                 });
                 let cur = LoadCursorW(std::ptr::null_mut(), if hovered { IDC_HAND } else { IDC_ARROW });
                 SetCursor(cur);
@@ -1483,18 +1532,13 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     if let Some(st) = cell.borrow_mut().as_mut() {
                         let rel_x = (cur.x - st.orb_x) as f32;
                         let rel_y = (cur.y - st.orb_y) as f32;
-                        let (stop_c, close_c) = orb_side_buttons(st.stage_w, st.stage_h, st.orb_size, st.scale);
-                        if st.side_btn_alpha > 0.15 && pt_in_circle(rel_x, rel_y, stop_c) {
-                            st.pressed_side_btn = PressedSideBtn::Stop;
+                        let close_c = orb_close_button(st.stage_w, st.stage_h, st.orb_size, st.scale);
+                        if st.close_btn_alpha > 0.15 && pt_in_circle(rel_x, rel_y, close_c) {
+                            st.close_btn_pressed = true;
                             st.dragging = false;
                             return;
                         }
-                        if st.side_btn_alpha > 0.15 && pt_in_circle(rel_x, rel_y, close_c) {
-                            st.pressed_side_btn = PressedSideBtn::Close;
-                            st.dragging = false;
-                            return;
-                        }
-                        st.pressed_side_btn = PressedSideBtn::None;
+                        st.close_btn_pressed = false;
                         st.dragging = true;
                         st.drag_moved = false;
                         st.drag_down_pt = cur;
@@ -1543,37 +1587,17 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 let action = HUD_STATE.with(|cell| {
                     let mut b = cell.borrow_mut();
                     let Some(st) = b.as_mut() else { return UpAction::None; };
-                    let pressed = st.pressed_side_btn;
-                    st.pressed_side_btn = PressedSideBtn::None;
+                    let pressed_close = st.close_btn_pressed;
+                    st.close_btn_pressed = false;
                     let rel_x = (cur.x - st.orb_x) as f32;
                     let rel_y = (cur.y - st.orb_y) as f32;
-                    let (stop_c, close_c) = orb_side_buttons(st.stage_w, st.stage_h, st.orb_size, st.scale);
+                    let close_c = orb_close_button(st.stage_w, st.stage_h, st.orb_size, st.scale);
 
-                    match pressed {
-                        PressedSideBtn::Stop => {
-                            if pt_in_circle(rel_x, rel_y, stop_c) {
-                                if st.is_working {
-                                    if let Some(c) = &st.cancel_flag {
-                                        c.store(true, Ordering::Relaxed);
-                                    }
-                                } else if st.is_stopped {
-                                    let _ = st.ks.reset();
-                                    st.is_stopped = false;
-                                } else {
-                                    let _ = st.ks.trigger("hud_stop_btn");
-                                    st.is_stopped = true;
-                                }
-                                paint_orb(st);
-                            }
-                            return UpAction::None;
+                    if pressed_close {
+                        if pt_in_circle(rel_x, rel_y, close_c) {
+                            return UpAction::Quit;
                         }
-                        PressedSideBtn::Close => {
-                            if pt_in_circle(rel_x, rel_y, close_c) {
-                                return UpAction::Quit;
-                            }
-                            return UpAction::None;
-                        }
-                        PressedSideBtn::None => {}
+                        return UpAction::None;
                     }
 
                     let was_drag = st.dragging && st.drag_moved;
@@ -1785,11 +1809,15 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
     let metrics = get_screen_metrics();
     let scale = metrics.scale.max(1.0);
     let orb_size = (84.0 * scale).round().clamp(72.0, 160.0) as u32;
-    let side_pad = (42.0 * scale).round() as u32;
+    let side_pad = (22.0 * scale).round() as u32;
+    let top_pad = (8.0 * scale).round() as u32;
     let stage_w = orb_size + side_pad * 2;
-    let stage_h = orb_size;
+    let stage_h = orb_size + top_pad;
     let input_w = (350.0 * scale).round() as i32;
-    let input_h = (42.0 * scale).round() as i32;
+    let mut input_h = (42.0 * scale).round() as i32;
+    if input_h % 2 != 0 {
+        input_h += 1;
+    }
     let reply_w = (350.0 * scale).round() as i32;
     let reply_h = (250.0 * scale).round() as i32;
 
@@ -1907,10 +1935,10 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             wide("Microsoft YaHei UI").as_ptr(),
         );
 
-        let br = send_btn_rect(input_w, input_h, scale);
+        let (bcx, _, br) = send_btn_circle(input_w, input_h, scale);
         let edit_left = (18.0 * scale).round() as i32;
         let edit_h = (22.0 * scale).round() as i32;
-        let edit_w = (br.0 - edit_left - (10.0 * scale).round() as i32).max(40);
+        let edit_w = ((bcx - br) as i32 - edit_left - (10.0 * scale).round() as i32).max(40);
 
         let edit_hwnd = CreateWindowExW(
             0,
@@ -2013,9 +2041,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             drag_moved: false,
             drag_down_pt: POINT { x: 0, y: 0 },
             drag_win_pt: POINT { x: orb_x, y: orb_y },
-            pressed_side_btn: PressedSideBtn::None,
-            side_btn_alpha: 0.0,
-            stop_hovered: false,
+            close_btn_pressed: false,
+            close_btn_alpha: 0.0,
             close_hovered: false,
             input_active: false,
             send_hovered: false,
@@ -2094,7 +2121,8 @@ mod tests {
 
     #[test]
     fn orb_renderer_draws_dots_and_solid_hit_disc() {
-        let (stage_w, stage_h, orb_size, scale) = (168u32, 84u32, 84u32, 1.0f32);
+        let (stage_w, stage_h, orb_size, scale) = (128u32, 92u32, 84u32, 1.0f32);
+        let (cx, cy) = orb_center(stage_w, stage_h, orb_size);
         let mut buf = vec![0u8; (stage_w * stage_h * 4) as usize];
         render_orb_frame(
             &mut buf,
@@ -2106,24 +2134,25 @@ mod tests {
             OrbState::Think,
             1.0,
             true,
-            SideBtnRender::default(),
+            CloseBtnRender::default(),
         );
         // Center pixel inside orb always has alpha >= 2 so clicks never fall through.
-        let center_a = buf[(42 * stage_w as usize + 84) * 4 + 3];
+        let center_a = buf[((cy as usize) * stage_w as usize + cx as usize) * 4 + 3];
         assert!(center_a >= 2);
-        // Side wing stays strictly transparent when side buttons are hidden.
-        let ((sx, sy, _), (kx, ky, _)) = orb_side_buttons(stage_w, stage_h, orb_size, scale);
-        let stop_a = buf[(sy as usize * stage_w as usize + sx as usize) * 4 + 3];
+        // Close badge area stays strictly transparent when hidden.
+        let (kx, ky, _) = orb_close_button(stage_w, stage_h, orb_size, scale);
         let close_a = buf[(ky as usize * stage_w as usize + kx as usize) * 4 + 3];
-        assert_eq!(stop_a, 0);
         assert_eq!(close_a, 0);
         // Top-left corner stays strictly transparent.
         assert_eq!(buf[3], 0);
     }
 
     #[test]
-    fn side_buttons_render_when_visible() {
-        let (stage_w, stage_h, orb_size, scale) = (252u32, 126u32, 126u32, 1.5f32);
+    fn close_button_is_top_right_and_only_renders_on_hover() {
+        let (stage_w, stage_h, orb_size, scale) = (192u32, 138u32, 126u32, 1.5f32);
+        let (cx, cy) = orb_center(stage_w, stage_h, orb_size);
+        let (kx, ky, _) = orb_close_button(stage_w, stage_h, orb_size, scale);
+        assert!(kx > cx && ky < cy);
         let mut buf = vec![0u8; (stage_w * stage_h * 4) as usize];
         render_orb_frame(
             &mut buf,
@@ -2135,27 +2164,37 @@ mod tests {
             OrbState::Nap,
             1.0,
             true,
-            SideBtnRender {
+            CloseBtnRender {
                 alpha: 1.0,
-                stop_hovered: false,
-                close_hovered: true,
-                is_stopped: false,
+                hovered: true,
             },
         );
-        let ((sx, sy, _), (kx, ky, _)) = orb_side_buttons(stage_w, stage_h, orb_size, scale);
-        let stop_a = buf[(sy as usize * stage_w as usize + sx as usize) * 4 + 3];
         let close_a = buf[(ky as usize * stage_w as usize + kx as usize) * 4 + 3];
-        assert!(stop_a > 100);
         assert!(close_a > 100);
-        assert!(sx > 0.0 && kx < stage_w as f32);
+        // Left side has NO stop button even when close badge is visible.
+        let left_x = (cx - (kx - cx)).max(0.0) as usize;
+        let left_a = buf[(ky as usize * stage_w as usize + left_x) * 4 + 3];
+        assert_eq!(left_a, 0);
     }
 
     #[test]
-    fn send_btn_rect_fits_inside_pill() {
-        let (iw, ih, s) = (525, 63, 1.5f32);
-        let (l, t, r, b) = send_btn_rect(iw, ih, s);
-        assert!(l > 0 && t > 0);
-        assert!(r < iw && b < ih);
-        assert!(r - l >= 36 && b - t >= 36);
+    fn send_btn_circle_is_concentric_and_render_pill_smooth() {
+        let (iw, ih, s) = (525i32, 64i32, 1.5f32);
+        let (bcx, bcy, br) = send_btn_circle(iw, ih, s);
+        let gap_top = bcy - br;
+        let gap_bot = ih as f32 - (bcy + br);
+        let gap_right = iw as f32 - (bcx + br);
+        assert!((gap_top - gap_bot).abs() < 0.01);
+        assert!((gap_top - gap_right).abs() < 0.01);
+
+        let mut buf = vec![0u8; (iw * ih * 4) as usize];
+        render_input_pill(&mut buf, iw as u32, ih as u32, s, true, true, true, false, false);
+        let idx = ((bcy as usize) * iw as usize + bcx as usize) * 4;
+        // Center of stop square glyph is bright white.
+        assert!(buf[idx] > 200 && buf[idx + 1] > 200 && buf[idx + 2] > 200);
+
+        render_input_pill(&mut buf, iw as u32, ih as u32, s, true, true, false, true, false);
+        // Center of send arrow stem is bright white.
+        assert!(buf[idx] > 200 && buf[idx + 1] > 200 && buf[idx + 2] > 200);
     }
 }
