@@ -8,6 +8,7 @@ mod mcp;
 mod safety;
 mod settings_panel;
 mod state;
+mod uia_html;
 mod voice;
 mod win32_desktop;
 

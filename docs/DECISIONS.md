@@ -144,3 +144,18 @@
   6. **P8.2 / P8.3 锁定边界**：
      - **P8.2**：先建 10 道固定评测回归题基座（`W1–W4 / D1–D3 / I1 / C1–C2`），再落地纯 Rust **L2 UIA 伪 HTML**（专用线程池 + `CacheRequest` 批量抓取 + 超时拉黑 60s + 快照新 ID + 边界框 + 质量分自动降级 L3，优先 `Invoke`/`Value` 少抢真实鼠标；**微信 PC 4.0 永久排除 UIA 子树与全局事件**）与 `desktop_zoom_crop` 局部放大镜。
      - **P8.3**：Windows 原生 WinRT OCR（含中文语言包检测，零 OpenCV/RapidOCR）、线上表格**只读 TSV**（带隐私剪贴板标记不入 Win+V，写回走官方 API）、WinHTTP SSE 流式首步提速（严守每轮单写 + 焦点锁 + 差分校验，仅只读工具可并行）。
+
+## BP-D-016：P8.2a 线上表格 L1 批量快路 + P8.2b 纯 Rust L2 UIA 伪 HTML 与局部放大镜
+- **状态**：Accepted（2026-12-20，用户确认「按这个方向，更新一下项目文档（最初远景很关键），然后开始修改」）
+- **背景**：实测填报周例会线上 `<canvas>` 表格（13 项更新）耗时约 15 分钟，根因在于缺少 L1 表格剪贴板 TSV 批读/批量填表工具，导致每格往返云端 LLM 4–5 次；同时常规 Windows 桌面软件仍依赖全图截屏，尚未落地 L2 UIA 伪 HTML 与 L3 `desktop_zoom_crop`。
+- **结论**：
+  1. **P8.2a（L1 线上表格批量快路与 MCP 延迟遥测）**：
+     - 新增 `sheet_read_tsv`（焦点校验 → 可选 `Ctrl+G` 跳转范围或 `Ctrl+A` → `Ctrl+C` → 隐私剪贴板读取 + 行列号摘要 + `duration_ms`）、`sheet_fill_cells`（1–50 格逐格 `KillSwitch`/`Esc`/取消/焦点校验，`Ctrl+G` 或名称框坐标直跳 + 原子剪贴板粘贴 + 回车）及 `desktop_batch`（1–12 步复合桌面批动作）。
+     - 同步暴露为 MCP 工具 `pilot_sheet_read_tsv`、`pilot_sheet_fill_cells`、`pilot_desktop_batch`；三者在 `observe`/`tutor` 模式下统一硬拦截。
+     - MCP `tools/call` 记录 `mcp_tool_call`（含 `duration_ms` 与 `ok`）到 `AuditLogger`（跳过 `pilot_audit_tail` 避免自递归刷屏），用于后续耗时归因。
+  2. **P8.2b（L2 纯 Rust UIA 伪 HTML + L3 局部放大镜）**：
+     - 在 `rust/Cargo.toml` 启用本机已离线缓存的 `windows = "0.61.3"`（仅 `Win32_Foundation`、`Win32_System_Com`、`Win32_UI_Accessibility`），保持 100% 纯 Rust 单二进制、零 OpenCV/RapidOCR/Node/Python 依赖。
+     - 新增 `rust/src/uia_html.rs`：工作线程 `CoInitializeEx(COINIT_MULTITHREADED)` + `CUIAutomation` + `CreateCacheRequest` + `FindAllBuildCache(TreeScope_Descendants, ...)`（上限 400 节点），**500ms 硬超时**与 **60s 慢窗口拉黑**断路器；输出剪枝后的伪 HTML、归一化坐标、`quality_score`（`< 0.35` 自动标记 `recommended_fallback: "L1_sheet_or_L3_vision"`）。
+     - **微信 PC 4.0 / 飞书零 UIA 硬红线**：`is_uia_forbidden_process` 在调用 `CoInitializeEx` 或 `ElementFromHandle` 之前直接拦截 `weixin.exe`、`wechat.exe`、`wechatappex.exe`、`feishu.exe`、`lark.exe`。
+     - 新增 L3 只读放大镜 `desktop_zoom_crop`（MCP 工具 `pilot_desktop_zoom_crop`），支持对归一化矩形区域进行高清局部裁剪返回 PNG。
+     - MCP 工具数由 `23` 扩展至 `28`。

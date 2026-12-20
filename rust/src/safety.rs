@@ -219,6 +219,9 @@ const OBSERVE_BLOCKED: &[&str] = &[
     "desktop_drag",
     "desktop_type",
     "desktop_hotkey",
+    "sheet_read_tsv",
+    "sheet_fill_cells",
+    "desktop_batch",
 ];
 
 const TUTOR_BLOCKED: &[&str] = &[
@@ -237,6 +240,9 @@ const TUTOR_BLOCKED: &[&str] = &[
     "desktop_drag",
     "desktop_type",
     "desktop_hotkey",
+    "sheet_read_tsv",
+    "sheet_fill_cells",
+    "desktop_batch",
 ];
 
 const FORBIDDEN_ACTIONS: &[&str] = &[
@@ -653,15 +659,35 @@ mod tests {
     fn control_mode_blocks_mutating_web_bg_but_allows_snapshot() {
         let mut gate = ActionGate::new();
         gate.control_mode = "observe".into();
-        for tool in ["browser_open_url", "web_bg_open", "web_bg_click", "web_bg_type"] {
+        for tool in [
+            "browser_open_url",
+            "web_bg_open",
+            "web_bg_click",
+            "web_bg_type",
+            "sheet_read_tsv",
+            "sheet_fill_cells",
+            "desktop_batch",
+        ] {
             assert!(gate.check_control_mode(tool).is_some(), "observe should block {tool}");
         }
-        assert!(gate.check_control_mode("web_bg_snapshot").is_none());
+        for tool in ["web_bg_snapshot", "desktop_inspect_html", "desktop_zoom_crop"] {
+            assert!(gate.check_control_mode(tool).is_none(), "observe should allow {tool}");
+        }
 
         gate.control_mode = "tutor".into();
-        for tool in ["browser_open_url", "web_bg_open", "web_bg_click", "web_bg_type"] {
+        for tool in [
+            "browser_open_url",
+            "web_bg_open",
+            "web_bg_click",
+            "web_bg_type",
+            "sheet_read_tsv",
+            "sheet_fill_cells",
+            "desktop_batch",
+        ] {
             assert!(gate.check_control_mode(tool).is_some(), "tutor should block {tool}");
         }
-        assert!(gate.check_control_mode("web_bg_snapshot").is_none());
+        for tool in ["web_bg_snapshot", "desktop_inspect_html", "desktop_zoom_crop"] {
+            assert!(gate.check_control_mode(tool).is_none(), "tutor should allow {tool}");
+        }
     }
 }

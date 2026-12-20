@@ -1,6 +1,6 @@
 # BobPilot — 当前阶段与施工合同（CURRENT_STAGE）
 
-> **当前阶段**：**P0–P6.9 + P7 + P8.1 + P8.1.5–P8.1.8 全部交付（纯 Rust 单二进制 `bob-pilot.exe`：AI 光标/橙球继续/后台 CDP + 实时纠偏 + 表格 TSV 极速通道 + Bob 风格双标签面板 + 原生语音输入）**
+> **当前阶段**：**P0–P6.9 + P7 + P8.1 + P8.2a/P8.2b 全部交付（纯 Rust 单二进制 `bob-pilot.exe`：L1 线上表格批读批填 + L2 UIA 伪 HTML + L3 局部放大镜 + 28 工具 MCP + 延迟遥测）**
 
 ## 1. 已完成里程碑
 
@@ -84,6 +84,11 @@
   - `rust/src/hud.rs`：胶囊输入框发送键左侧新增对称 SDF 矢量麦克风按钮（待机/悬停/红灯聆听/蓝灯识别），转写完成后直接发送（任务运行中自动作为实时纠偏注入）
   - `scripts/build-rs.ps1`：改为 Windows 同目录无损热替换，严禁强杀在线 MCP 会话
   - 单测：**47/47 通过（0 warnings）**
+- `[x]` **P8.2a + P8.2b（`BP-D-016`：L1 线上表格批读批填 + L2 纯 Rust UIA 伪 HTML + L3 放大镜 + MCP 延迟遥测）**：
+  - **P8.2a（L1 快路）**：`rust/src/win32_desktop.rs` 新增 `is_valid_cell_ref` / `excel_col_label` / `summarize_tsv_table` / `paste_text_atomic` / `sheet_read_tsv`（可选 `Ctrl+G` 范围或 `Ctrl+A` → `Ctrl+C` → 隐私剪贴板读取 + 行列摘要 + `duration_ms`）、`sheet_fill_cells`（1–50 格逐格急停/取消/焦点校验 + 名称框或 `Ctrl+G` 跳格 + 原子粘贴回车）及 `desktop_batch`（1–12 步复合桌面批动作）；三者在 `observe`/`tutor` 模式下统一硬拦截。
+  - **P8.2b（L2 UIA 伪 HTML + L3 放大镜）**：`rust/Cargo.toml` 启用本机离线缓存 `windows = "0.61.3"`（仅 `Win32_Foundation`/`Win32_System_Com`/`Win32_UI_Accessibility`）；新增 `rust/src/uia_html.rs`（工作线程 `CoInitializeEx` + `CUIAutomation` + `CreateCacheRequest` + `FindAllBuildCache` 上限 400 节点，500ms 硬超时 + 60s 慢窗口断路器，`quality_score < 0.35` 自动提示降级）；`is_uia_forbidden_process` 在调用任何 COM/UIA 前永久硬拦截 `weixin.exe`/`wechat.exe`/`wechatappex.exe`/`feishu.exe`/`lark.exe`；新增 L3 只读 `capture_zoom_crop_png`（`desktop_zoom_crop`）。
+  - `rust/src/brain.rs` + `rust/src/mcp.rs`：接入 5 个新工具（MCP 工具总数 **`23 → 28`**），更新 `MCP_INSTRUCTIONS` 与 `build_system_prompt()`；MCP `tools/call` 记录 `mcp_tool_call`（含 `duration_ms` 与 `ok`，跳过 `pilot_audit_tail`）到 `AuditLogger`。
+  - 单测：**50/50 通过（0 warnings）**；Release LTO 单二进制 **1.95 MB**（`2,046,464` bytes）
 
 ## 2. 立即体验
 

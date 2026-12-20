@@ -1812,6 +1812,537 @@ pub fn stage_draft_to_clipboard(text: &str) -> Result<Value, String> {
     }))
 }
 
+/// Validates an Excel/KDocs cell reference or range (`A1`, `D12`, `A1:H50`, `AA10:ZZ200`).
+pub fn is_valid_cell_ref(cell_ref: &str) -> bool {
+    let s = cell_ref.trim();
+    if s.is_empty() || s.len() > 32 {
+        return false;
+    }
+    let check_single = |part: &str| -> bool {
+        let mut chars = part.chars().peekable();
+        let mut letters = 0usize;
+        while let Some(&c) = chars.peek() {
+            if c.is_ascii_alphabetic() {
+                letters += 1;
+                if letters > 3 {
+                    return false;
+                }
+                chars.next();
+            } else {
+                break;
+            }
+        }
+        if letters == 0 {
+            return false;
+        }
+        let mut digits = 0usize;
+        for c in chars {
+            if c.is_ascii_digit() {
+                digits += 1;
+                if digits > 6 {
+                    return false;
+                }
+            } else {
+                return false;
+            }
+        }
+        digits > 0
+    };
+    match s.split_once(':') {
+        Some((a, b)) => !a.contains(':') && !b.contains(':') && check_single(a) && check_single(b),
+        None => check_single(s),
+    }
+}
+
+/// Converts a 0-based column index to an Excel column label (`0 -> A`, `25 -> Z`, `26 -> AA`).
+pub fn excel_col_label(col_idx: usize) -> String {
+    let mut n = col_idx + 1;
+    let mut out = Vec::new();
+    while n > 0 {
+        let rem = (n - 1) % 26;
+        out.push((b'A' + rem as u8) as char);
+        n = (n - 1) / 26;
+    }
+    out.into_iter().rev().collect()
+}
+
+/// Produces a compact row/column summary with 1-based row numbers and Excel column letters.
+pub fn summarize_tsv_table(tsv: &str, max_preview_rows: usize) -> Value {
+    let lines: Vec<&str> = tsv.split('\n').map(|l| l.trim_end_matches('\r')).collect();
+    let non_empty_lines: Vec<&str> = if lines.last() == Some(&"") {
+        lines[..lines.len().saturating_sub(1)].to_vec()
+    } else {
+        lines
+    };
+    let row_count = non_empty_lines.len();
+    let col_count = non_empty_lines
+        .iter()
+        .map(|l| l.split('\t').count())
+        .max()
+        .unwrap_or(0);
+    let col_headers: Vec<String> = (0..col_count.min(26)).map(excel_col_label).collect();
+    let cap = max_preview_rows.clamp(1, 100);
+    let mut preview = Vec::with_capacity(row_count.min(cap));
+    for (idx, line) in non_empty_lines.iter().take(cap).enumerate() {
+        let cells: Vec<String> = line
+            .split('\t')
+            .take(26)
+            .map(|c| {
+                let s = c.trim();
+                if s.chars().count() > 80 {
+                    format!("{}…", s.chars().take(80).collect::<String>())
+                } else {
+                    s.to_string()
+                }
+            })
+            .collect();
+        preview.push(json!({
+            "row": idx + 1,
+            "cells": cells,
+        }));
+    }
+    json!({
+        "row_count": row_count,
+        "col_count": col_count,
+        "col_labels": col_headers,
+        "preview_truncated": row_count > cap,
+        "preview_rows": preview,
+    })
+}
+
+#[cfg(windows)]
+fn paste_text_atomic(
+    hwnd: isize,
+    text: &str,
+    press_enter: bool,
+    ks: &KillSwitch,
+    cancel: Option<&AtomicBool>,
+) -> Value {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+
+    if ks.is_triggered() {
+        return json!({ "ok": false, "status": "emergency_stopped" });
+    }
+    if cancel.map(|c| c.load(Ordering::Relaxed)) == Some(true) {
+        return json!({ "ok": false, "status": "cancelled" });
+    }
+    if hwnd != 0 {
+        if is_window_elevated(hwnd) {
+            return json!({
+                "ok": false,
+                "status": "elevated_window_uipi",
+                "message": "目标窗口以管理员权限运行（UIPI 隔离），普通权限的 BobPilot 无法向其输入文字。"
+            });
+        }
+        unsafe {
+            if GetForegroundWindow() as isize != hwnd {
+                return json!({ "ok": false, "status": "focus_lost" });
+            }
+        }
+    }
+    if !text.is_empty() {
+        let clean = if text.trim().is_empty() {
+            text.to_string()
+        } else {
+            text.to_string()
+        };
+        if !clean.trim().is_empty() {
+            if let Err(e) = stage_draft_to_clipboard(&clean) {
+                return json!({ "ok": false, "status": "clipboard_error", "message": e });
+            }
+            let hk = press_hotkey(&["ctrl".into(), "v".into()], Some(hwnd), ks, cancel);
+            if hk.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+                return hk;
+            }
+            mark_agent_input_now();
+            std::thread::sleep(std::time::Duration::from_millis(45));
+        }
+    }
+    if press_enter {
+        send_vk(0x0D, false);
+        std::thread::sleep(std::time::Duration::from_millis(18));
+        send_vk(0x0D, true);
+        mark_agent_input_now();
+    }
+    json!({
+        "ok": true,
+        "status": "ok",
+        "char_count": text.chars().count(),
+        "press_enter": press_enter,
+    })
+}
+
+/// L1 fast-path for online `<canvas>` spreadsheets: focus -> optional `Ctrl+G` range (or `Ctrl+A`)
+/// -> `Ctrl+C` -> privacy-checked clipboard read + row/column summary + `duration_ms`.
+#[cfg(windows)]
+pub fn sheet_read_tsv(
+    hwnd: isize,
+    range: Option<&str>,
+    gate: &ActionGate,
+    ks: &KillSwitch,
+    cancel: Option<&AtomicBool>,
+) -> Value {
+    let t0 = std::time::Instant::now();
+    let info = match get_window_info(Some(hwnd)) {
+        Some(i) => i,
+        None => return json!({ "ok": false, "status": "window_not_found", "message": "找不到目标窗口" }),
+    };
+    if let Some(reason) = gate.is_privacy_blacklisted(&info.process_name, &info.title) {
+        return json!({ "ok": false, "status": "privacy_blacklist", "message": reason });
+    }
+    if let Some(r) = range {
+        let rt = r.trim();
+        if !rt.is_empty() && !is_valid_cell_ref(rt) {
+            return json!({
+                "ok": false,
+                "status": "invalid_args",
+                "message": format!("无效单元格范围: {rt}（示例：A1:H50）"),
+            });
+        }
+    }
+    if let Err(e) = focus_window(hwnd) {
+        return json!({ "ok": false, "status": "focus_failed", "message": e });
+    }
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    if let Some(r) = range.map(str::trim).filter(|s| !s.is_empty()) {
+        let hk_g = press_hotkey(&["ctrl".into(), "g".into()], Some(hwnd), ks, cancel);
+        if hk_g.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+            return hk_g;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        let p = type_unicode_text(r, Some(hwnd), true, ks, cancel);
+        if p.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+            return p;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    } else {
+        let hk_a = press_hotkey(&["ctrl".into(), "a".into()], Some(hwnd), ks, cancel);
+        if hk_a.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+            return hk_a;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(80));
+    }
+    let hk_c = press_hotkey(&["ctrl".into(), "c".into()], Some(hwnd), ks, cancel);
+    if hk_c.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+        return hk_c;
+    }
+    std::thread::sleep(std::time::Duration::from_millis(180));
+    match read_clipboard_text(gate, 40_000) {
+        Ok(mut clip) => {
+            let tsv_text = clip.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            let summary = summarize_tsv_table(tsv_text, 40);
+            if let Some(obj) = clip.as_object_mut() {
+                obj.insert("table_summary".into(), summary);
+                obj.insert("range".into(), json!(range.unwrap_or("all")));
+                obj.insert("duration_ms".into(), json!(t0.elapsed().as_millis() as u64));
+            }
+            clip
+        }
+        Err(e) => json!({
+            "ok": false,
+            "status": "clipboard_error",
+            "message": e,
+            "duration_ms": t0.elapsed().as_millis() as u64,
+        }),
+    }
+}
+
+/// L1 batch cell writer for online `<canvas>` spreadsheets (`1..=50` cells).
+/// Checks KillSwitch, cancel flag, and foreground window lock before every cell.
+#[cfg(windows)]
+pub fn sheet_fill_cells(
+    hwnd: isize,
+    cells: &[(String, String)],
+    name_box_xy_norm: Option<(f64, f64)>,
+    gate: &ActionGate,
+    ks: &KillSwitch,
+    cancel: Option<&AtomicBool>,
+) -> Value {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+
+    let t0 = std::time::Instant::now();
+    if cells.is_empty() || cells.len() > 50 {
+        return json!({
+            "ok": false,
+            "status": "invalid_args",
+            "message": "cells 数量必须在 1..=50 之间",
+        });
+    }
+    for (cell_ref, _) in cells {
+        if !is_valid_cell_ref(cell_ref) {
+            return json!({
+                "ok": false,
+                "status": "invalid_args",
+                "message": format!("无效单元格地址: {cell_ref}"),
+            });
+        }
+    }
+    let info = match get_window_info(Some(hwnd)) {
+        Some(i) => i,
+        None => return json!({ "ok": false, "status": "window_not_found", "message": "找不到目标窗口" }),
+    };
+    if let Some(reason) = gate.is_privacy_blacklisted(&info.process_name, &info.title) {
+        return json!({ "ok": false, "status": "privacy_blacklist", "message": reason });
+    }
+    if let Err(e) = focus_window(hwnd) {
+        return json!({ "ok": false, "status": "focus_failed", "message": e });
+    }
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    let mut filled_cells = Vec::with_capacity(cells.len());
+    for (cell_ref, text) in cells {
+        if ks.is_triggered() {
+            return json!({
+                "ok": false,
+                "status": "emergency_stopped",
+                "total": cells.len(),
+                "filled_count": filled_cells.len(),
+                "filled_cells": filled_cells,
+                "duration_ms": t0.elapsed().as_millis() as u64,
+            });
+        }
+        if cancel.map(|c| c.load(Ordering::Relaxed)) == Some(true) {
+            return json!({
+                "ok": false,
+                "status": "cancelled",
+                "total": cells.len(),
+                "filled_count": filled_cells.len(),
+                "filled_cells": filled_cells,
+                "duration_ms": t0.elapsed().as_millis() as u64,
+            });
+        }
+        unsafe {
+            if GetForegroundWindow() as isize != hwnd {
+                return json!({
+                    "ok": false,
+                    "status": "focus_lost",
+                    "total": cells.len(),
+                    "filled_count": filled_cells.len(),
+                    "filled_cells": filled_cells,
+                    "duration_ms": t0.elapsed().as_millis() as u64,
+                });
+            }
+        }
+        // Jump to target cell via Name Box click or Ctrl+G
+        if let Some((nx, ny)) = name_box_xy_norm {
+            let clk = move_and_click(hwnd, info.bbox(), nx, ny, "left", false, ks, cancel);
+            if clk.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+                return json!({
+                    "ok": false,
+                    "status": clk.get("status").and_then(|v| v.as_str()).unwrap_or("click_failed"),
+                    "message": clk.get("message").and_then(|v| v.as_str()).unwrap_or(""),
+                    "total": cells.len(),
+                    "filled_count": filled_cells.len(),
+                    "filled_cells": filled_cells,
+                    "duration_ms": t0.elapsed().as_millis() as u64,
+                });
+            }
+            let _ = press_hotkey(&["ctrl".into(), "a".into()], Some(hwnd), ks, cancel);
+        } else {
+            let hk_g = press_hotkey(&["ctrl".into(), "g".into()], Some(hwnd), ks, cancel);
+            if hk_g.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+                return json!({
+                    "ok": false,
+                    "status": hk_g.get("status").and_then(|v| v.as_str()).unwrap_or("hotkey_failed"),
+                    "total": cells.len(),
+                    "filled_count": filled_cells.len(),
+                    "filled_cells": filled_cells,
+                    "duration_ms": t0.elapsed().as_millis() as u64,
+                });
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let nav = type_unicode_text(cell_ref.trim(), Some(hwnd), true, ks, cancel);
+        if nav.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+            return json!({
+                "ok": false,
+                "status": nav.get("status").and_then(|v| v.as_str()).unwrap_or("nav_failed"),
+                "total": cells.len(),
+                "filled_count": filled_cells.len(),
+                "filled_cells": filled_cells,
+                "duration_ms": t0.elapsed().as_millis() as u64,
+            });
+        }
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        let pasted = paste_text_atomic(hwnd, text, true, ks, cancel);
+        if pasted.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+            return json!({
+                "ok": false,
+                "status": pasted.get("status").and_then(|v| v.as_str()).unwrap_or("paste_failed"),
+                "total": cells.len(),
+                "filled_count": filled_cells.len(),
+                "filled_cells": filled_cells,
+                "duration_ms": t0.elapsed().as_millis() as u64,
+            });
+        }
+        filled_cells.push(cell_ref.trim().to_string());
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    json!({
+        "ok": true,
+        "status": "ok",
+        "total": cells.len(),
+        "filled_count": filled_cells.len(),
+        "filled_cells": filled_cells,
+        "duration_ms": t0.elapsed().as_millis() as u64,
+    })
+}
+
+/// Executes a bounded sequence (`1..=12`) of desktop actions (`focus`, `click`, `hotkey`, `paste`, `type`, `sleep`).
+#[cfg(windows)]
+pub fn desktop_batch(
+    hwnd: isize,
+    steps: &[Value],
+    gate: &ActionGate,
+    ks: &KillSwitch,
+    cancel: Option<&AtomicBool>,
+) -> Value {
+    let t0 = std::time::Instant::now();
+    if steps.is_empty() || steps.len() > 12 {
+        return json!({
+            "ok": false,
+            "status": "invalid_args",
+            "message": "steps 数量必须在 1..=12 之间",
+        });
+    }
+    let info = match get_window_info(Some(hwnd)) {
+        Some(i) => i,
+        None => return json!({ "ok": false, "status": "window_not_found", "message": "找不到目标窗口" }),
+    };
+    if let Some(reason) = gate.is_privacy_blacklisted(&info.process_name, &info.title) {
+        return json!({ "ok": false, "status": "privacy_blacklist", "message": reason });
+    }
+    let mut results = Vec::with_capacity(steps.len());
+    for (idx, step) in steps.iter().enumerate() {
+        if ks.is_triggered() {
+            return json!({
+                "ok": false,
+                "status": "emergency_stopped",
+                "completed_steps": idx,
+                "results": results,
+                "duration_ms": t0.elapsed().as_millis() as u64,
+            });
+        }
+        if cancel.map(|c| c.load(Ordering::Relaxed)) == Some(true) {
+            return json!({
+                "ok": false,
+                "status": "cancelled",
+                "completed_steps": idx,
+                "results": results,
+                "duration_ms": t0.elapsed().as_millis() as u64,
+            });
+        }
+        let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("").trim().to_ascii_lowercase();
+        let r = match op.as_str() {
+            "focus" => match focus_window(hwnd) {
+                Ok(fg) => json!({ "ok": fg, "status": if fg { "ok" } else { "focus_not_confirmed" } }),
+                Err(e) => json!({ "ok": false, "status": "focus_failed", "message": e }),
+            },
+            "click" => {
+                let x = step.get("x_norm").and_then(|v| v.as_f64()).unwrap_or(-1.0);
+                let y = step.get("y_norm").and_then(|v| v.as_f64()).unwrap_or(-1.0);
+                let btn = step.get("button").and_then(|v| v.as_str()).unwrap_or("left");
+                let dbl = step.get("double_click").and_then(|v| v.as_bool()).unwrap_or(false);
+                if !(0.0..=1000.0).contains(&x) || !(0.0..=1000.0).contains(&y) {
+                    json!({ "ok": false, "status": "invalid_args", "message": "click 需要 x_norm/y_norm (0..1000)" })
+                } else {
+                    move_and_click(hwnd, info.bbox(), x, y, btn, dbl, ks, cancel)
+                }
+            }
+            "hotkey" => {
+                let keys: Vec<String> = step
+                    .get("keys")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| arr.iter().filter_map(|k| k.as_str().map(String::from)).collect())
+                    .unwrap_or_default();
+                press_hotkey(&keys, Some(hwnd), ks, cancel)
+            }
+            "paste" => {
+                let text = step.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                let enter = step.get("press_enter").and_then(|v| v.as_bool()).unwrap_or(false);
+                paste_text_atomic(hwnd, text, enter, ks, cancel)
+            }
+            "type" => {
+                let text = step.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                let enter = step.get("press_enter").and_then(|v| v.as_bool()).unwrap_or(false);
+                type_unicode_text(text, Some(hwnd), enter, ks, cancel)
+            }
+            "sleep" => {
+                let ms = step.get("ms").and_then(|v| v.as_u64()).unwrap_or(100).clamp(10, 3000);
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+                json!({ "ok": true, "status": "ok", "ms": ms })
+            }
+            other => json!({ "ok": false, "status": "invalid_args", "message": format!("未知 batch op: {other}") }),
+        };
+        let ok = r.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+        results.push(json!({ "index": idx, "op": op, "result": r }));
+        if !ok {
+            return json!({
+                "ok": false,
+                "status": "step_failed",
+                "failed_index": idx,
+                "completed_steps": idx,
+                "results": results,
+                "duration_ms": t0.elapsed().as_millis() as u64,
+            });
+        }
+    }
+    json!({
+        "ok": true,
+        "status": "ok",
+        "completed_steps": steps.len(),
+        "results": results,
+        "duration_ms": t0.elapsed().as_millis() as u64,
+    })
+}
+
+/// L3 read-only magnifying glass: captures a normalized rectangle (`0..1000`) of a window at full resolution.
+#[cfg(windows)]
+pub fn capture_zoom_crop_png(
+    hwnd: Option<isize>,
+    x1_norm: f64,
+    y1_norm: f64,
+    x2_norm: f64,
+    y2_norm: f64,
+    gate: &ActionGate,
+) -> Result<(Value, Vec<u8>), String> {
+    let info = get_window_info(hwnd).ok_or_else(|| "window_not_found".to_string())?;
+    if let Some(reason) = gate.is_privacy_blacklisted(&info.process_name, &info.title) {
+        return Err(format!("privacy_blacklist: {reason}"));
+    }
+    let nx1 = x1_norm.clamp(0.0, 1000.0);
+    let ny1 = y1_norm.clamp(0.0, 1000.0);
+    let nx2 = x2_norm.clamp(0.0, 1000.0);
+    let ny2 = y2_norm.clamp(0.0, 1000.0);
+    let (left_n, right_n) = if nx1 <= nx2 { (nx1, nx2) } else { (nx2, nx1) };
+    let (top_n, bottom_n) = if ny1 <= ny2 { (ny1, ny2) } else { (ny2, ny1) };
+    if right_n - left_n < 10.0 || bottom_n - top_n < 10.0 {
+        return Err("zoom crop area too small (min 10x10 in 0..1000 coords)".to_string());
+    }
+    let (wl, wt, wr, wb) = info.bbox();
+    let ww = (wr - wl).max(1) as f64;
+    let wh = (wb - wt).max(1) as f64;
+    let cx1 = wl + ((left_n / 1000.0) * ww).round() as i32;
+    let cy1 = wt + ((top_n / 1000.0) * wh).round() as i32;
+    let cx2 = wl + ((right_n / 1000.0) * ww).round() as i32;
+    let cy2 = wt + ((bottom_n / 1000.0) * wh).round() as i32;
+    let cw = (cx2 - cx1).max(16);
+    let ch = (cy2 - cy1).max(16);
+    let (w, h, rgb) = capture_rect_rgb(cx1, cy1, cw, ch)?;
+    let (ow, oh, out_rgb) = downscale_rgb_bilinear(w, h, &rgb, 1280);
+    let png = encode_png_rgb(ow, oh, &out_rgb)?;
+    let meta = json!({
+        "ok": true,
+        "hwnd": info.hwnd,
+        "process_name": info.process_name,
+        "title": info.title,
+        "crop_norm": [left_n, top_n, right_n, bottom_n],
+        "width": ow,
+        "height": oh,
+        "bytes": png.len(),
+    });
+    Ok((meta, png))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1912,5 +2443,32 @@ mod tests {
         let txt = res2["text"].as_str().unwrap();
         assert!(!txt.contains("sk-1234567890abcdef1234567890abcdef"));
         assert!(txt.chars().count() <= 100);
+    }
+
+    #[test]
+    fn cell_ref_validation_and_tsv_summary_work() {
+        assert!(is_valid_cell_ref("A1"));
+        assert!(is_valid_cell_ref("D12"));
+        assert!(is_valid_cell_ref("A1:H50"));
+        assert!(is_valid_cell_ref("AA10:ZZ200"));
+        assert!(!is_valid_cell_ref(""));
+        assert!(!is_valid_cell_ref("1A"));
+        assert!(!is_valid_cell_ref("A1:B2:C3"));
+        assert!(!is_valid_cell_ref("AAAA1"));
+        assert!(!is_valid_cell_ref("A1;rm -rf"));
+
+        assert_eq!(excel_col_label(0), "A");
+        assert_eq!(excel_col_label(25), "Z");
+        assert_eq!(excel_col_label(26), "AA");
+
+        let tsv = "序号\t事项\t进度\n1\t天窗变更\t已提醒艾总\n2\t护窗栏杆\t合约编写中\n";
+        let sum = summarize_tsv_table(tsv, 2);
+        assert_eq!(sum["row_count"], 3);
+        assert_eq!(sum["col_count"], 3);
+        assert_eq!(sum["col_labels"][0], "A");
+        assert_eq!(sum["col_labels"][2], "C");
+        assert_eq!(sum["preview_truncated"], true);
+        assert_eq!(sum["preview_rows"].as_array().unwrap().len(), 2);
+        assert_eq!(sum["preview_rows"][1]["row"], 2);
     }
 }

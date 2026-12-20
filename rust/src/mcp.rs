@@ -14,13 +14,14 @@ use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 
 pub const MCP_INSTRUCTIONS: &str = "\
-BobPilot is a pure-Rust Windows desktop execution organ (23 tools, zero external runtime dependencies).\n\
+BobPilot is a pure-Rust Windows desktop execution organ (28 tools, zero external runtime dependencies).\n\
 Follow these rules strictly:\n\
 1. Web reading/navigation: prefer pilot_browser_open -> pilot_browser_snapshot -> pilot_browser_act (background loopback CDP on persistent work Edge, zero mouse/focus steal).\n\
-2. Online spreadsheets already open in the user's browser (KDocs / Feishu Sheets / Tencent Docs / Google Sheets / Excel): NEVER scroll and screenshot cell-by-cell. Focus the window, click inside the grid (or Ctrl+G), send Ctrl+A then Ctrl+C, and call pilot_clipboard_read_text for instant lossless TSV.\n\
-3. Desktop GUI tasks: always call pilot_desktop_list_windows or pilot_desktop_capture_window/screen before clicking. All x_norm/y_norm coordinates are normalized 0..1000.\n\
-4. WeChat PC 4.0 redline: UIA traversal, Hook injection, local DB reading, and auto-sending are permanently forbidden. Use capture + pilot_clipboard_stage_draft only.\n\
-5. On isError=true with paused_user_busy / emergency_stopped / requires_human_confirm, stop immediately and ask the user to continue.\n";
+2. Online spreadsheets already open in the user's browser (KDocs / Rwork / Feishu Sheets / Tencent Docs / Google Sheets / Excel): NEVER scroll and screenshot cell-by-cell. Use pilot_sheet_read_tsv (optional range like A1:H50) for instant lossless TSV + row/col summary, and pilot_sheet_fill_cells (1..50 cells) or pilot_desktop_batch (1..12 steps) for fast atomic edits.\n\
+3. Standard Windows desktop apps (L2 -> L3): prefer pilot_desktop_inspect_html(hwnd) for zero-screenshot UIA pseudo-HTML + normalized xy coords. If quality_score < 0.35, uia_timeout, or uia_forbidden_process, fall back to pilot_desktop_capture_window and pilot_desktop_zoom_crop.\n\
+4. All x_norm/y_norm coordinates are normalized 0..1000.\n\
+5. WeChat PC 4.0 / Feishu redline: UIA traversal, Hook injection, local DB reading, and auto-sending are permanently forbidden. Use capture + pilot_clipboard_stage_draft only.\n\
+6. On isError=true with paused_user_busy / emergency_stopped / requires_human_confirm, stop immediately and ask the user to continue.\n";
 
 pub fn ensure_default_skill_md(state_root: &Path) -> PathBuf {
     let path = state_root.join("SKILL.md");
@@ -78,7 +79,12 @@ fn tool_defs() -> Value {
         { "name": "pilot_desktop_type", "description": "Type Unicode text into a non-blocked foreground window.", "inputSchema": { "type": "object", "properties": { "text": { "type": "string" }, "hwnd": { "type": "integer" }, "press_enter": { "type": "boolean" } }, "required": ["text"] } },
         { "name": "pilot_desktop_hotkey", "description": "Send a validated safe hotkey combo.", "inputSchema": { "type": "object", "properties": { "keys": { "type": "array", "items": { "type": "string" } }, "hwnd": { "type": "integer" } }, "required": ["keys"] } },
         { "name": "pilot_desktop_scroll", "description": "Scroll inside a desktop window.", "inputSchema": { "type": "object", "properties": { "hwnd": { "type": "integer" }, "dy": { "type": "integer" }, "x_norm": { "type": "number" }, "y_norm": { "type": "number" } }, "required": ["hwnd"] } },
-        { "name": "pilot_desktop_press_escape", "description": "Press Escape to close overlays/image viewers.", "inputSchema": { "type": "object", "properties": { "hwnd": { "type": "integer" } } } }
+        { "name": "pilot_desktop_press_escape", "description": "Press Escape to close overlays/image viewers.", "inputSchema": { "type": "object", "properties": { "hwnd": { "type": "integer" } } } },
+        { "name": "pilot_desktop_inspect_html", "description": "L2 pure-Rust Win32 UIA pseudo-HTML snapshot (0 screenshot tokens, normalized xy). Hard-excludes WeChat/Feishu and trips 60s breaker on slow windows.", "inputSchema": { "type": "object", "properties": { "hwnd": { "type": "integer" }, "max_nodes": { "type": "integer" } } } },
+        { "name": "pilot_desktop_zoom_crop", "description": "L3 read-only magnifying glass: capture a high-detail PNG of a normalized rectangle (0..1000) inside a window.", "inputSchema": { "type": "object", "properties": { "hwnd": { "type": "integer" }, "x1_norm": { "type": "number" }, "y1_norm": { "type": "number" }, "x2_norm": { "type": "number" }, "y2_norm": { "type": "number" } }, "required": ["x1_norm", "y1_norm", "x2_norm", "y2_norm"] } },
+        { "name": "pilot_sheet_read_tsv", "description": "L1 online spreadsheet batch reader: focus -> optional Ctrl+G range (else Ctrl+A) -> Ctrl+C -> privacy clipboard TSV + row/col summary + duration_ms.", "inputSchema": { "type": "object", "properties": { "hwnd": { "type": "integer" }, "range": { "type": "string" } }, "required": ["hwnd"] } },
+        { "name": "pilot_sheet_fill_cells", "description": "L1 online spreadsheet batch writer (1..50 cells) with per-cell KillSwitch/focus guards.", "inputSchema": { "type": "object", "properties": { "hwnd": { "type": "integer" }, "cells": { "type": "array", "items": { "type": "object", "properties": { "cell": { "type": "string" }, "text": { "type": "string" } }, "required": ["cell", "text"] } }, "name_box_x_norm": { "type": "number" }, "name_box_y_norm": { "type": "number" } }, "required": ["hwnd", "cells"] } },
+        { "name": "pilot_desktop_batch", "description": "Execute 1..12 bounded desktop steps (focus/click/hotkey/paste/type/sleep) in one MCP round-trip.", "inputSchema": { "type": "object", "properties": { "hwnd": { "type": "integer" }, "steps": { "type": "array", "items": { "type": "object" } } }, "required": ["hwnd", "steps"] } }
     ])
 }
 
@@ -147,7 +153,9 @@ pub fn build_connect_spec(state_root: &Path, current_exe: &Path) -> Value {
                         "pilot_desktop_drag", "pilot_desktop_type", "pilot_desktop_hotkey",
                         "pilot_desktop_scroll", "pilot_desktop_press_escape"
                     ],
-                    "clipboard": ["pilot_clipboard_stage_draft", "pilot_clipboard_read_text"]
+                    "clipboard": ["pilot_clipboard_stage_draft", "pilot_clipboard_read_text"],
+                    "l1_sheet_and_batch": ["pilot_sheet_read_tsv", "pilot_sheet_fill_cells", "pilot_desktop_batch"],
+                    "l2_uia_and_l3_zoom": ["pilot_desktop_inspect_html", "pilot_desktop_zoom_crop"]
                 }
             },
         "routing_guidelines": [
@@ -218,7 +226,7 @@ pub fn run_mcp_self_test(state_root: &Path) -> Value {
             == Some(true);
     let reset_res = dispatch_tool(state_root, "pilot_kill_switch", &json!({ "mode": "reset" }));
     let safety_reset_blocked = reset_res.get("isError").and_then(|v| v.as_bool()) == Some(true);
-    let ok = tool_count == 23 && doc_ok && safety_reset_blocked;
+    let ok = tool_count == 28 && doc_ok && safety_reset_blocked;
     json!({
         "ok": ok,
         "protocol_version": "2024-11-05",
@@ -672,6 +680,83 @@ fn dispatch_tool(state_root: &Path, name: &str, args: &Value) -> Value {
             text_content(&crate::win32_desktop::scroll_at(hwnd, win.bbox(), dy, xn, yn, &ks, None))
         }
         #[cfg(windows)]
+        "pilot_desktop_inspect_html" => {
+            let hwnd = args.get("hwnd").and_then(|v| v.as_i64()).map(|h| h as isize);
+            let max_nodes = args.get("max_nodes").and_then(|v| v.as_u64()).unwrap_or(100) as usize;
+            text_content(&crate::uia_html::inspect_window_pseudo_html(hwnd, max_nodes, &gate))
+        }
+        #[cfg(windows)]
+        "pilot_desktop_zoom_crop" => {
+            let hwnd = args.get("hwnd").and_then(|v| v.as_i64()).map(|h| h as isize);
+            let x1 = args.get("x1_norm").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let y1 = args.get("y1_norm").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let x2 = args.get("x2_norm").and_then(|v| v.as_f64()).unwrap_or(500.0);
+            let y2 = args.get("y2_norm").and_then(|v| v.as_f64()).unwrap_or(500.0);
+            match crate::win32_desktop::capture_zoom_crop_png(hwnd, x1, y1, x2, y2, &gate) {
+                Ok((meta, png)) => image_content(&meta, &png),
+                Err(e) => text_content(&json!({ "ok": false, "status": "crop_failed", "message": e })),
+            }
+        }
+        #[cfg(windows)]
+        "pilot_sheet_read_tsv" => {
+            if ks.is_triggered() { return text_content(&json!({ "ok": false, "status": "emergency_stopped" })); }
+            if let Some(err) = gate.check_control_mode("sheet_read_tsv") { return text_content(&err); }
+            let hwnd = args.get("hwnd").and_then(|v| v.as_i64()).unwrap_or(0) as isize;
+            let range = args.get("range").and_then(|v| v.as_str());
+            let _guard = match writer_lock.try_acquire("sheet_read_tsv") {
+                Ok(g) => g,
+                Err(_) => return text_content(&json!({ "ok": false, "status": "desktop_busy" })),
+            };
+            text_content(&crate::win32_desktop::sheet_read_tsv(hwnd, range, &gate, &ks, None))
+        }
+        #[cfg(windows)]
+        "pilot_sheet_fill_cells" => {
+            if ks.is_triggered() { return text_content(&json!({ "ok": false, "status": "emergency_stopped" })); }
+            if let Some(err) = gate.check_control_mode("sheet_fill_cells") { return text_content(&err); }
+            let hwnd = args.get("hwnd").and_then(|v| v.as_i64()).unwrap_or(0) as isize;
+            let cells: Vec<(String, String)> = args
+                .get("cells")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|item| {
+                            let c = item.get("cell")?.as_str()?.to_string();
+                            let t = item.get("text")?.as_str()?.to_string();
+                            Some((c, t))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let name_box = match (
+                args.get("name_box_x_norm").and_then(|v| v.as_f64()),
+                args.get("name_box_y_norm").and_then(|v| v.as_f64()),
+            ) {
+                (Some(x), Some(y)) => Some((x, y)),
+                _ => None,
+            };
+            let _guard = match writer_lock.try_acquire("sheet_fill_cells") {
+                Ok(g) => g,
+                Err(_) => return text_content(&json!({ "ok": false, "status": "desktop_busy" })),
+            };
+            text_content(&crate::win32_desktop::sheet_fill_cells(hwnd, &cells, name_box, &gate, &ks, None))
+        }
+        #[cfg(windows)]
+        "pilot_desktop_batch" => {
+            if ks.is_triggered() { return text_content(&json!({ "ok": false, "status": "emergency_stopped" })); }
+            if let Some(err) = gate.check_control_mode("desktop_batch") { return text_content(&err); }
+            let hwnd = args.get("hwnd").and_then(|v| v.as_i64()).unwrap_or(0) as isize;
+            let steps: Vec<Value> = args
+                .get("steps")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let _guard = match writer_lock.try_acquire("desktop_batch") {
+                Ok(g) => g,
+                Err(_) => return text_content(&json!({ "ok": false, "status": "desktop_busy" })),
+            };
+            text_content(&crate::win32_desktop::desktop_batch(hwnd, &steps, &gate, &ks, None))
+        }
+        #[cfg(windows)]
         "pilot_desktop_press_escape" => {
             if ks.is_triggered() { return text_content(&json!({ "ok": false, "status": "emergency_stopped" })); }
             if let Some(err) = gate.check_control_mode("desktop_press_escape") { return text_content(&err); }
@@ -721,7 +806,20 @@ pub fn run_mcp_stdio(state_root: PathBuf) -> Result<(), String> {
             "tools/call" => {
                 let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
                 let tool_args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-                Some(dispatch_tool(&state_root, tool_name, &tool_args))
+                let t0 = std::time::Instant::now();
+                let res = dispatch_tool(&state_root, tool_name, &tool_args);
+                if tool_name != "pilot_audit_tail" {
+                    let ok = res.get("isError").and_then(|v| v.as_bool()) != Some(true);
+                    AuditLogger::new(&state_root).record(
+                        "mcp_tool_call",
+                        json!({
+                            "tool": tool_name,
+                            "ok": ok,
+                            "duration_ms": t0.elapsed().as_millis() as u64,
+                        }),
+                    );
+                }
+                Some(res)
             }
             _ => Some(json!({ "error": { "code": -32601, "message": format!("Method not found: {method}") } })),
         };
@@ -748,7 +846,7 @@ mod tests {
     #[test]
     fn tool_defs_count_and_config_snippet() {
         let defs = tool_defs();
-        assert_eq!(defs.as_array().unwrap().len(), 23);
+        assert_eq!(defs.as_array().unwrap().len(), 28);
         let cfg = print_mcp_config(Path::new(r"C:\bob-pilot.exe"));
         assert!(cfg.contains("bob-pilot"));
         assert!(cfg.contains("mcp_servers.bob-pilot"));
@@ -771,13 +869,13 @@ mod tests {
         let exe = Path::new(r"C:\bob-pilot.exe");
         let spec = build_connect_spec(td.path(), exe);
         assert_eq!(spec["transport"]["type"], "stdio");
-        assert_eq!(spec["capabilities"]["tool_count"], 23);
+        assert_eq!(spec["capabilities"]["tool_count"], 28);
         let prompt = build_agent_handoff_prompt(td.path(), exe);
         assert!(prompt.contains("connect --json"));
         assert!(prompt.contains("pilot_doctor"));
         let st = run_mcp_self_test(td.path());
         assert_eq!(st["ok"], true);
-        assert_eq!(st["tool_count"], 23);
+        assert_eq!(st["tool_count"], 28);
         assert_eq!(st["safety_reset_blocked"], true);
         assert_eq!(st["instructions_present"], true);
         let skill_path = ensure_default_skill_md(td.path());
