@@ -455,11 +455,67 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         card_brush: HBRUSH,
         font_ui: HFONT,
         font_small: HFONT,
-        old_edit_proc: isize,
     }
 
     thread_local! {
         static HUD_STATE: RefCell<Option<HudState>> = const { RefCell::new(None) };
+        static OLD_EDIT_PROC: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[derive(Clone, Copy)]
+    struct LayoutSnapshot {
+        orb_hwnd: HWND,
+        input_hwnd: HWND,
+        reply_hwnd: HWND,
+        orb_x: i32,
+        orb_y: i32,
+        stage_w: i32,
+        stage_h: i32,
+        in_x: i32,
+        in_y: i32,
+        input_w: i32,
+        input_h: i32,
+        rp_x: i32,
+        rp_y: i32,
+        reply_w: i32,
+        reply_h: i32,
+    }
+
+    fn compute_layout(st: &HudState) -> LayoutSnapshot {
+        let gap = (6.0 * st.scale).round() as i32;
+        let orb_cx = st.orb_x + (st.stage_w as i32) / 2;
+        let in_x = (orb_cx - st.input_w / 2).clamp(12, (st.screen_w - st.input_w - 12).max(12));
+        let in_y = (st.orb_y + st.stage_h as i32 + gap).clamp(12, (st.screen_h - st.input_h - 12).max(12));
+        let rp_x = (orb_cx - st.reply_w / 2).clamp(12, (st.screen_w - st.reply_w - 12).max(12));
+        let below_y = in_y + st.input_h + gap;
+        let rp_y = if below_y + st.reply_h <= st.screen_h - 16 {
+            below_y
+        } else {
+            (st.orb_y - st.reply_h - gap).max(12)
+        };
+        LayoutSnapshot {
+            orb_hwnd: st.orb_hwnd,
+            input_hwnd: st.input_hwnd,
+            reply_hwnd: st.reply_hwnd,
+            orb_x: st.orb_x,
+            orb_y: st.orb_y,
+            stage_w: st.stage_w as i32,
+            stage_h: st.stage_h as i32,
+            in_x,
+            in_y,
+            input_w: st.input_w,
+            input_h: st.input_h,
+            rp_x,
+            rp_y,
+            reply_w: st.reply_w,
+            reply_h: st.reply_h,
+        }
+    }
+
+    unsafe fn apply_layout(s: LayoutSnapshot) {
+        SetWindowPos(s.orb_hwnd, HWND_TOPMOST, s.orb_x, s.orb_y, s.stage_w, s.stage_h, SWP_NOACTIVATE);
+        SetWindowPos(s.input_hwnd, HWND_TOPMOST, s.in_x, s.in_y, s.input_w, s.input_h, SWP_NOACTIVATE);
+        SetWindowPos(s.reply_hwnd, HWND_TOPMOST, s.rp_x, s.rp_y, s.reply_w, s.reply_h, SWP_NOACTIVATE);
     }
 
     fn wide(s: &str) -> Vec<u16> {
@@ -575,9 +631,9 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             st.cancel_flag = Some(cancel.clone());
             st.is_working = true;
             st.working_text = "正在思考下一步…".to_string();
-            SetWindowTextW(st.edit_hwnd, wide("").as_ptr());
-            sync_input_controls(st);
             Some((
+                st.edit_hwnd,
+                st.input_hwnd,
                 st.state_root.clone(),
                 st.orb_hwnd as isize,
                 st.history.clone(),
@@ -587,7 +643,11 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             ))
         });
 
-        if let Some((root, orb_h_raw, hist_arc, q_arc, seq, cancel)) = spawned {
+        if let Some((edit_h, input_h, root, orb_h_raw, hist_arc, q_arc, seq, cancel)) = spawned {
+            // Update Win32 controls strictly AFTER releasing HUD_STATE borrow_mut().
+            SetWindowTextW(edit_h, wide("").as_ptr());
+            InvalidateRect(edit_h, std::ptr::null(), 1);
+            InvalidateRect(input_h, std::ptr::null(), 0);
             std::thread::spawn(move || {
                 let transport = WinHttpTransport;
                 let q_prog = q_arc.clone();
@@ -710,7 +770,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             return;
         }
         HUD_STATE.with(|cell| {
-            let b = cell.borrow();
+            let Ok(b) = cell.try_borrow() else { return; };
             let Some(st) = b.as_ref() else { return; };
             let cue = if st.is_working {
                 if st.working_text.is_empty() {
@@ -753,7 +813,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
     }
 
     unsafe extern "system" fn edit_subclass_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-        let old_proc = HUD_STATE.with(|c| c.borrow().as_ref().map(|s| s.old_edit_proc).unwrap_or(0));
+        let old_proc = OLD_EDIT_PROC.with(|c| c.get());
         match msg {
             WM_KEYDOWN => {
                 if wparam == 0x0D {
@@ -767,18 +827,25 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     return 0;
                 }
                 if wparam == 0x1B {
-                    HUD_STATE.with(|cell| {
-                        if let Some(st) = cell.borrow_mut().as_mut() {
-                            if st.is_working {
-                                if let Some(c) = &st.cancel_flag {
-                                    c.store(true, Ordering::Relaxed);
+                    let hide_reply = HUD_STATE.with(|cell| {
+                        let mut hide = None;
+                        if let Ok(mut b) = cell.try_borrow_mut() {
+                            if let Some(st) = b.as_mut() {
+                                if st.is_working {
+                                    if let Some(c) = &st.cancel_flag {
+                                        c.store(true, Ordering::Relaxed);
+                                    }
+                                } else if st.reply_visible {
+                                    st.reply_visible = false;
+                                    hide = Some(st.reply_hwnd);
                                 }
-                            } else if st.reply_visible {
-                                st.reply_visible = false;
-                                ShowWindow(st.reply_hwnd, SW_HIDE);
                             }
                         }
+                        hide
                     });
+                    if let Some(rp) = hide_reply {
+                        ShowWindow(rp, SW_HIDE);
+                    }
                     return 0;
                 }
             }
@@ -836,7 +903,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
                 GetClientRect(hwnd, &mut rc);
                 HUD_STATE.with(|cell| {
-                    let b = cell.borrow();
+                    let Ok(b) = cell.try_borrow() else { return; };
                     let Some(st) = b.as_ref() else { return; };
 
                     FillRect(hdc, &rc, st.bg_brush);
@@ -914,22 +981,25 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             WM_CTLCOLOREDIT => {
                 let hdc = wparam as HDC;
                 HUD_STATE.with(|cell| {
-                    if let Some(st) = cell.borrow().as_ref() {
-                        let (fg, bg) = if st.dark_mode {
-                            (rgb(242, 246, 255), rgb(24, 30, 42))
-                        } else {
-                            (rgb(18, 24, 38), rgb(248, 250, 253))
-                        };
-                        SetTextColor(hdc, fg);
-                        SetBkColor(hdc, bg);
-                        st.bg_brush as LRESULT
-                    } else {
-                        0
+                    if let Ok(b) = cell.try_borrow() {
+                        if let Some(st) = b.as_ref() {
+                            let (fg, bg) = if st.dark_mode {
+                                (rgb(242, 246, 255), rgb(24, 30, 42))
+                            } else {
+                                (rgb(18, 24, 38), rgb(248, 250, 253))
+                            };
+                            SetTextColor(hdc, fg);
+                            SetBkColor(hdc, bg);
+                            return st.bg_brush as LRESULT;
+                        }
                     }
+                    0
                 })
             }
             WM_SETCURSOR => {
-                let hovered = HUD_STATE.with(|c| c.borrow().as_ref().map(|s| s.send_hovered).unwrap_or(false));
+                let hovered = HUD_STATE.with(|c| {
+                    c.try_borrow().ok().and_then(|b| b.as_ref().map(|s| s.send_hovered)).unwrap_or(false)
+                });
                 let cur = LoadCursorW(std::ptr::null_mut(), if hovered { IDC_HAND } else { IDC_ARROW });
                 SetCursor(cur);
                 1
@@ -938,22 +1008,21 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 let x = (lparam & 0xFFFF) as i16 as i32;
                 let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
                 let action = HUD_STATE.with(|cell| {
-                    if let Some(st) = cell.borrow().as_ref() {
-                        let br = send_btn_rect(st.input_w, st.input_h, st.scale);
-                        if pt_in_tuple(x, y, br) {
-                            let len = GetWindowTextLengthW(st.edit_hwnd);
-                            let txt = if len > 0 {
-                                let mut buf = vec![0u16; (len + 1) as usize];
-                                let got = GetWindowTextW(st.edit_hwnd, buf.as_mut_ptr(), buf.len() as i32);
-                                String::from_utf16_lossy(&buf[..got.max(0) as usize])
-                            } else {
-                                String::new()
-                            };
-                            return Some((true, txt, st.is_working, st.cancel_flag.clone(), st.edit_hwnd));
-                        }
-                        return Some((false, String::new(), false, None, st.edit_hwnd));
+                    let b = cell.try_borrow().ok()?;
+                    let st = b.as_ref()?;
+                    let br = send_btn_rect(st.input_w, st.input_h, st.scale);
+                    if pt_in_tuple(x, y, br) {
+                        let len = GetWindowTextLengthW(st.edit_hwnd);
+                        let txt = if len > 0 {
+                            let mut buf = vec![0u16; (len + 1) as usize];
+                            let got = GetWindowTextW(st.edit_hwnd, buf.as_mut_ptr(), buf.len() as i32);
+                            String::from_utf16_lossy(&buf[..got.max(0) as usize])
+                        } else {
+                            String::new()
+                        };
+                        return Some((true, txt, st.is_working, st.cancel_flag.clone(), st.edit_hwnd));
                     }
-                    None
+                    Some((false, String::new(), false, None, st.edit_hwnd))
                 });
                 if let Some((is_btn, text, working, cancel, edit_h)) = action {
                     if is_btn {
@@ -975,11 +1044,13 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 let id = (wparam & 0xFFFF) as isize;
                 let code = ((wparam >> 16) & 0xFFFF) as u32;
                 if id == ID_EDIT_INPUT && code == EN_CHANGE {
-                    HUD_STATE.with(|cell| {
-                        if let Some(st) = cell.borrow().as_ref() {
-                            sync_input_controls(st);
-                        }
+                    let inv = HUD_STATE.with(|cell| {
+                        cell.try_borrow().ok().and_then(|b| b.as_ref().map(|s| (s.edit_hwnd, s.input_hwnd)))
                     });
+                    if let Some((edit_h, input_h)) = inv {
+                        InvalidateRect(edit_h, std::ptr::null(), 1);
+                        InvalidateRect(input_h, std::ptr::null(), 0);
+                    }
                 }
                 0
             }
@@ -996,7 +1067,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
                 GetClientRect(hwnd, &mut rc);
                 HUD_STATE.with(|cell| {
-                    let b = cell.borrow();
+                    let Ok(b) = cell.try_borrow() else { return; };
                     let Some(st) = b.as_ref() else { return; };
                     FillRect(hdc, &rc, st.card_brush);
 
@@ -1066,40 +1137,42 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             WM_CTLCOLOREDIT => {
                 let hdc = wparam as HDC;
                 HUD_STATE.with(|cell| {
-                    if let Some(st) = cell.borrow().as_ref() {
-                        let (fg, bg) = if st.dark_mode {
-                            (rgb(238, 243, 252), rgb(24, 29, 40))
-                        } else {
-                            (rgb(18, 24, 38), rgb(252, 253, 255))
-                        };
-                        SetTextColor(hdc, fg);
-                        SetBkColor(hdc, bg);
-                        st.card_brush as LRESULT
-                    } else {
-                        0
+                    if let Ok(b) = cell.try_borrow() {
+                        if let Some(st) = b.as_ref() {
+                            let (fg, bg) = if st.dark_mode {
+                                (rgb(238, 243, 252), rgb(24, 29, 40))
+                            } else {
+                                (rgb(18, 24, 38), rgb(252, 253, 255))
+                            };
+                            SetTextColor(hdc, fg);
+                            SetBkColor(hdc, bg);
+                            return st.card_brush as LRESULT;
+                        }
                     }
+                    0
                 })
             }
             WM_CTLCOLORSTATIC => {
                 let hdc = wparam as HDC;
                 HUD_STATE.with(|cell| {
-                    if let Some(st) = cell.borrow().as_ref() {
-                        let (fg, bg) = if st.dark_mode {
-                            (rgb(148, 163, 184), rgb(24, 29, 40))
-                        } else {
-                            (rgb(100, 116, 139), rgb(252, 253, 255))
-                        };
-                        SetTextColor(hdc, fg);
-                        SetBkColor(hdc, bg);
-                        st.card_brush as LRESULT
-                    } else {
-                        0
+                    if let Ok(b) = cell.try_borrow() {
+                        if let Some(st) = b.as_ref() {
+                            let (fg, bg) = if st.dark_mode {
+                                (rgb(148, 163, 184), rgb(24, 29, 40))
+                            } else {
+                                (rgb(100, 116, 139), rgb(252, 253, 255))
+                            };
+                            SetTextColor(hdc, fg);
+                            SetBkColor(hdc, bg);
+                            return st.card_brush as LRESULT;
+                        }
                     }
+                    0
                 })
             }
             WM_SETCURSOR => {
                 let hovered = HUD_STATE.with(|c| {
-                    c.borrow().as_ref().map(|s| s.copy_hovered || s.reply_close_hovered).unwrap_or(false)
+                    c.try_borrow().ok().and_then(|b| b.as_ref().map(|s| s.copy_hovered || s.reply_close_hovered)).unwrap_or(false)
                 });
                 let cur = LoadCursorW(std::ptr::null_mut(), if hovered { IDC_HAND } else { IDC_ARROW });
                 SetCursor(cur);
@@ -1108,17 +1181,27 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             WM_LBUTTONDOWN => {
                 let x = (lparam & 0xFFFF) as i16 as i32;
                 let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
-                HUD_STATE.with(|cell| {
-                    if let Some(st) = cell.borrow_mut().as_mut() {
-                        let (copy_r, close_r) = reply_header_btn_rects(st.reply_w, st.scale);
-                        if pt_in_tuple(x, y, close_r) {
-                            st.reply_visible = false;
-                            ShowWindow(st.reply_hwnd, SW_HIDE);
-                        } else if pt_in_tuple(x, y, copy_r) && !st.last_reply_text.is_empty() {
-                            let _ = stage_draft_to_clipboard(&st.last_reply_text);
+                let (hide_rp, copy_txt) = HUD_STATE.with(|cell| {
+                    let mut hide = None;
+                    let mut copy = None;
+                    if let Ok(mut b) = cell.try_borrow_mut() {
+                        if let Some(st) = b.as_mut() {
+                            let (copy_r, close_r) = reply_header_btn_rects(st.reply_w, st.scale);
+                            if pt_in_tuple(x, y, close_r) {
+                                st.reply_visible = false;
+                                hide = Some(st.reply_hwnd);
+                            } else if pt_in_tuple(x, y, copy_r) && !st.last_reply_text.is_empty() {
+                                copy = Some(st.last_reply_text.clone());
+                            }
                         }
                     }
+                    (hide, copy)
                 });
+                if let Some(rp) = hide_rp {
+                    ShowWindow(rp, SW_HIDE);
+                } else if let Some(txt) = copy_txt {
+                    let _ = stage_draft_to_clipboard(&txt);
+                }
                 0
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -1134,7 +1217,18 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                         .and_then(|st| st.event_queue.lock().ok().map(|mut q| q.drain(..).collect()))
                         .unwrap_or_default()
                 });
-                let mut show_reply: Option<HWND> = None;
+                struct ReplyUpdate {
+                    meta_hwnd: HWND,
+                    meta: String,
+                    edit_hwnd: HWND,
+                    body: String,
+                    steps_hwnd: HWND,
+                    steps: String,
+                    layout: LayoutSnapshot,
+                    reply_hwnd: HWND,
+                }
+                let mut inv_input: Option<(HWND, HWND)> = None;
+                let mut reply_upd: Option<ReplyUpdate> = None;
                 HUD_STATE.with(|cell| {
                     if let Some(st) = cell.borrow_mut().as_mut() {
                         for ev in events {
@@ -1142,7 +1236,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                 HudUiEvent::Progress { seq, text } => {
                                     if seq == st.request_seq {
                                         st.working_text = text;
-                                        sync_input_controls(st);
+                                        inv_input = Some((st.edit_hwnd, st.input_hwnd));
                                     }
                                 }
                                 HudUiEvent::Finished { seq, reply } => {
@@ -1152,7 +1246,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                     st.is_working = false;
                                     st.working_text.clear();
                                     st.cancel_flag = None;
-                                    sync_input_controls(st);
+                                    inv_input = Some((st.edit_hwnd, st.input_hwnd));
                                     let meta = if reply.model.is_empty() {
                                         "BobPilot".to_string()
                                     } else if reply.spend_summary.is_empty() {
@@ -1160,28 +1254,41 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                     } else {
                                         format!("{} · {}", reply.model, reply.spend_summary)
                                     };
-                                    SetWindowTextW(st.reply_meta_hwnd, wide(&meta).as_ptr());
                                     let body = reply.reply.replace("\r\n", "\n").replace('\n', "\r\n");
                                     st.last_reply_text = reply.reply;
-                                    SetWindowTextW(st.reply_edit_hwnd, wide(&body).as_ptr());
-                                    let steps_txt = if reply.steps.is_empty() {
+                                    let steps = if reply.steps.is_empty() {
                                         String::new()
                                     } else {
                                         format!("步骤: {}", reply.steps.join(" → "))
                                     };
-                                    SetWindowTextW(st.reply_steps_hwnd, wide(&steps_txt).as_ptr());
                                     st.reply_visible = true;
-                                    layout_docked_windows(st);
-                                    show_reply = Some(st.reply_hwnd);
+                                    reply_upd = Some(ReplyUpdate {
+                                        meta_hwnd: st.reply_meta_hwnd,
+                                        meta,
+                                        edit_hwnd: st.reply_edit_hwnd,
+                                        body,
+                                        steps_hwnd: st.reply_steps_hwnd,
+                                        steps,
+                                        layout: compute_layout(st),
+                                        reply_hwnd: st.reply_hwnd,
+                                    });
                                 }
                             }
                         }
                     }
                 });
-                if let Some(rp) = show_reply {
-                    ShowWindow(rp, SW_SHOWNOACTIVATE);
-                    InvalidateRect(rp, std::ptr::null(), 1);
-                    UpdateWindow(rp);
+                if let Some((eh, ih)) = inv_input {
+                    InvalidateRect(eh, std::ptr::null(), 1);
+                    InvalidateRect(ih, std::ptr::null(), 0);
+                }
+                if let Some(u) = reply_upd {
+                    SetWindowTextW(u.meta_hwnd, wide(&u.meta).as_ptr());
+                    SetWindowTextW(u.edit_hwnd, wide(&u.body).as_ptr());
+                    SetWindowTextW(u.steps_hwnd, wide(&u.steps).as_ptr());
+                    apply_layout(u.layout);
+                    ShowWindow(u.reply_hwnd, SW_SHOWNOACTIVATE);
+                    InvalidateRect(u.reply_hwnd, std::ptr::null(), 1);
+                    UpdateWindow(u.reply_hwnd);
                 }
                 0
             }
@@ -1191,6 +1298,10 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     PostQuitMessage(0);
                     return 0;
                 }
+                let mut topmost_handles: Vec<HWND> = Vec::new();
+                let mut input_alpha_upd: Option<(HWND, u8)> = None;
+                let mut inv_input_hwnd: Option<HWND> = None;
+                let mut inv_reply_hwnd: Option<HWND> = None;
                 HUD_STATE.with(|cell| {
                     if let Some(st) = cell.borrow_mut().as_mut() {
                         if wparam == TIMER_SYNC {
@@ -1205,12 +1316,12 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                             }
                             // Critical Z-order fix: never re-assert topmost while context menu is open!
                             if !st.dragging && !st.menu_open {
-                                SetWindowPos(st.orb_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                                topmost_handles.push(st.orb_hwnd);
                                 if st.input_visible {
-                                    SetWindowPos(st.input_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                                    topmost_handles.push(st.input_hwnd);
                                 }
                                 if st.reply_visible {
-                                    SetWindowPos(st.reply_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                                    topmost_handles.push(st.reply_hwnd);
                                 }
                             }
                         } else if wparam == TIMER_ANIM {
@@ -1256,15 +1367,10 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                 st.input_active = next_active;
                                 st.send_hovered = next_send_hover;
                                 if active_changed {
-                                    SetLayeredWindowAttributes(
-                                        st.input_hwnd,
-                                        0,
-                                        if next_active { 242 } else { 196 },
-                                        LWA_ALPHA,
-                                    );
+                                    input_alpha_upd = Some((st.input_hwnd, if next_active { 242 } else { 196 }));
                                 }
                                 if active_changed || hover_changed {
-                                    InvalidateRect(st.input_hwnd, std::ptr::null(), 0);
+                                    inv_input_hwnd = Some(st.input_hwnd);
                                 }
                             }
 
@@ -1282,7 +1388,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                 if next_copy != st.copy_hovered || next_close != st.reply_close_hovered {
                                     st.copy_hovered = next_copy;
                                     st.reply_close_hovered = next_close;
-                                    InvalidateRect(st.reply_hwnd, std::ptr::null(), 0);
+                                    inv_reply_hwnd = Some(st.reply_hwnd);
                                 }
                             }
 
@@ -1290,11 +1396,23 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                         }
                     }
                 });
+                for h in topmost_handles {
+                    SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
+                if let Some((ih, alpha)) = input_alpha_upd {
+                    SetLayeredWindowAttributes(ih, 0, alpha, LWA_ALPHA);
+                }
+                if let Some(ih) = inv_input_hwnd {
+                    InvalidateRect(ih, std::ptr::null(), 0);
+                }
+                if let Some(rh) = inv_reply_hwnd {
+                    InvalidateRect(rh, std::ptr::null(), 0);
+                }
                 0
             }
             WM_SETCURSOR => {
                 let hovered = HUD_STATE.with(|c| {
-                    c.borrow().as_ref().map(|s| s.stop_hovered || s.close_hovered).unwrap_or(false)
+                    c.try_borrow().ok().and_then(|b| b.as_ref().map(|s| s.stop_hovered || s.close_hovered)).unwrap_or(false)
                 });
                 let cur = LoadCursorW(std::ptr::null_mut(), if hovered { IDC_HAND } else { IDC_ARROW });
                 SetCursor(cur);
@@ -1302,27 +1420,59 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             }
             WM_HOTKEY => {
                 if wparam as i32 == HOTKEY_TOGGLE {
-                    HUD_STATE.with(|cell| {
-                        if let Some(st) = cell.borrow_mut().as_mut() {
-                            let vis = IsWindowVisible(st.orb_hwnd) != 0;
-                            if vis {
-                                ShowWindow(st.orb_hwnd, SW_HIDE);
-                                ShowWindow(st.input_hwnd, SW_HIDE);
-                                ShowWindow(st.reply_hwnd, SW_HIDE);
-                            } else {
-                                layout_docked_windows(st);
-                                ShowWindow(st.orb_hwnd, SW_SHOW);
-                                if st.input_visible {
-                                    ShowWindow(st.input_hwnd, SW_SHOW);
-                                    SetForegroundWindow(st.input_hwnd);
-                                    SetFocus(st.edit_hwnd);
+                    enum HotkeyAction {
+                        Hide { orb: HWND, input: HWND, reply: HWND },
+                        Show {
+                            snap: LayoutSnapshot,
+                            show_input: bool,
+                            input: HWND,
+                            edit: HWND,
+                            show_reply: bool,
+                            reply: HWND,
+                        },
+                    }
+                    let act = HUD_STATE.with(|cell| {
+                        let mut b = cell.borrow_mut();
+                        let st = b.as_mut()?;
+                        let vis = IsWindowVisible(st.orb_hwnd) != 0;
+                        if vis {
+                            Some(HotkeyAction::Hide {
+                                orb: st.orb_hwnd,
+                                input: st.input_hwnd,
+                                reply: st.reply_hwnd,
+                            })
+                        } else {
+                            Some(HotkeyAction::Show {
+                                snap: compute_layout(st),
+                                show_input: st.input_visible,
+                                input: st.input_hwnd,
+                                edit: st.edit_hwnd,
+                                show_reply: st.reply_visible,
+                                reply: st.reply_hwnd,
+                            })
+                        }
+                    });
+                    if let Some(a) = act {
+                        match a {
+                            HotkeyAction::Hide { orb, input, reply } => {
+                                ShowWindow(orb, SW_HIDE);
+                                ShowWindow(input, SW_HIDE);
+                                ShowWindow(reply, SW_HIDE);
+                            }
+                            HotkeyAction::Show { snap, show_input, input, edit, show_reply, reply } => {
+                                apply_layout(snap);
+                                ShowWindow(snap.orb_hwnd, SW_SHOW);
+                                if show_input {
+                                    ShowWindow(input, SW_SHOW);
+                                    SetForegroundWindow(input);
+                                    SetFocus(edit);
                                 }
-                                if st.reply_visible {
-                                    ShowWindow(st.reply_hwnd, SW_SHOWNOACTIVATE);
+                                if show_reply {
+                                    ShowWindow(reply, SW_SHOWNOACTIVATE);
                                 }
                             }
                         }
-                    });
+                    }
                 }
                 0
             }
@@ -1358,84 +1508,103 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             WM_MOUSEMOVE => {
                 let mut cur = POINT { x: 0, y: 0 };
                 GetCursorPos(&mut cur);
-                HUD_STATE.with(|cell| {
-                    if let Some(st) = cell.borrow_mut().as_mut() {
-                        if st.dragging {
-                            let dx = cur.x - st.drag_down_pt.x;
-                            let dy = cur.y - st.drag_down_pt.y;
-                            if dx.abs() + dy.abs() > 4 {
-                                st.drag_moved = true;
-                            }
-                            if st.drag_moved {
-                                st.orb_x = (st.drag_win_pt.x + dx).clamp(0, (st.screen_w - st.stage_w as i32).max(0));
-                                st.orb_y = (st.drag_win_pt.y + dy).clamp(0, (st.screen_h - st.stage_h as i32).max(0));
-                                layout_docked_windows(st);
-                            }
+                let snap = HUD_STATE.with(|cell| {
+                    let mut b = cell.borrow_mut();
+                    let st = b.as_mut()?;
+                    if st.dragging {
+                        let dx = cur.x - st.drag_down_pt.x;
+                        let dy = cur.y - st.drag_down_pt.y;
+                        if dx.abs() + dy.abs() > 4 {
+                            st.drag_moved = true;
+                        }
+                        if st.drag_moved {
+                            st.orb_x = (st.drag_win_pt.x + dx).clamp(0, (st.screen_w - st.stage_w as i32).max(0));
+                            st.orb_y = (st.drag_win_pt.y + dy).clamp(0, (st.screen_h - st.stage_h as i32).max(0));
+                            return Some(compute_layout(st));
                         }
                     }
+                    None
                 });
+                if let Some(s) = snap {
+                    apply_layout(s);
+                }
                 0
             }
             WM_LBUTTONUP => {
                 let mut cur = POINT { x: 0, y: 0 };
                 GetCursorPos(&mut cur);
                 ReleaseCapture();
-                let mut should_quit = false;
-                HUD_STATE.with(|cell| {
-                    if let Some(st) = cell.borrow_mut().as_mut() {
-                        let pressed = st.pressed_side_btn;
-                        st.pressed_side_btn = PressedSideBtn::None;
-                        let rel_x = (cur.x - st.orb_x) as f32;
-                        let rel_y = (cur.y - st.orb_y) as f32;
-                        let (stop_c, close_c) = orb_side_buttons(st.stage_w, st.stage_h, st.orb_size, st.scale);
+                enum UpAction {
+                    None,
+                    Quit,
+                    LayoutOnly(LayoutSnapshot),
+                    FocusInput { snap: LayoutSnapshot, input_hwnd: HWND, edit_hwnd: HWND },
+                }
+                let action = HUD_STATE.with(|cell| {
+                    let mut b = cell.borrow_mut();
+                    let Some(st) = b.as_mut() else { return UpAction::None; };
+                    let pressed = st.pressed_side_btn;
+                    st.pressed_side_btn = PressedSideBtn::None;
+                    let rel_x = (cur.x - st.orb_x) as f32;
+                    let rel_y = (cur.y - st.orb_y) as f32;
+                    let (stop_c, close_c) = orb_side_buttons(st.stage_w, st.stage_h, st.orb_size, st.scale);
 
-                        match pressed {
-                            PressedSideBtn::Stop => {
-                                if pt_in_circle(rel_x, rel_y, stop_c) {
-                                    if st.is_working {
-                                        if let Some(c) = &st.cancel_flag {
-                                            c.store(true, Ordering::Relaxed);
-                                        }
-                                    } else if st.is_stopped {
-                                        let _ = st.ks.reset();
-                                        st.is_stopped = false;
-                                    } else {
-                                        let _ = st.ks.trigger("hud_stop_btn");
-                                        st.is_stopped = true;
+                    match pressed {
+                        PressedSideBtn::Stop => {
+                            if pt_in_circle(rel_x, rel_y, stop_c) {
+                                if st.is_working {
+                                    if let Some(c) = &st.cancel_flag {
+                                        c.store(true, Ordering::Relaxed);
                                     }
-                                    paint_orb(st);
+                                } else if st.is_stopped {
+                                    let _ = st.ks.reset();
+                                    st.is_stopped = false;
+                                } else {
+                                    let _ = st.ks.trigger("hud_stop_btn");
+                                    st.is_stopped = true;
                                 }
-                                return;
+                                paint_orb(st);
                             }
-                            PressedSideBtn::Close => {
-                                if pt_in_circle(rel_x, rel_y, close_c) {
-                                    should_quit = true;
-                                }
-                                return;
-                            }
-                            PressedSideBtn::None => {}
+                            return UpAction::None;
                         }
+                        PressedSideBtn::Close => {
+                            if pt_in_circle(rel_x, rel_y, close_c) {
+                                return UpAction::Quit;
+                            }
+                            return UpAction::None;
+                        }
+                        PressedSideBtn::None => {}
+                    }
 
-                        let was_drag = st.dragging && st.drag_moved;
-                        st.dragging = false;
-                        st.drag_moved = false;
-                        if was_drag {
-                            let mut patch = Map::new();
-                            patch.insert("x".to_string(), json!(st.orb_x));
-                            patch.insert("y".to_string(), json!(st.orb_y));
-                            let _ = save_prefs_patch(&st.state_root, &patch);
-                            layout_docked_windows(st);
-                        } else {
-                            st.input_visible = true;
-                            layout_docked_windows(st);
-                            ShowWindow(st.input_hwnd, SW_SHOW);
-                            SetForegroundWindow(st.input_hwnd);
-                            SetFocus(st.edit_hwnd);
+                    let was_drag = st.dragging && st.drag_moved;
+                    st.dragging = false;
+                    st.drag_moved = false;
+                    if was_drag {
+                        let mut patch = Map::new();
+                        patch.insert("x".to_string(), json!(st.orb_x));
+                        patch.insert("y".to_string(), json!(st.orb_y));
+                        let _ = save_prefs_patch(&st.state_root, &patch);
+                        UpAction::LayoutOnly(compute_layout(st))
+                    } else {
+                        st.input_visible = true;
+                        UpAction::FocusInput {
+                            snap: compute_layout(st),
+                            input_hwnd: st.input_hwnd,
+                            edit_hwnd: st.edit_hwnd,
                         }
                     }
                 });
-                if should_quit {
-                    PostQuitMessage(0);
+                // Perform all windowing/focus calls strictly AFTER releasing HUD_STATE borrow_mut()!
+                match action {
+                    UpAction::None => {}
+                    UpAction::Quit => PostQuitMessage(0),
+                    UpAction::LayoutOnly(snap) => apply_layout(snap),
+                    UpAction::FocusInput { snap, input_hwnd, edit_hwnd } => {
+                        apply_layout(snap);
+                        ShowWindow(input_hwnd, SW_SHOW);
+                        SetForegroundWindow(input_hwnd);
+                        SetFocus(edit_hwnd);
+                    }
                 }
                 0
             }
@@ -1504,27 +1673,38 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 };
                 match cmd {
                     CMD_TOGGLE_INPUT => {
-                        HUD_STATE.with(|cell| {
-                            if let Some(st) = cell.borrow_mut().as_mut() {
-                                st.input_visible = !st.input_visible;
-                                ShowWindow(st.input_hwnd, if st.input_visible { SW_SHOW } else { SW_HIDE });
-                                if !st.input_visible {
-                                    st.reply_visible = false;
-                                    ShowWindow(st.reply_hwnd, SW_HIDE);
-                                }
-                            }
+                        let upd = HUD_STATE.with(|cell| {
+                            let mut b = cell.borrow_mut();
+                            let st = b.as_mut()?;
+                            st.input_visible = !st.input_visible;
+                            let hide_rp = if !st.input_visible {
+                                st.reply_visible = false;
+                                Some(st.reply_hwnd)
+                            } else {
+                                None
+                            };
+                            Some((st.input_hwnd, st.input_visible, hide_rp))
                         });
+                        if let Some((ih, vis, hide_rp)) = upd {
+                            ShowWindow(ih, if vis { SW_SHOW } else { SW_HIDE });
+                            if let Some(rp) = hide_rp {
+                                ShowWindow(rp, SW_HIDE);
+                            }
+                        }
                     }
                     CMD_CLEAR_HISTORY => {
-                        HUD_STATE.with(|cell| {
-                            if let Some(st) = cell.borrow_mut().as_mut() {
-                                if let Ok(mut h) = st.history.lock() {
-                                    h.clear();
-                                }
-                                st.reply_visible = false;
-                                ShowWindow(st.reply_hwnd, SW_HIDE);
+                        let hide_rp = HUD_STATE.with(|cell| {
+                            let mut b = cell.borrow_mut();
+                            let st = b.as_mut()?;
+                            if let Ok(mut h) = st.history.lock() {
+                                h.clear();
                             }
+                            st.reply_visible = false;
+                            Some(st.reply_hwnd)
                         });
+                        if let Some(rp) = hide_rp {
+                            ShowWindow(rp, SW_HIDE);
+                        }
                     }
                     CMD_CTRL_OBSERVE => set_pref("control_mode", "observe"),
                     CMD_CTRL_TUTOR => set_pref("control_mode", "tutor"),
@@ -1804,6 +1984,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         SendMessageW(reply_steps_hwnd, WM_SETFONT, font_small as usize, 1);
 
         let old_edit_proc = SetWindowLongPtrW(edit_hwnd, GWLP_WNDPROC, edit_subclass_proc as *const () as isize);
+        OLD_EDIT_PROC.with(|c| c.set(old_edit_proc));
 
         let init_state = HudState {
             state_root,
@@ -1862,23 +2043,24 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             card_brush: std::ptr::null_mut(),
             font_ui,
             font_small,
-            old_edit_proc,
         };
 
         // Store HUD_STATE BEFORE any painting or ShowWindow so WM_PAINT/WM_ERASEBKGND never see None.
         HUD_STATE.with(|cell| {
             *cell.borrow_mut() = Some(init_state);
         });
-        HUD_STATE.with(|cell| {
-            if let Some(st) = cell.borrow_mut().as_mut() {
-                refresh_theme_brushes(st);
-                apply_window_regions(st);
-                layout_docked_windows(st);
-                paint_orb(st);
-                sync_input_controls(st);
-            }
+        let init_layout = HUD_STATE.with(|cell| {
+            let mut b = cell.borrow_mut();
+            let st = b.as_mut()?;
+            refresh_theme_brushes(st);
+            apply_window_regions(st);
+            paint_orb(st);
+            Some(compute_layout(st))
         });
-        // Show & synchronously paint AFTER releasing borrow_mut() so WM_PAINT/WM_CTLCOLOR* can borrow safely.
+        // Layout, show & synchronously paint AFTER releasing borrow_mut().
+        if let Some(snap) = init_layout {
+            apply_layout(snap);
+        }
         ShowWindow(input_hwnd, SW_SHOWNOACTIVATE);
         InvalidateRect(input_hwnd, std::ptr::null(), 1);
         UpdateWindow(input_hwnd);
