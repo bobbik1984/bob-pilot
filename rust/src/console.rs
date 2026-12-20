@@ -95,50 +95,290 @@ fn start_console_listener(state_root: PathBuf) -> Result<ConsoleHandle, String> 
     Ok(ConsoleHandle { port, token })
 }
 
-/// Builds clean frameless `--app=` window arguments for a standalone BobPilot Console window.
-pub fn build_app_window_args(
-    profile_dir: &Path,
-    url: &str,
-    w: i32,
-    h: i32,
-    x: i32,
-    y: i32,
-) -> Vec<String> {
-    vec![
-        format!("--app={url}"),
-        format!("--user-data-dir={}", profile_dir.display()),
-        format!("--window-size={w},{h}"),
-        format!("--window-position={x},{y}"),
-        "--no-first-run".to_string(),
-        "--no-default-browser-check".to_string(),
-        "--disable-extensions".to_string(),
-    ]
+/// Computes a centered desktop rectangle `(x, y, w, h)` clamped to the primary screen.
+pub fn compute_centered_console_rect(screen_w: i32, screen_h: i32) -> (i32, i32, i32, i32) {
+    let w = 880.min((screen_w - 40).max(640));
+    let h = 680.min((screen_h - 60).max(480));
+    let x = ((screen_w - w) / 2).max(16);
+    let y = ((screen_h - h) / 2).max(16);
+    (x, y, w, h)
 }
 
-/// Starts the embedded console (if not running) and opens it in its own compact frameless window (`880×680`).
+#[cfg(windows)]
+static CONSOLE_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+#[cfg(windows)]
+pub fn is_console_window_open() -> bool {
+    let raw = CONSOLE_HWND.load(Ordering::Relaxed);
+    if raw == 0 {
+        return false;
+    }
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(raw as windows_sys::Win32::Foundation::HWND) != 0
+    }
+}
+
+#[cfg(not(windows))]
+pub fn is_console_window_open() -> bool {
+    false
+}
+
+/// Starts the embedded console (if not running) and opens it inside a true native Win32
+/// desktop window owned by `bob-pilot.exe` (embedded WebView2 with isolated data directory,
+/// zero Microsoft Edge sync popups or browser chrome).
 pub fn open_advanced_console(state_root: &Path) -> Result<String, String> {
     let url = ensure_console_started(state_root.to_path_buf())?;
     #[cfg(windows)]
     {
-        if let Some(exe) = crate::win32_desktop::find_native_edge_exe()
-            .or_else(crate::win32_desktop::find_native_chrome_exe)
-        {
-            let profile_dir = state_root.join("console_app_profile");
-            let _ = std::fs::create_dir_all(&profile_dir);
-            let m = crate::win32_desktop::get_screen_metrics();
-            let win_w = 880.min((m.primary_width - 40).max(640));
-            let win_h = 680.min((m.primary_height - 60).max(480));
-            let x = ((m.primary_width - win_w) / 2).max(16);
-            let y = ((m.primary_height - win_h) / 2).max(16);
-            let args = build_app_window_args(&profile_dir, &url, win_w, win_h, x, y);
-            if std::process::Command::new(&exe).args(&args).spawn().is_ok() {
-                return Ok(url);
+        if is_console_window_open() {
+            let h = CONSOLE_HWND.load(Ordering::Relaxed) as windows_sys::Win32::Foundation::HWND;
+            unsafe {
+                use windows_sys::Win32::UI::WindowsAndMessaging::{
+                    IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
+                };
+                if IsIconic(h) != 0 {
+                    ShowWindow(h, SW_RESTORE);
+                } else {
+                    ShowWindow(h, SW_SHOW);
+                }
+                SetForegroundWindow(h);
             }
+            return Ok(url);
         }
-        let gate = crate::safety::ActionGate::from_state_root(state_root);
-        let _ = crate::win32_desktop::open_url_in_user_browser(&url, &gate)?;
+        let root_clone = state_root.to_path_buf();
+        let url_clone = url.clone();
+        std::thread::spawn(move || {
+            if let Err(_e) = win32_native::run_native_webview_window(&root_clone, &url_clone) {
+                let gate = crate::safety::ActionGate::from_state_root(&root_clone);
+                let _ = crate::win32_desktop::open_url_in_user_browser(&url_clone, &gate);
+            }
+        });
     }
     Ok(url)
+}
+
+#[cfg(windows)]
+mod win32_native {
+    use super::*;
+    use std::cell::RefCell;
+    use std::sync::mpsc;
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2Controller,
+    };
+    use webview2_com::{
+        CreateCoreWebView2ControllerCompletedHandler,
+        CreateCoreWebView2EnvironmentCompletedHandler,
+    };
+    use windows::core::{PCWSTR, w};
+    use windows::Win32::Foundation::{E_POINTER, HWND as WinHwnd, RECT as WinRect};
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+    use windows_sys::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject};
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW, LoadCursorW,
+        PostQuitMessage, RegisterClassW, SetForegroundWindow, ShowWindow, TranslateMessage,
+        IDC_ARROW, MSG, SW_SHOW, WM_DESTROY, WM_SIZE, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+    };
+
+    thread_local! {
+        static CONTROLLER: RefCell<Option<ICoreWebView2Controller>> = const { RefCell::new(None) };
+    }
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        match msg {
+            WM_SIZE => {
+                let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                GetClientRect(hwnd, &mut rc);
+                CONTROLLER.with(|cell| {
+                    if let Some(ctrl) = cell.borrow().as_ref() {
+                        let _ = ctrl.SetBounds(WinRect {
+                            left: 0,
+                            top: 0,
+                            right: rc.right.max(1),
+                            bottom: rc.bottom.max(1),
+                        });
+                    }
+                });
+                0
+            }
+            WM_DESTROY => {
+                CONTROLLER.with(|cell| {
+                    if let Some(ctrl) = cell.borrow_mut().take() {
+                        let _ = ctrl.Close();
+                    }
+                });
+                CONSOLE_HWND.store(0, Ordering::Relaxed);
+                PostQuitMessage(0);
+                0
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+
+    pub fn run_native_webview_window(state_root: &Path, url: &str) -> Result<(), String> {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
+        let prefs = load_prefs(state_root);
+        let is_dark = prefs.theme != "light";
+        let bg_colorref: u32 = if is_dark { 0x0A0A0A } else { 0xFAFAFA };
+        let m = crate::win32_desktop::get_screen_metrics();
+        let (x, y, w, h) = compute_centered_console_rect(m.primary_width, m.primary_height);
+
+        let user_data_dir = state_root.join("console_webview_data");
+        let _ = std::fs::create_dir_all(&user_data_dir);
+        let user_data_w = wide(&user_data_dir.to_string_lossy());
+        let url_w = wide(url);
+
+        unsafe {
+            let cls = wide("BobPilotConsoleNativeWin");
+            let title = wide("BobPilot · 高级设置");
+            let hinst = GetModuleHandleW(std::ptr::null());
+            let bg_brush = CreateSolidBrush(bg_colorref);
+            let wc = WNDCLASSW {
+                style: 0,
+                lpfnWndProc: Some(wnd_proc),
+                cbClsExtra: 0,
+                cbWndExtra: 0,
+                hInstance: hinst,
+                hIcon: std::ptr::null_mut(),
+                hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
+                hbrBackground: bg_brush,
+                lpszMenuName: std::ptr::null(),
+                lpszClassName: cls.as_ptr(),
+            };
+            RegisterClassW(&wc);
+
+            let hwnd = CreateWindowExW(
+                0,
+                cls.as_ptr(),
+                title.as_ptr(),
+                WS_OVERLAPPEDWINDOW,
+                x, y, w, h,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                hinst,
+                std::ptr::null(),
+            );
+            if hwnd.is_null() {
+                DeleteObject(bg_brush);
+                CoUninitialize();
+                return Err("CreateWindowExW failed".to_string());
+            }
+            CONSOLE_HWND.store(hwnd as isize, Ordering::Relaxed);
+
+            // Win11 dark titlebar (DWMWA_USE_IMMERSIVE_DARK_MODE = 20) & rounded corners (33)
+            let dark_val: i32 = if is_dark { 1 } else { 0 };
+            let _ = DwmSetWindowAttribute(hwnd, 20, &dark_val as *const _ as *const _, 4);
+            let corner_pref: i32 = 2;
+            let _ = DwmSetWindowAttribute(hwnd, 33, &corner_pref as *const _ as *const _, 4);
+
+            ShowWindow(hwnd, SW_SHOW);
+            SetForegroundWindow(hwnd);
+
+            let env_res = {
+                let (tx, rx) = mpsc::channel();
+                CreateCoreWebView2EnvironmentCompletedHandler::wait_for_async_operation(
+                    Box::new(move |handler| {
+                        CreateCoreWebView2EnvironmentWithOptions(
+                            PCWSTR::null(),
+                            PCWSTR(user_data_w.as_ptr()),
+                            None,
+                            &handler,
+                        )
+                        .map_err(webview2_com::Error::WindowsError)
+                    }),
+                    Box::new(move |hr, env| {
+                        hr?;
+                        let _ = tx.send(env.ok_or_else(|| windows::core::Error::from(E_POINTER)));
+                        Ok(())
+                    }),
+                )
+                .map_err(|e| format!("WebView2 env init failed: {e}"))?;
+                rx.recv()
+                    .map_err(|_| "WebView2 env channel closed".to_string())?
+                    .map_err(|e| format!("WebView2 env error: {e}"))
+            };
+            let env = match env_res {
+                Ok(e) => e,
+                Err(msg) => {
+                    windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd);
+                    DeleteObject(bg_brush);
+                    CoUninitialize();
+                    return Err(msg);
+                }
+            };
+
+            let win_hwnd = WinHwnd(hwnd as *mut _);
+            let ctrl_res = {
+                let (tx, rx) = mpsc::channel();
+                CreateCoreWebView2ControllerCompletedHandler::wait_for_async_operation(
+                    Box::new(move |handler| {
+                        env.CreateCoreWebView2Controller(win_hwnd, &handler)
+                            .map_err(webview2_com::Error::WindowsError)
+                    }),
+                    Box::new(move |hr, ctrl| {
+                        hr?;
+                        let _ = tx.send(ctrl.ok_or_else(|| windows::core::Error::from(E_POINTER)));
+                        Ok(())
+                    }),
+                )
+                .map_err(|e| format!("WebView2 controller init failed: {e}"))?;
+                rx.recv()
+                    .map_err(|_| "WebView2 controller channel closed".to_string())?
+                    .map_err(|e| format!("WebView2 controller error: {e}"))
+            };
+            let ctrl = match ctrl_res {
+                Ok(c) => c,
+                Err(msg) => {
+                    windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd);
+                    DeleteObject(bg_brush);
+                    CoUninitialize();
+                    return Err(msg);
+                }
+            };
+
+            let mut rc = RECT { left: 0, top: 0, right: w, bottom: h };
+            GetClientRect(hwnd, &mut rc);
+            let _ = ctrl.SetBounds(WinRect {
+                left: 0,
+                top: 0,
+                right: rc.right.max(1),
+                bottom: rc.bottom.max(1),
+            });
+            let _ = ctrl.SetIsVisible(true);
+
+            if let Ok(wv) = ctrl.CoreWebView2() {
+                if let Ok(settings) = wv.Settings() {
+                    let _ = settings.SetIsStatusBarEnabled(false);
+                    let _ = settings.SetAreDefaultContextMenusEnabled(true);
+                    let _ = settings.SetIsZoomControlEnabled(false);
+                }
+                let _ = wv.Navigate(PCWSTR(url_w.as_ptr()));
+            }
+            // Keep title strictly clean (avoid unused import warning on `w!`).
+            let _ = w!("BobPilot");
+
+            CONTROLLER.with(|cell| {
+                *cell.borrow_mut() = Some(ctrl);
+            });
+
+            let mut msg: MSG = std::mem::zeroed();
+            while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            DeleteObject(bg_brush);
+            CoUninitialize();
+        }
+        Ok(())
+    }
 }
 
 fn is_allowed_host(host: &str, port: u16) -> bool {
@@ -451,20 +691,14 @@ mod tests {
     }
 
     #[test]
-    fn app_window_args_use_app_mode_and_compact_size() {
-        let args = build_app_window_args(
-            Path::new(r"C:\tmp\console_app_profile"),
-            "http://127.0.0.1:50000/?token=abc",
-            880,
-            680,
-            120,
-            80,
-        );
-        assert!(args.iter().any(|a| a == "--app=http://127.0.0.1:50000/?token=abc"));
-        assert!(args.iter().any(|a| a == "--window-size=880,680"));
-        assert!(args.iter().any(|a| a == "--window-position=120,80"));
-        assert!(args.iter().any(|a| a.starts_with("--user-data-dir=")));
-        assert!(!args.iter().any(|a| a.contains("enable-automation")));
+    fn centered_console_rect_clamps_to_screen() {
+        let (x, y, w, h) = compute_centered_console_rect(1920, 1080);
+        assert_eq!((w, h), (880, 680));
+        assert_eq!(x, 520);
+        assert_eq!(y, 200);
+        let (sx, sy, sw, sh) = compute_centered_console_rect(800, 600);
+        assert_eq!((sw, sh), (760, 540));
+        assert!(sx >= 16 && sy >= 16);
     }
 
     #[test]

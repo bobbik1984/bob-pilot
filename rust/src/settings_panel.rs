@@ -759,14 +759,14 @@ mod win32_menu {
                         let adv_hov = m.layout.row_advanced.contains(m.hover_x, m.hover_y);
                         let adv_tr = PanelRect::new(m.layout.row_advanced.x + lp, m.layout.row_advanced.y, m.layout.row_advanced.w - lp * 2, m.layout.row_advanced.h);
                         draw_lbl(
-                            mem_dc, m.font_bold, adv_tr, "⚙ 高级控制台 (模型 / 思考)…",
+                            mem_dc, m.font_bold, adv_tr, "⚙ 高级设置与模型…",
                             if adv_hov { pal.accent_ink } else { pal.text },
                             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
                         );
 
                         for (r, lbl) in [
-                            (m.layout.row_edge, "打开持久工作 Edge"),
-                            (m.layout.row_copy, "复制 AI 接入说明"),
+                            (m.layout.row_edge, "打开专用工作浏览器"),
+                            (m.layout.row_copy, "复制给其他 AI 接入"),
                             (m.layout.row_clear, "清空当前对话"),
                         ] {
                             let tr = PanelRect::new(r.x + lp, r.y, r.w - lp * 2, r.h);
@@ -799,7 +799,16 @@ mod win32_menu {
         }
         let st = load_console_brain_state(&snap.state_root);
         let model = st["model"].as_str().unwrap_or("deepseek-flash");
-        let tl = st["thinking_level"].as_str().unwrap_or("off");
+        let tl = match st["thinking_level"].as_str().unwrap_or("off") {
+            "off" => "关思考",
+            "minimal" => "极简",
+            "low" => "轻思考",
+            "medium" => "适中",
+            "high" => "深思考",
+            "xhigh" => "极致",
+            "auto" => "自动",
+            other => other,
+        };
         let has_key = st["has_key"].as_bool().unwrap_or(false);
         let model_label = format!("{model} · {tl}");
         let layout = compute_menu_layout(snap.scale, snap.paused_task_present);

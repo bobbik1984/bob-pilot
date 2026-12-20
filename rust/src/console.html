@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>BobPilot · 高级控制台 (Advanced)</title>
+<title>BobPilot · 高级设置</title>
 <style>
 :root {
   --bg-root: #0a0a0a;
@@ -180,18 +180,17 @@ tr:hover td { background: var(--bg-secondary); }
   <div class="brand">
     <span class="brand-dot"></span>
     <div>
-      <div class="brand-title">BobPilot Console</div>
-      <div class="brand-sub" id="verTag">v0.2.0 · Advanced</div>
+      <div class="brand-title">BobPilot</div>
+      <div class="brand-sub" id="verTag">v0.2.0 · 高级设置</div>
     </div>
   </div>
-  <button class="nav-item active" data-tab="models">模型与推理</button>
-  <button class="nav-item" data-tab="safety">安全与模式</button>
-  <button class="nav-item" data-tab="rules">规则与记忆</button>
-  <button class="nav-item" data-tab="telemetry">极客遥测与 MCP</button>
+  <button class="nav-item active" data-tab="models">模型设置</button>
+  <button class="nav-item" data-tab="safety">安全与权限</button>
+  <button class="nav-item" data-tab="rules">习惯与记忆</button>
+  <button class="nav-item" data-tab="telemetry">用量与连接</button>
   <div class="sidebar-foot">
-    <div>仅监听 <code>127.0.0.1</code> 回环</div>
-    <div>零 <code>.env</code> 读取 · 仅掩码回显</div>
-    <div style="margin-top:8px"><button class="btn sm" id="themeToggleBtn">切换明暗主题</button></div>
+    <div>本地运行 · 密钥仅存本机</div>
+    <div style="margin-top:8px"><button class="btn sm" id="themeToggleBtn">切换深浅外观</button></div>
   </div>
 </aside>
 
@@ -200,10 +199,10 @@ tr:hover td { background: var(--bg-secondary); }
   <section class="tab-pane active" id="tab-models">
     <div class="page-head">
       <div>
-        <h1>模型与推理配置</h1>
-        <p>8 家服务商 SSOT 视觉/结构化模型矩阵 · 思考等级直调 · 仅在你点击「测试连通性」时发请求</p>
+        <h1>模型设置</h1>
+        <p>管理多家模型密钥、切换主力与备用模型，并调节思考深度</p>
       </div>
-      <button class="btn" id="refreshBtn">刷新状态</button>
+      <button class="btn" id="refreshBtn">刷新</button>
     </div>
 
     <div class="hero">
@@ -215,35 +214,35 @@ tr:hover td { background: var(--bg-secondary); }
         <span class="badge" id="heroFallback">-</span>
       </div>
       <div class="row-inline">
-        <span class="mono" id="pingResult" style="font-size:11.5px;color:var(--text-secondary)"></span>
+        <span class="mono" id="pingResult" style="font-size:12px;color:var(--text-secondary)"></span>
         <button class="btn primary" id="pingBtn">测试连通性</button>
       </div>
     </div>
 
     <div class="card">
       <div class="card-title">
-        <span>服务商 API Key 槽位矩阵（点击卡片展开编辑）</span>
-        <span style="font-size:11px;color:var(--text-tertiary);font-weight:400">独立槽位持久化，切换主模型不丢 Key</span>
+        <span>我的模型密钥（点击卡片填入）</span>
+        <span style="font-size:12px;color:var(--text-tertiary);font-weight:400">各家独立保存，切换模型不丢失密钥</span>
       </div>
       <div class="provider-grid" id="providerGrid"></div>
     </div>
 
     <div class="card">
       <div class="card-title">
-        <span>主流模型目录（2026-12-19 SSOT）</span>
+        <span>可用模型列表</span>
         <div class="filter-bar" id="filterBar">
           <button class="pill active" data-filter="all">全部</button>
-          <button class="pill" data-filter="vision">👁 仅视觉（可看屏幕）</button>
-          <button class="pill" data-filter="text">📐 仅结构化 L2</button>
-          <button class="pill" data-filter="cn">国产直连</button>
-          <button class="pill" data-filter="global">海外旗舰</button>
+          <button class="pill" data-filter="vision">可看屏幕（推荐）</button>
+          <button class="pill" data-filter="text">仅文字/表格</button>
+          <button class="pill" data-filter="cn">国内直连</button>
+          <button class="pill" data-filter="global">海外模型</button>
         </div>
       </div>
       <div>
         <table>
           <thead>
             <tr>
-              <th style="width:40%">模型 / 服务商</th><th style="width:18%">能力</th><th style="width:20%">单价</th><th style="width:22%">操作</th>
+              <th style="width:40%">模型与服务商</th><th style="width:20%">支持能力</th><th style="width:20%">参考价格</th><th style="width:20%">设为</th>
             </tr>
           </thead>
           <tbody id="modelTableBody"></tbody>
@@ -252,105 +251,103 @@ tr:hover td { background: var(--bg-secondary); }
     </div>
 
     <div class="card">
-      <div class="card-title"><span>推理细节、思考等级与硬限额</span></div>
-      <div class="grid-2">
-        <div class="field">
-          <label>思考程度 (thinking_level)</label>
-          <div class="seg-row" id="thinkingSegs"></div>
-          <div style="margin-top:8px;font-size:11px;color:var(--text-tertiary)">高亮为当前模型原生支持档位；Gemini Neon/Carbon 与 GPT-6.3 Astra 不支持 minimal/none 时会自动安全映射为 low。</div>
-        </div>
-        <div class="field">
-          <label>实际下发 JSON 参数预览（Live）</label>
-          <pre class="pre-box" id="payloadPreview">{}</pre>
-        </div>
+      <div class="card-title"><span>思考深度与高级选项</span></div>
+      <div class="field">
+        <label>思考深度（日常操作建议「关闭（最快）」）</label>
+        <div class="seg-row" id="thinkingSegs"></div>
+        <div style="margin-top:6px;font-size:12px;color:var(--text-tertiary)">高亮为当前模型直接支持的档位；不支持极低档的模型会自动切换为「轻度」。</div>
       </div>
+      <details style="margin-top:12px">
+        <summary style="cursor:pointer;font-size:12px;color:var(--text-secondary);user-select:none">查看接口原始参数（进阶）</summary>
+        <pre class="pre-box" id="payloadPreview" style="margin-top:8px">{}</pre>
+      </details>
 
       <div id="visionWarn" class="warn-strip" style="margin-top:12px;display:none">
-        当前所选模型为纯文本/L2 模型，已自动建议关闭 supports_vision；若坚持启用截图输入可能报错。
+        此模型不支持直接看屏幕截图，仅适合文字、网页与表格任务；如需操作陌生桌面软件，建议选择标注「可看屏幕」的模型。
       </div>
 
       <div class="grid-4" style="margin-top:14px">
-        <div class="field"><label>单任务最大步数 (5–60)</label><input type="number" id="maxSteps" min="5" max="60"></div>
-        <div class="field"><label>单任务超时秒数 (30–600)</label><input type="number" id="maxSecs" min="30" max="600"></div>
-        <div class="field"><label>单任务花费上限 USD</label><input type="number" id="maxUsd" step="0.05" min="0.02" max="5"></div>
-        <div class="field"><label>截图长边 px (0=跟随模式)</label><input type="number" id="maxEdge" min="0" max="1920"></div>
+        <div class="field"><label>单次最多操作步数（5–60）</label><input type="number" id="maxSteps" min="5" max="60"></div>
+        <div class="field"><label>单次最长等待（秒）</label><input type="number" id="maxSecs" min="30" max="600"></div>
+        <div class="field"><label>单次费用上限（USD）</label><input type="number" id="maxUsd" step="0.05" min="0.02" max="5"></div>
+        <div class="field"><label>截图清晰度（0 为自动）</label><input type="number" id="maxEdge" min="0" max="1920"></div>
       </div>
 
       <div class="grid-2" style="margin-top:14px">
         <div class="field">
-          <label>主模型配置</label>
+          <label>主力模型设置</label>
           <div class="row-inline">
-            <input type="text" id="cfgModel" placeholder="model id" style="flex:1">
+            <input type="text" id="cfgModel" placeholder="模型名称" style="flex:1">
             <label style="display:inline-flex;align-items:center;gap:6px;margin:0;cursor:pointer;white-space:nowrap">
-              <input type="checkbox" id="cfgVision"> supports_vision
+              <input type="checkbox" id="cfgVision"> 允许发送屏幕截图
             </label>
           </div>
           <input type="text" id="cfgBaseUrl" placeholder="https://..." style="margin-top:6px">
         </div>
         <div class="field">
-          <label>授权备用兜底链</label>
+          <label>备用模型设置</label>
           <div class="row-inline" style="margin-bottom:6px">
             <label style="display:inline-flex;align-items:center;gap:6px;margin:0;cursor:pointer">
-              <input type="checkbox" id="cfgAllowFb"> 允许主模型失败后自动切备用
+              <input type="checkbox" id="cfgAllowFb"> 主力故障时自动切换备用模型
             </label>
           </div>
           <div class="row-inline">
             <select id="cfgFbProvider" style="width:140px"></select>
-            <input type="text" id="cfgFbModel" placeholder="fallback model" style="flex:1">
+            <input type="text" id="cfgFbModel" placeholder="备用模型名称" style="flex:1">
           </div>
         </div>
       </div>
 
       <div class="row-inline" style="margin-top:16px;justify-content:flex-end">
-        <button class="btn primary" id="saveBrainBtn">保存推理配置并立即生效</button>
+        <button class="btn primary" id="saveBrainBtn">保存并立即生效</button>
       </div>
     </div>
   </section>
 
   <!-- TAB 2: Safety & Modes -->
   <section class="tab-pane" id="tab-safety">
-    <div class="page-head"><div><h1>安全与模式</h1><p>桌面权限、微信三档红线、资源调度与急停控制</p></div></div>
+    <div class="page-head"><div><h1>安全与权限</h1><p>控制助手能执行的操作范围、微信保护与紧急停止</p></div></div>
     <div class="card">
       <div class="grid-2">
-        <div class="field"><label>桌面控制权限 (control_mode)</label><div class="seg-row" id="ctrlModeSegs"></div></div>
-        <div class="field"><label>微信安全档位 (wechat_mode)</label><div class="seg-row" id="wxModeSegs"></div></div>
-        <div class="field"><label>资源策略 (resource_mode)</label><div class="seg-row" id="resModeSegs"></div></div>
+        <div class="field"><label>电脑操作权限</label><div class="seg-row" id="ctrlModeSegs"></div></div>
+        <div class="field"><label>微信保护级别</label><div class="seg-row" id="wxModeSegs"></div></div>
+        <div class="field"><label>省流与速度</label><div class="seg-row" id="resModeSegs"></div></div>
         <div class="field">
-          <label>桌宠 HUD 选项</label>
+          <label>桌面悬浮球</label>
           <div class="row-inline" style="padding-top:4px">
             <label style="display:inline-flex;gap:6px;align-items:center;margin:0;cursor:pointer"><input type="checkbox" id="prefPin"> 固定显示输入框</label>
-            <label style="display:inline-flex;gap:6px;align-items:center;margin:0;cursor:pointer"><input type="checkbox" id="prefStealth"> 截屏隐身</label>
+            <label style="display:inline-flex;gap:6px;align-items:center;margin:0;cursor:pointer"><input type="checkbox" id="prefStealth"> 截屏时隐藏自身</label>
           </div>
         </div>
       </div>
     </div>
     <div class="card">
-      <div class="card-title"><span>紧急停止开关 (KillSwitch)</span><span class="badge" id="ksBadge">-</span></div>
+      <div class="card-title"><span>紧急停止</span><span class="badge" id="ksBadge">-</span></div>
       <div class="row-inline">
-        <button class="btn danger" id="ksTriggerBtn">触发急停</button>
-        <button class="btn primary" id="ksResetBtn">本机解除急停</button>
+        <button class="btn danger" id="ksTriggerBtn">立即紧急停止</button>
+        <button class="btn primary" id="ksResetBtn">恢复运行</button>
       </div>
     </div>
   </section>
 
   <!-- TAB 3: Rules & Memory -->
   <section class="tab-pane" id="tab-rules">
-    <div class="page-head"><div><h1>规则与记忆</h1><p>热加载只读注入系统提示词的 AGENTS.md 与近期脱敏对话记忆</p></div></div>
+    <div class="page-head"><div><h1>习惯与记忆</h1><p>写下你的日常偏好与红线，助手每次执行任务都会自动遵守</p></div></div>
     <div class="card">
-      <div class="card-title"><span>AGENTS.md</span><button class="btn primary sm" id="saveAgentsBtn">保存规则</button></div>
+      <div class="card-title"><span>助手工作习惯（AGENTS.md）</span><button class="btn primary sm" id="saveAgentsBtn">保存</button></div>
       <textarea id="agentsEditor"></textarea>
     </div>
     <div class="card">
       <div class="grid-2">
         <div class="field">
-          <label>只读知识库注册表路径 (project_registry.yaml)</label>
+          <label>本地项目清单路径（可选）</label>
           <div class="row-inline">
             <input type="text" id="kbPathInput" placeholder="留空表示不启用">
-            <button class="btn sm" id="saveKbBtn">保存路径</button>
+            <button class="btn sm" id="saveKbBtn">保存</button>
           </div>
         </div>
         <div class="field">
-          <label>近期会话记忆</label>
+          <label>近期对话记忆</label>
           <div class="row-inline" style="padding-top:4px">
             <span class="mono" id="chatTurnsText">0 轮</span>
             <button class="btn danger sm" id="clearChatBtn">清空记忆</button>
@@ -362,28 +359,28 @@ tr:hover td { background: var(--bg-secondary); }
 
   <!-- TAB 4: Telemetry & MCP -->
   <section class="tab-pane" id="tab-telemetry">
-    <div class="page-head"><div><h1>极客遥测与 MCP</h1><p>28 工具 MCP 接入配置、预算消耗与审计耗时统计</p></div></div>
+    <div class="page-head"><div><h1>用量与连接</h1><p>查看本月估算花费、连接其他 AI 助手与最近操作记录</p></div></div>
     <div class="card">
-      <div class="card-title"><span>预算账本 (USD)</span><span class="mono" id="budgetSummary">-</span></div>
+      <div class="card-title"><span>本月估算花费</span><span class="mono" id="budgetSummary">-</span></div>
       <div class="meter"><div class="meter-fill" id="budgetBar" style="width:0%"></div></div>
     </div>
     <div class="card">
       <div class="card-title">
-        <span>MCP 客户端配置片段</span>
+        <span>接入其他 AI 助手（MCP 配置）</span>
         <div class="row-inline">
           <button class="btn sm" id="copyJsonBtn">复制 JSON</button>
-          <button class="btn sm" id="copyTomlBtn">复制 TOML</button>
+          <button class="btn sm" id="copyTomlBtn">复制 Codex 配置</button>
         </div>
       </div>
       <pre class="pre-box" id="mcpJsonBox"></pre>
     </div>
     <div class="card">
-      <div class="card-title"><span>MCP 工具延迟统计 (audit.jsonl)</span></div>
-      <table><thead><tr><th>工具</th><th>调用次数</th><th>平均耗时</th><th>最大耗时</th></tr></thead><tbody id="latencyBody"></tbody></table>
+      <div class="card-title"><span>工具响应耗时统计</span></div>
+      <table><thead><tr><th>工具</th><th>次数</th><th>平均耗时</th><th>最大耗时</th></tr></thead><tbody id="latencyBody"></tbody></table>
     </div>
     <div class="card">
-      <div class="card-title"><span>最近脱敏审计日志</span></div>
-      <pre class="pre-box" id="auditBox" style="max-height:260px"></pre>
+      <div class="card-title"><span>最近操作记录</span></div>
+      <pre class="pre-box" id="auditBox" style="max-height:240px"></pre>
     </div>
   </section>
 </main>
@@ -394,6 +391,7 @@ const TOKEN = window.__BP_TOKEN__ || "";
 let STATE = null;
 let CUR_FILTER = "all";
 const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "auto"];
+const THINKING_LABELS = { off: "关闭（最快）", minimal: "极简", low: "轻度", medium: "适中", high: "深度", xhigh: "极致", auto: "自动" };
 
 function esc(s) { return String(s ?? "").replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function toast(msg) {
@@ -441,17 +439,17 @@ function renderAll() {
   if (!STATE) return;
   const theme = STATE.prefs?.theme === "light" ? "light" : "dark";
   document.documentElement.setAttribute("data-theme", theme);
-  document.getElementById("verTag").textContent = "v" + (STATE.version || "0.2.0") + " · Advanced";
+  document.getElementById("verTag").textContent = "v" + (STATE.version || "0.2.0") + " · 高级设置";
 
   const b = STATE.brain;
   document.getElementById("heroModel").textContent = b.model || "-";
   document.getElementById("heroProvider").textContent = b.provider || "-";
   const hv = document.getElementById("heroVision");
-  hv.textContent = b.supports_vision ? "👁 视觉已启用" : "📐 仅 L2 文本";
+  hv.textContent = b.supports_vision ? "可看屏幕" : "仅文字";
   hv.className = "badge " + (b.supports_vision ? "ok" : "warn");
-  document.getElementById("heroThinking").textContent = "思考: " + (b.thinking_level || "off");
+  document.getElementById("heroThinking").textContent = "思考：" + (THINKING_LABELS[b.thinking_level || "off"] || b.thinking_level || "关闭");
   const hf = document.getElementById("heroFallback");
-  hf.textContent = b.allow_fallback ? ("兜底: " + b.fallback_model) : "兜底: 关闭";
+  hf.textContent = b.allow_fallback ? ("备用：" + b.fallback_model) : "备用：关闭";
   hf.className = "badge " + (b.allow_fallback ? "accent" : "");
 
   // Provider Grid
@@ -539,14 +537,14 @@ function renderAll() {
   renderThinkingSegs(b.provider, b.model, b.thinking_level || "off");
 
   // Safety Tab
-  renderSegs("ctrlModeSegs", [["observe","只看"],["tutor","指引"],["copilot","协作"],["auto","代办"]], STATE.prefs?.control_mode, async v => {
-    await api("/api/prefs", "POST", { control_mode: v }); toast("权限已更新: " + v); await refresh();
+  renderSegs("ctrlModeSegs", [["observe","只看屏幕"],["tutor","仅画框指引"],["copilot","协作操作"],["auto","全自动代办"]], STATE.prefs?.control_mode, async v => {
+    await api("/api/prefs", "POST", { control_mode: v }); toast("权限已更新"); await refresh();
   });
-  renderSegs("wxModeSegs", [["readonly","只读"],["draft_assist","草稿"],["interactive_confirm","确认"]], STATE.prefs?.wechat_mode, async v => {
-    await api("/api/prefs", "POST", { wechat_mode: v }); toast("微信模式已更新: " + v); await refresh();
+  renderSegs("wxModeSegs", [["readonly","仅查看（最安全）"],["draft_assist","可填草稿不发送"],["interactive_confirm","发送前需确认"]], STATE.prefs?.wechat_mode, async v => {
+    await api("/api/prefs", "POST", { wechat_mode: v }); toast("微信保护已更新"); await refresh();
   });
-  renderSegs("resModeSegs", [["eco","省流 eco"],["balanced","均衡 balanced"],["live","实时 live"]], STATE.prefs?.resource_mode, async v => {
-    await api("/api/prefs", "POST", { resource_mode: v }); toast("资源策略已更新: " + v); await refresh();
+  renderSegs("resModeSegs", [["eco","省流省费"],["balanced","日常均衡"],["live","高速实时"]], STATE.prefs?.resource_mode, async v => {
+    await api("/api/prefs", "POST", { resource_mode: v }); toast("模式已更新"); await refresh();
   });
   document.getElementById("prefPin").checked = !!STATE.prefs?.pin_input;
   document.getElementById("prefStealth").checked = !!STATE.prefs?.stealth_capture;
@@ -584,7 +582,7 @@ function renderThinkingSegs(provider, model, activeLevel) {
   const el = document.getElementById("thinkingSegs");
   el.innerHTML = THINKING_LEVELS.map(lv => {
     const isSup = supported.includes(lv);
-    return `<button class="seg ${lv === activeLevel ? 'active' : ''} ${isSup ? '' : 'dim'}" data-lv="${lv}">${lv}</button>`;
+    return `<button class="seg ${lv === activeLevel ? 'active' : ''} ${isSup ? '' : 'dim'}" data-lv="${lv}">${THINKING_LABELS[lv] || lv}</button>`;
   }).join("");
   el.querySelectorAll(".seg").forEach(btn => {
     btn.onclick = () => {
@@ -611,8 +609,8 @@ function renderModelTable() {
   tbody.innerHTML = models.map(m => {
     const p = provMap[m.provider] || {};
     const caps = [
-      m.vision ? '<span class="badge ok">👁 视觉</span>' : '<span class="badge warn">📐 L2</span>',
-      m.computer_use ? '<span class="badge accent">CU</span>' : ''
+      m.vision ? '<span class="badge ok">可看屏幕</span>' : '<span class="badge warn">仅文字</span>',
+      m.computer_use ? '<span class="badge accent">擅长操机</span>' : ''
     ].join(" ");
     const price = m.price_cny && m.price_usd ? `${m.price_cny} · ${m.price_usd}` : (m.price_cny || m.price_usd || "-");
     const isPrimary = STATE.brain.model === m.id && STATE.brain.provider === m.provider;

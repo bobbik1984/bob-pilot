@@ -131,11 +131,13 @@ fn main() {
         "console" => {
             match console::open_advanced_console(&state_root) {
                 Ok(url) => {
-                    println!("BobPilot Advanced Console running at: {url}");
-                    println!("Press Ctrl+C to stop.");
-                    loop {
-                        std::thread::sleep(std::time::Duration::from_secs(60));
+                    println!("BobPilot Console running at: {url}");
+                    // Wait briefly for window thread to register HWND, then exit cleanly when closed.
+                    std::thread::sleep(std::time::Duration::from_millis(600));
+                    while console::is_console_window_open() {
+                        std::thread::sleep(std::time::Duration::from_millis(250));
                     }
+                    Ok(())
                 }
                 Err(e) => Err(e),
             }
