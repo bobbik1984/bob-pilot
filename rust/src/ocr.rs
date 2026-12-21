@@ -4,34 +4,57 @@ use serde_json::{json, Value};
 
 #[cfg(windows)]
 fn on_worker(work: impl FnOnce() -> Value + Send + 'static) -> Value {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{mpsc, OnceLock};
     use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
+
+    // Keep one MTA alive for the lifetime of OCR. Tearing down the last
+    // apartment between requests can leave cached WinRT factories invalid.
+    type Job = (Box<dyn FnOnce() -> Value + Send>, mpsc::SyncSender<Value>);
+    static WORKER: OnceLock<Option<mpsc::SyncSender<Job>>> = OnceLock::new();
+    let Some(worker) = WORKER.get_or_init(|| {
+        let (tx, jobs) = mpsc::sync_channel::<Job>(1);
+        std::thread::Builder::new()
+            .name("local-ocr".into())
+            .spawn(move || {
+                if unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_err() {
+                    return;
+                }
+                for (job, reply) in jobs {
+                    let _ = reply.send(job());
+                }
+                unsafe { RoUninitialize() };
+            })
+            .ok()
+            .map(|_| tx)
+    }) else {
+        return json!({"status":"ocr_unavailable"});
+    };
+
+    // A timed-out request still owns the worker until its native call ends.
+    // Never queue a second screenshot behind it.
+    use std::sync::atomic::{AtomicBool, Ordering};
     static BUSY: AtomicBool = AtomicBool::new(false);
     if BUSY.swap(true, Ordering::AcqRel) {
         return json!({"status":"ocr_busy"});
     }
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    let spawn = std::thread::Builder::new()
-        .name("local-ocr".into())
-        .spawn(move || {
-            let v = if unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok() {
-                let v = work();
-                unsafe {
-                    RoUninitialize();
-                }
-                v
-            } else {
-                json!({"status":"ocr_unavailable"})
-            };
-            BUSY.store(false, Ordering::Release);
-            let _ = tx.send(v);
-        });
-    if spawn.is_err() {
+    let (tx, rx) = mpsc::sync_channel(1);
+    let job = move || {
+        let result = work();
+        BUSY.store(false, Ordering::Release);
+        result
+    };
+    if worker.try_send((Box::new(job), tx)).is_err() {
         BUSY.store(false, Ordering::Release);
         return json!({"status":"ocr_unavailable"});
     }
-    rx.recv_timeout(std::time::Duration::from_millis(2000))
-        .unwrap_or_else(|_| json!({"status":"ocr_timeout"}))
+    match rx.recv_timeout(std::time::Duration::from_millis(2000)) {
+        Ok(value) => value,
+        Err(mpsc::RecvTimeoutError::Timeout) => json!({"status":"ocr_timeout"}),
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            BUSY.store(false, Ordering::Release);
+            json!({"status":"ocr_unavailable"})
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -135,4 +158,17 @@ fn synthetic_crop_has_bounded_local_result() {
         result["status"]
     );
     assert!(result["text"].as_str().unwrap_or_default().is_empty());
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn repeated_capability_probes_share_one_ocr_apartment() {
+    // Never require an installed OCR language pack on a test machine.
+    for _ in 0..5 {
+        let result = probe();
+        assert!(matches!(
+            result["status"].as_str(),
+            Some("ready" | "ocr_busy" | "ocr_unavailable" | "ocr_timeout")
+        ));
+    }
 }

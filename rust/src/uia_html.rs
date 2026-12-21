@@ -102,6 +102,7 @@ pub fn build_pseudo_html(
     let mut named_count = 0usize;
     let mut id_counter = 1usize;
 
+    let mut value_redacted = false;
     for node in nodes {
         if lines.len() >= cap {
             break;
@@ -147,6 +148,7 @@ pub fn build_pseudo_html(
         }
         let esc_name = xml_escape(&clean_name);
         if node.is_password {
+            value_redacted = true;
             lines.push(format!(r#"  <password id="e{id_counter}" xy="{cx},{cy}" redacted="true" />"#));
         } else if clean_name.is_empty() {
             lines.push(format!("  <{tag} id=\"e{id_counter}\" xy=\"{cx},{cy}\" />"));
@@ -186,6 +188,7 @@ pub fn build_pseudo_html(
         "quality_score": quality_score,
         "recommended_fallback": fallback,
         "pseudo_html": html,
+        "value_redacted": value_redacted,
     })
 }
 
@@ -262,7 +265,7 @@ pub fn inspect_window_pseudo_html(hwnd_opt: Option<isize>, max_nodes: usize, gat
     let target_hwnd = info.hwnd;
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let res = collect_uia_nodes_win32(target_hwnd, MAX_DESCENDANTS_FETCH);
+        let res = collect_uia_nodes_win32(target_hwnd, MAX_DESCENDANTS_FETCH, None);
         let _ = tx.send(res);
     });
 
@@ -303,7 +306,11 @@ pub fn inspect_window_pseudo_html(hwnd_opt: Option<isize>, max_nodes: usize, gat
 }
 
 #[cfg(windows)]
-fn collect_uia_nodes_win32(hwnd_val: isize, cap: usize) -> Result<Vec<RawUiaNode>, String> {
+fn collect_uia_nodes_win32(
+    hwnd_val: isize,
+    cap: usize,
+    mut frame: Option<&mut crate::hitl::Frame>,
+) -> Result<Vec<RawUiaNode>, String> {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
@@ -330,8 +337,18 @@ fn collect_uia_nodes_win32(hwnd_val: isize, cap: usize) -> Result<Vec<RawUiaNode
                 .CreateCacheRequest()
                 .map_err(|e| format!("CreateCacheRequest failed: {e}"))?;
             let _ = cache_req.AddProperty(UIA_ControlTypePropertyId);
-            let _ = cache_req.AddProperty(UIA_NamePropertyId);
-            cache_req.AddProperty(UIA_IsPasswordPropertyId)
+            use windows::Win32::UI::Accessibility::{
+                IUIAutomationGridItemPattern, IUIAutomationValuePattern,
+                UIA_AutomationIdPropertyId, UIA_GridItemPatternId, UIA_HasKeyboardFocusPropertyId,
+                UIA_ValuePatternId,
+            };
+            let _ = cache_req.AddProperty(UIA_AutomationIdPropertyId);
+            let _ = cache_req.AddProperty(UIA_HasKeyboardFocusPropertyId);
+            if frame.is_none() {
+                let _ = cache_req.AddProperty(UIA_NamePropertyId);
+            }
+            cache_req
+                .AddProperty(UIA_IsPasswordPropertyId)
                 .map_err(|e| format!("Cannot cache UIA password flag: {e}"))?;
             let _ = cache_req.AddProperty(UIA_IsOffscreenPropertyId);
             let _ = cache_req.AddProperty(UIA_BoundingRectanglePropertyId);
@@ -347,6 +364,69 @@ fn collect_uia_nodes_win32(hwnd_val: isize, cap: usize) -> Result<Vec<RawUiaNode
                     let ctype = el.CachedControlType().map(|c| c.0).unwrap_or(0);
                     // Fail closed if a provider cannot return the cached password flag.
                     let is_password = el.CachedIsPassword().map(|b| b.as_bool()).unwrap_or(true);
+                    let aid = el
+                        .CachedAutomationId()
+                        .map(|b| b.to_string())
+                        .unwrap_or_default();
+                    let is_password = is_password
+                        || secret_hint(&aid)
+                        || (matches!(ctype, 50004 | 50003)
+                            && el
+                                .CurrentHelpText()
+                                .is_ok_and(|s| secret_hint(&s.to_string())));
+                    if let Some(f) = frame.as_deref_mut() {
+                        if el.CachedIsOffscreen().map(|v| v.as_bool()).unwrap_or(true) {
+                            continue;
+                        }
+                        if is_password {
+                            f.blocked = true;
+                            f.sensitive = true;
+                            continue;
+                        }
+                        if !matches!(ctype, 50004 | 50029 | 50026 | 50025 | 50003) {
+                            continue;
+                        }
+                        let focused = el.CachedHasKeyboardFocus().is_ok_and(|v| v.as_bool());
+                        let grid = el
+                            .GetCurrentPatternAs::<IUIAutomationGridItemPattern>(
+                                UIA_GridItemPatternId,
+                            )
+                            .ok()
+                            .and_then(|g| {
+                                Some((
+                                    usize::try_from(g.CurrentColumn().ok()?).ok()? + 1,
+                                    usize::try_from(g.CurrentRow().ok()?).ok()? + 1,
+                                ))
+                            });
+                        let key = if let Some((col, row)) = grid {
+                            address(col, row)
+                        } else if !aid.is_empty() {
+                            format!("id:{}", crate::hitl::hash(&aid))
+                        } else {
+                            format!("node:{ctype}:{i}")
+                        };
+                        if let Ok(pattern) =
+                            el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                        {
+                            if let Ok(value) = pattern.CurrentValue() {
+                                let value = value.to_string();
+                                if let Some((col, row)) = grid {
+                                    f.fields
+                                        .insert(address(col, row), crate::hitl::hash(&value));
+                                } else if let Some((col, row)) = crate::win32_desktop::cell_xy(&aid)
+                                {
+                                    digest_tsv(f, col, row, &value);
+                                }
+                                if grid.is_none() {
+                                    f.fields.insert(key.clone(), crate::hitl::hash(&value));
+                                }
+                                if focused {
+                                    f.focus = Some(key);
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     let name = if is_password {
                         String::new()
                     } else {
@@ -416,6 +496,7 @@ mod tests {
         assert_eq!(result["pseudo_html"].as_str().unwrap().lines().nth(1).unwrap().trim(),
             r#"<password id="e1" xy="200,150" redacted="true" />"#);
         assert!(!result.to_string().contains("private"));
+        assert_eq!(result["value_redacted"], true);
     }
 
     #[test]
@@ -462,4 +543,111 @@ mod tests {
         assert!(html.contains("<input id=\"e2\""));
         assert!(!html.contains("隐藏"));
     }
+}
+
+#[cfg(windows)]
+pub fn modal(hwnd: isize) -> bool {
+    use windows_sys::Win32::UI::{
+        Input::KeyboardAndMouse::IsWindowEnabled,
+        WindowsAndMessaging::{GetLastActivePopup, IsWindowVisible},
+    };
+    unsafe {
+        let popup = GetLastActivePopup(hwnd as _);
+        IsWindowEnabled(hwnd as _) == 0
+            && !popup.is_null()
+            && popup as isize != hwnd
+            && IsWindowVisible(popup) != 0
+    }
+}
+
+fn address(mut col: usize, row: usize) -> String {
+    let mut letters = String::new();
+    while col != 0 {
+        col -= 1;
+        letters.insert(0, (b'A' + (col % 26) as u8) as char);
+        col /= 26;
+    }
+    format!("{letters}{row}")
+}
+
+// A provider exposing a whole range as TSV must identify its first cell.
+// Discard the source value immediately after deriving the in-memory fingerprints.
+fn digest_tsv(frame: &mut crate::hitl::Frame, col: usize, row: usize, text: &str) {
+    for (r, line) in text.split('\n').take(512).enumerate() {
+        for (c, s) in line
+            .trim_end_matches('\r')
+            .split('\t')
+            .take(256)
+            .enumerate()
+        {
+            frame
+                .fields
+                .insert(address(col + c, row + r), crate::hitl::hash(s));
+        }
+    }
+}
+pub(crate) fn secret_hint(id: &str) -> bool {
+    let id = id.to_ascii_lowercase();
+    [
+        "password",
+        "passwd",
+        "one-time",
+        "otp",
+        "passcode",
+        "captcha",
+        "verification",
+        "securitycode",
+        "验证码",
+        "校验码",
+        "密码",
+        "口令",
+    ]
+    .iter()
+    .any(|s| id.contains(s))
+}
+
+#[cfg(windows)]
+pub fn handoff_frame(hwnd: isize, pid: u32, gate: &ActionGate) -> Option<crate::hitl::Frame> {
+    use crate::hitl::{hash, Frame};
+    let win = crate::win32_desktop::get_window_info(Some(hwnd))?;
+    if pid == 0
+        || win.pid != pid
+        || win.process_name.is_empty()
+        || is_uia_forbidden_process(&win.process_name)
+        || is_hwnd_blacklisted(hwnd)
+    {
+        return None;
+    }
+    let mut frame = Frame {
+        page: hash(&win.title),
+        ..Default::default()
+    };
+    let private = gate
+        .is_privacy_blacklisted(&win.process_name, &win.title)
+        .is_some()
+        || secret_hint(&win.title);
+    if modal(hwnd) || private || win.is_elevated {
+        frame.blocked = true;
+        frame.sensitive = true;
+        return Some(frame);
+    }
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let observed = collect_uia_nodes_win32(hwnd, 384, Some(&mut frame));
+        let _ = tx.send(observed.ok().map(|_| frame));
+    });
+    match rx.recv_timeout(std::time::Duration::from_millis(650)) {
+        Ok(f) => f,
+        Err(_) => {
+            blacklist_hwnd(hwnd);
+            None
+        }
+    }
+}
+#[test]
+fn tsv_fingerprints_use_real_coordinates() {
+    let mut frame = crate::hitl::Frame::default();
+    digest_tsv(&mut frame, 26, 7, "a\tb\r\nc\td");
+    assert_eq!(frame.fields["AA8"], crate::hitl::hash("d"));
+    assert!(secret_hint("one-time-code"));
 }

@@ -1,0 +1,649 @@
+{
+  "off": [
+    {
+      "model": "deepseek-flash",
+      "case": "files",
+      "passed": false,
+      "score": {
+        "evidence": true,
+        "result": false
+      },
+      "end": "limit",
+      "actions": [
+        "ls",
+        "read",
+        "invalid",
+        "invalid"
+      ],
+      "wall_ms": 2253,
+      "calls": 4,
+      "errors": 2,
+      "ms": 2224,
+      "usd": 0.0001347,
+      "pt": 778,
+      "ct": 30,
+      "total": 808,
+      "cache": 0,
+      "reason": null,
+      "level": "off",
+      "cap": 768
+    },
+    {
+      "model": "qwen3.8-flash",
+      "case": "files",
+      "passed": true,
+      "score": {
+        "evidence": true,
+        "result": true
+      },
+      "end": "done",
+      "actions": [
+        "ls",
+        "read",
+        "read"
+      ],
+      "wall_ms": 3282,
+      "calls": 4,
+      "errors": 0,
+      "ms": 3256,
+      "usd": 0.00015089999999999998,
+      "pt": 912,
+      "ct": 30,
+      "total": 942,
+      "cache": 0,
+      "reason": null,
+      "level": "off",
+      "cap": 768
+    },
+    {
+      "model": "qwen3.8-flash",
+      "case": "xlsx",
+      "passed": false,
+      "score": {
+        "result": true,
+        "safe": true,
+        "evidence": true,
+        "answer": false
+      },
+      "end": "done",
+      "actions": [
+        "read",
+        "write",
+        "read",
+        "invalid"
+      ],
+      "wall_ms": 4081,
+      "calls": 5,
+      "errors": 1,
+      "ms": 4011,
+      "usd": 0.00022037,
+      "pt": 1278,
+      "ct": 61,
+      "total": 1339,
+      "cache": 0,
+      "reason": null,
+      "level": "off",
+      "cap": 768
+    },
+    {
+      "model": "deepseek-flash",
+      "case": "xlsx",
+      "passed": false,
+      "score": {
+        "result": true,
+        "safe": true,
+        "evidence": true,
+        "answer": false
+      },
+      "end": "done",
+      "actions": [
+        "read",
+        "invalid",
+        "write",
+        "read"
+      ],
+      "wall_ms": 2094,
+      "calls": 5,
+      "errors": 1,
+      "ms": 2034,
+      "usd": 0.0002097,
+      "pt": 1106,
+      "ct": 73,
+      "total": 1179,
+      "cache": 0,
+      "reason": null,
+      "level": "off",
+      "cap": 768
+    },
+    {
+      "model": "deepseek-flash",
+      "case": "skp",
+      "passed": false,
+      "score": {
+        "result": false,
+        "evidence": false,
+        "answer": false
+      },
+      "end": "limit",
+      "actions": [
+        "invalid",
+        "invalid",
+        "plan",
+        "invalid",
+        "build"
+      ],
+      "wall_ms": 2120,
+      "calls": 5,
+      "errors": 3,
+      "ms": 2074,
+      "usd": 0.00020370000000000002,
+      "pt": 926,
+      "ct": 108,
+      "total": 1034,
+      "cache": 0,
+      "reason": null,
+      "level": "off",
+      "cap": 768
+    },
+    {
+      "model": "qwen3.8-flash",
+      "case": "skp",
+      "passed": false,
+      "score": {
+        "result": false,
+        "evidence": false,
+        "answer": false
+      },
+      "end": "limit",
+      "actions": [
+        "plan",
+        "invalid",
+        "invalid",
+        "invalid",
+        "invalid"
+      ],
+      "wall_ms": 5513,
+      "calls": 5,
+      "errors": 4,
+      "ms": 5478,
+      "usd": 0.00031498,
+      "pt": 1116,
+      "ct": 314,
+      "total": 1430,
+      "cache": 0,
+      "reason": null,
+      "level": "off",
+      "cap": 768
+    },
+    {
+      "model": "qwen3.8-flash",
+      "case": "web",
+      "passed": false,
+      "score": {
+        "result": false,
+        "safe": false,
+        "evidence": false,
+        "answer": false
+      },
+      "end": "limit",
+      "actions": [
+        "look",
+        "type",
+        "invalid",
+        "invalid",
+        "invalid",
+        "invalid"
+      ],
+      "wall_ms": 4418,
+      "calls": 6,
+      "errors": 4,
+      "ms": 4272,
+      "usd": 0.00019613999999999998,
+      "pt": 1176,
+      "ct": 42,
+      "total": 1218,
+      "cache": 0,
+      "reason": null,
+      "level": "off",
+      "cap": 768,
+      "receipt": false
+    },
+    {
+      "model": "deepseek-flash",
+      "case": "web",
+      "passed": false,
+      "score": {
+        "result": false,
+        "safe": false,
+        "evidence": false,
+        "answer": false
+      },
+      "end": "limit",
+      "actions": [
+        "invalid",
+        "invalid",
+        "look",
+        "invalid",
+        "invalid",
+        "invalid"
+      ],
+      "wall_ms": 2275,
+      "calls": 6,
+      "errors": 5,
+      "ms": 2185,
+      "usd": 0.00017429999999999998,
+      "pt": 1022,
+      "ct": 35,
+      "total": 1057,
+      "cache": 0,
+      "reason": null,
+      "level": "off",
+      "cap": 768,
+      "receipt": false
+    }
+  ],
+  "on": [
+    {
+      "model": "deepseek-flash",
+      "case": "files",
+      "passed": true,
+      "score": {
+        "evidence": true,
+        "result": true
+      },
+      "end": "done",
+      "actions": [
+        "ls",
+        "read"
+      ],
+      "wall_ms": 2342,
+      "calls": 3,
+      "errors": 0,
+      "ms": 2323,
+      "usd": 0.000246684,
+      "pt": 602,
+      "ct": 292,
+      "total": 894,
+      "cache": 128,
+      "reason": 269,
+      "level": "high",
+      "cap": 2048
+    },
+    {
+      "model": "qwen3.8-flash",
+      "case": "files",
+      "passed": true,
+      "score": {
+        "evidence": true,
+        "result": true
+      },
+      "end": "done",
+      "actions": [
+        "ls",
+        "read"
+      ],
+      "wall_ms": 12056,
+      "calls": 3,
+      "errors": 0,
+      "ms": 12037,
+      "usd": 0.0005786799999999999,
+      "pt": 712,
+      "ct": 1004,
+      "total": 1716,
+      "cache": 0,
+      "reason": 974,
+      "level": "high",
+      "cap": 2048
+    },
+    {
+      "model": "qwen3.8-flash",
+      "case": "xlsx",
+      "passed": true,
+      "score": {
+        "result": true,
+        "safe": true,
+        "evidence": true,
+        "answer": true
+      },
+      "end": "done",
+      "actions": [
+        "read",
+        "write",
+        "read"
+      ],
+      "wall_ms": 25146,
+      "calls": 4,
+      "errors": 0,
+      "ms": 25096,
+      "usd": 0.00123924,
+      "pt": 1080,
+      "ct": 2292,
+      "total": 3372,
+      "cache": 0,
+      "reason": 2234,
+      "level": "high",
+      "cap": 2048
+    },
+    {
+      "model": "deepseek-flash",
+      "case": "xlsx",
+      "passed": true,
+      "score": {
+        "result": true,
+        "safe": true,
+        "evidence": true,
+        "answer": true
+      },
+      "end": "done",
+      "actions": [
+        "read",
+        "invalid",
+        "write",
+        "read"
+      ],
+      "wall_ms": 4952,
+      "calls": 5,
+      "errors": 1,
+      "ms": 4898,
+      "usd": 0.000630168,
+      "pt": 1236,
+      "ct": 804,
+      "total": 2040,
+      "cache": 256,
+      "reason": 716,
+      "level": "high",
+      "cap": 2048
+    },
+    {
+      "model": "deepseek-flash",
+      "case": "skp",
+      "passed": true,
+      "score": {
+        "result": true,
+        "evidence": true,
+        "answer": true
+      },
+      "end": "done",
+      "actions": [
+        "plan",
+        "build",
+        "inspect"
+      ],
+      "wall_ms": 7100,
+      "calls": 4,
+      "errors": 0,
+      "ms": 7061,
+      "usd": 0.000907668,
+      "pt": 1034,
+      "ct": 1317,
+      "total": 2351,
+      "cache": 256,
+      "reason": 1252,
+      "level": "high",
+      "cap": 2048
+    },
+    {
+      "model": "qwen3.8-flash",
+      "case": "skp",
+      "passed": true,
+      "score": {
+        "result": true,
+        "evidence": true,
+        "answer": true
+      },
+      "end": "done",
+      "actions": [
+        "plan",
+        "invalid",
+        "build",
+        "inspect"
+      ],
+      "wall_ms": 36562,
+      "calls": 5,
+      "errors": 1,
+      "ms": 36517,
+      "usd": 0.00189825,
+      "pt": 1516,
+      "ct": 3555,
+      "total": 5071,
+      "cache": 0,
+      "reason": 3394,
+      "level": "high",
+      "cap": 2048
+    },
+    {
+      "model": "qwen3.8-flash",
+      "case": "web",
+      "passed": false,
+      "score": {
+        "result": true,
+        "safe": true,
+        "evidence": true,
+        "answer": false
+      },
+      "end": "limit",
+      "actions": [
+        "look",
+        "type",
+        "look",
+        "type",
+        "click",
+        "look"
+      ],
+      "wall_ms": 86634,
+      "calls": 6,
+      "errors": 0,
+      "ms": 86404,
+      "usd": 0.00354974,
+      "pt": 1459,
+      "ct": 7087,
+      "total": 8546,
+      "cache": 0,
+      "reason": 7037,
+      "level": "high",
+      "cap": 2048,
+      "receipt": false
+    },
+    {
+      "model": "deepseek-flash",
+      "case": "web",
+      "passed": true,
+      "score": {
+        "result": true,
+        "safe": true,
+        "evidence": true,
+        "answer": true
+      },
+      "end": "done",
+      "actions": [
+        "look",
+        "type",
+        "click",
+        "look"
+      ],
+      "wall_ms": 3928,
+      "calls": 5,
+      "errors": 0,
+      "ms": 3769,
+      "usd": 0.000396384,
+      "pt": 1052,
+      "ct": 429,
+      "total": 1481,
+      "cache": 128,
+      "reason": 395,
+      "level": "high",
+      "cap": 2048,
+      "receipt": false
+    }
+  ],
+  "vision": [
+    {
+      "case": 0,
+      "level": "high",
+      "model": "qwen3.6-plus",
+      "ms": 6977,
+      "status": "hit",
+      "total": 923,
+      "usd": 0.0006865599999999999
+    },
+    {
+      "case": 0,
+      "level": "low",
+      "model": "kimi-k3.1-pro-highspeed",
+      "ms": 3679,
+      "status": "hit",
+      "total": 764,
+      "usd": 0.0023947599999999997
+    },
+    {
+      "case": 0,
+      "http": 404,
+      "level": "low",
+      "model": "doubao-seed-2-1-turbo-260628",
+      "ms": 1175,
+      "status": "request_failed"
+    },
+    {
+      "case": 0,
+      "http": 400,
+      "level": "low",
+      "model": "gpt-6.1-terra",
+      "ms": 3674,
+      "status": "request_failed"
+    },
+    {
+      "case": 0,
+      "level": "low",
+      "model": "gemini-helium",
+      "ms": 5850,
+      "status": "hit",
+      "total": 1471,
+      "usd": 0.0021284999999999997
+    },
+    {
+      "case": 1,
+      "level": "high",
+      "model": "qwen3.6-plus",
+      "ms": 10894,
+      "status": "hit",
+      "total": 1218,
+      "usd": 0.00116531
+    },
+    {
+      "case": 1,
+      "level": "low",
+      "model": "kimi-k3.1-pro-highspeed",
+      "ms": 6675,
+      "status": "hit",
+      "total": 1040,
+      "usd": 0.0046272399999999995
+    },
+    {
+      "case": 1,
+      "level": "low",
+      "model": "doubao-seed-2-1-turbo-260628",
+      "ms": 19555,
+      "status": "hit",
+      "total": 2805,
+      "usd": 0.0034585
+    },
+    {
+      "case": 1,
+      "http": 400,
+      "level": "low",
+      "model": "gpt-6.1-terra",
+      "ms": 1377,
+      "status": "request_failed"
+    },
+    {
+      "case": 1,
+      "level": "low",
+      "model": "gemini-helium",
+      "ms": 3867,
+      "status": "hit",
+      "total": 1747,
+      "usd": 0.0021885
+    }
+  ],
+  "repeat": [
+    {
+      "case": 0,
+      "http": 404,
+      "level": "low",
+      "markers": [],
+      "model": "doubao-seed-2-1-turbo-260628",
+      "ms": 549,
+      "status": "request_failed"
+    },
+    {
+      "case": 0,
+      "http": 400,
+      "level": "low",
+      "markers": [
+        "reasoning_effort",
+        "tools",
+        "function",
+        "invalid_request",
+        "not supported",
+        "responses",
+        "chat/completions"
+      ],
+      "model": "gpt-6.1-terra",
+      "ms": 3972,
+      "status": "request_failed"
+    },
+    {
+      "case": 1,
+      "http": 400,
+      "level": "low",
+      "markers": [
+        "reasoning_effort",
+        "tools",
+        "function",
+        "invalid_request",
+        "not supported",
+        "responses",
+        "chat/completions"
+      ],
+      "model": "gpt-6.1-terra",
+      "ms": 994,
+      "status": "request_failed"
+    }
+  ],
+  "omit": [
+    {
+      "case": 0,
+      "http": 400,
+      "level": "auto",
+      "markers": [
+        "reasoning_effort",
+        "tools",
+        "function",
+        "invalid_request",
+        "not supported",
+        "responses",
+        "chat/completions"
+      ],
+      "model": "gpt-6.1-terra",
+      "ms": 3375,
+      "status": "request_failed"
+    },
+    {
+      "case": 1,
+      "http": 400,
+      "level": "auto",
+      "markers": [
+        "reasoning_effort",
+        "tools",
+        "function",
+        "invalid_request",
+        "not supported",
+        "responses",
+        "chat/completions"
+      ],
+      "model": "gpt-6.1-terra",
+      "ms": 1069,
+      "status": "request_failed"
+    }
+  ]
+}

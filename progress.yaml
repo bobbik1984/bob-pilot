@@ -1,8 +1,8 @@
 project_id: &project_id bob_pilot
 name: &project_name bob-pilot
 stage: dev
-current_phase: P9
-overall_percent: 98
+current_phase: P11
+overall_percent: 99
 updated_at: "2026-12-21"
 
 milestones: &milestones
@@ -104,6 +104,44 @@ milestones: &milestones
         evidence: docs/evidence/2026-12-21-p9-hud-and-provider-checks.md
       - id: P9-Acceptance
         title: "跨屏、真实工作簿、外部流式模型及语音联调"
+        status: pending
+
+  - id: P10
+    title: "输入安全与人机协同"
+    decision: BP-D-021
+    status: in_progress
+    evidence: docs/evidence/2026-12-21-p10-hitl-and-hotkey-verification.md
+    tasks:
+      - id: P10-Safety
+        title: "热键与控制台隔离、退出和异常诊断"
+        status: done
+      - id: P10-Local
+        title: "暂停对账、人工编辑锁与等待接力的本地和隔离验证"
+        status: done
+      - id: P10-Acceptance
+        title: "真实窗口与工作簿、实际登录和接力体验终验"
+        status: pending
+
+  - id: P11
+    title: "OpenAI Responses 协议、视觉校正、浏览器硬约束与回复卡圆角"
+    decision: BP-D-023
+    status: in_progress
+    evidence: docs/evidence/2026-12-21-p11-responses-browser-reply-verification.md
+    tasks:
+      - id: P11-Responses
+        title: "OpenAI gpt-6* 正式接入 /v1/responses 与探测适配"
+        status: done
+      - id: P11-VisionCatalog
+        title: "MiniMax-M4/Qwen3.8-Flash 视觉校正与全局 SSOT 同步"
+        status: done
+      - id: P11-BrowserGuard
+        title: "browser_mode 执行层硬约束与高级设置控件"
+        status: done
+      - id: P11-ReplyCard
+        title: "HUD 回复卡 SDF 透明圆角与失败原因直显"
+        status: done
+      - id: P11-Acceptance
+        title: "线上 Responses 连续工具调用与跨 DPI 圆角实机终验"
         status: pending
 
 # 复用现有字段，供 project_aligner 和通用看板读取。

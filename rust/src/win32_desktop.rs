@@ -852,7 +852,10 @@ extern "system" {
 #[inline]
 fn mark_agent_input_now() {
     let t = unsafe { GetTickCount() };
-    LAST_AGENT_INPUT_TICK.store(t, Ordering::Relaxed);
+    let own = input_tick()
+        .filter(|tick| t.wrapping_sub(*tick) <= 16)
+        .unwrap_or(t);
+    LAST_AGENT_INPUT_TICK.store(own, Ordering::Release);
 }
 
 fn dist_to_seg_f32(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
@@ -1193,45 +1196,67 @@ impl Drop for AiCursorOverlay {
 /// (ignoring BobPilot's own recent injected input within 250ms of `LAST_AGENT_INPUT_TICK`).
 /// Returns `Err("paused_user_busy")` if the user remains active beyond `max_wait_ms`.
 #[cfg(windows)]
+fn input_tick() -> Option<u32> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut lii = LASTINPUTINFO {
+        cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    (unsafe { GetLastInputInfo(&mut lii) } != 0).then_some(lii.dwTime)
+}
+#[cfg(windows)]
+pub fn idle_clock() -> (u32, u32) {
+    let now = unsafe { GetTickCount() };
+    (now, input_tick().map(|t| now.wrapping_sub(t)).unwrap_or(0))
+}
+#[cfg(windows)]
+fn idle_since_human() -> u32 {
+    let Some(tick) = input_tick() else { return 0 };
+    let last = LAST_AGENT_INPUT_TICK.load(Ordering::Acquire);
+    if last != 0 && last == tick {
+        return u32::MAX;
+    }
+    unsafe { GetTickCount().wrapping_sub(tick) }
+}
+#[cfg(windows)]
 pub fn wait_for_user_idle(
     ks: &KillSwitch,
     cancel: Option<&AtomicBool>,
     max_wait_ms: u64,
 ) -> Result<(), String> {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    use crate::hitl::{interference, Mode};
+    use windows_sys::Win32::UI::{
+        Input::KeyboardAndMouse::GetAsyncKeyState, WindowsAndMessaging::GetForegroundWindow,
+    };
     let start = std::time::Instant::now();
+    let fg = unsafe { GetForegroundWindow() };
     loop {
-        if ks.is_triggered() {
-            return Err("emergency_stopped".to_string());
+        if crate::input_guard::INPUT.closing() || cancel.is_some_and(|f| f.load(Ordering::Acquire))
+        {
+            return Err("cancelled".into());
         }
-        if cancel.map(|c| c.load(Ordering::Relaxed)) == Some(true) {
-            return Err("cancelled".to_string());
+        if let Some(reason) = crate::hitl::blocked() {
+            return Err(reason.into());
         }
-        let mut lii = LASTINPUTINFO {
-            cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
-            dwTime: 0,
-        };
-        let ok = unsafe { GetLastInputInfo(&mut lii) } != 0;
-        if !ok {
-            return Ok(());
+        if ks.is_triggered() || unsafe { GetAsyncKeyState(0x1b) < 0 } {
+            return Err("emergency_stopped".into());
         }
-        let agent_tick = LAST_AGENT_INPUT_TICK.load(Ordering::Relaxed);
-        if agent_tick != 0 {
-            let d1 = lii.dwTime.wrapping_sub(agent_tick);
-            let d2 = agent_tick.wrapping_sub(lii.dwTime);
-            if d1 <= 250 || d2 <= 250 {
-                return Ok(());
+        let changed = unsafe { GetForegroundWindow() } != fg;
+        let elapsed = start.elapsed().as_millis() as u64;
+        match interference(true, idle_since_human(), changed, elapsed, held(&[])) {
+            Mode::Running => return Ok(()),
+            Mode::Yield if elapsed < max_wait_ms => {
+                std::thread::sleep(std::time::Duration::from_millis(40))
+            }
+            _ => {
+                return Err(if changed {
+                    "focus_lost"
+                } else {
+                    "paused_user_busy"
+                }
+                .into())
             }
         }
-        let now_tick = unsafe { GetTickCount() };
-        let idle_ms = now_tick.wrapping_sub(lii.dwTime);
-        if idle_ms >= 800 {
-            return Ok(());
-        }
-        if start.elapsed().as_millis() as u64 >= max_wait_ms {
-            return Err("paused_user_busy".to_string());
-        }
-        std::thread::sleep(std::time::Duration::from_millis(150));
     }
 }
 
@@ -1284,6 +1309,9 @@ fn get_cursor_pos() -> (i32, i32) {
 fn check_calm_guard(expected_pos: (i32, i32), target_hwnd: isize, ks: &KillSwitch) -> Result<(), String> {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
     use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    if crate::input_guard::INPUT.closing() {
+        return Err("cancelled".into());
+    }
     if ks.is_triggered() {
         return Err("emergency_stopped".to_string());
     }
@@ -1295,6 +1323,12 @@ fn check_calm_guard(expected_pos: (i32, i32), target_hwnd: isize, ks: &KillSwitc
         if target_hwnd != 0 && GetForegroundWindow() as isize != target_hwnd {
             return Err("focus_lost".to_string());
         }
+    }
+    if let Some(reason) = crate::hitl::blocked() {
+        return Err(reason.into());
+    }
+    if idle_since_human() < 1500 {
+        return Err("human_takeover".into());
     }
     let cur = get_cursor_pos();
     let dx = (cur.0 - expected_pos.0) as f64;
@@ -1325,9 +1359,10 @@ pub fn is_window_elevated(hwnd: isize) -> bool {
         if hproc.is_null() {
             return GetLastError() == ERROR_ACCESS_DENIED;
         }
+        let elevated = process_elevation(hproc).unwrap_or(true);
         CloseHandle(hproc);
+        elevated
     }
-    false
 }
 
 #[cfg(windows)]
@@ -1360,32 +1395,52 @@ pub fn move_and_click(
     }
 
     let (tx, ty) = norm_to_screen_pixel(rect, x_norm, y_norm);
-    let orig_pos = get_cursor_pos();
-    let start = orig_pos;
-    let ai_cursor = AiCursorOverlay::new(start.0, start.1);
-    let path = generate_bezier_points(start.0, start.1, tx, ty, 14);
-    let mut last_pos = start;
-    for (px, py) in path {
-        if let Err(status) = check_calm_guard(last_pos, target_hwnd, ks) {
-            drop(ai_cursor);
-            return crate::receipt::action(json!({ "ok": false, "status": status, "message": status }));
+    // A pointer approach is safe to replan only before the first button-down.
+    // Drop the lease and overlay before yielding. Never retry a dispatched click.
+    let bound = get_window_info(Some(target_hwnd));
+    let mut yielded = false;
+    let (_lease, orig_pos, ai_cursor, last_pos) = loop {
+        let Some(lease) = crate::input_guard::INPUT.enter() else {
+            return cancelled_input(0);
+        };
+        let origin = get_cursor_pos();
+        let cursor = AiCursorOverlay::new(origin.0, origin.1);
+        let mut last = origin;
+        let approach = (|| -> Result<(), String> {
+            for (px, py) in generate_bezier_points(origin.0, origin.1, tx, ty, 14) {
+                check_calm_guard(last, target_hwnd, ks)?;
+                if let Some(ov) = &cursor {
+                    ov.move_to(px, py);
+                }
+                if unsafe { SetCursorPos(px, py) } == 0 {
+                    return Err("input_failed".into());
+                }
+                mark_agent_input_now();
+                last = (px, py);
+                std::thread::sleep(std::time::Duration::from_millis(8));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            check_calm_guard(last, target_hwnd, ks)
+        })();
+        match approach {
+            Ok(()) => break (lease, origin, cursor, last),
+            Err(reason) if reason == "human_takeover" && !yielded => {
+                drop(cursor);
+                drop(lease);
+                yielded = true;
+                if let Err(status) = wait_for_user_idle(ks, cancel, 4000) {
+                    return crate::hitl::reject(&status);
+                }
+                if !bound
+                    .as_ref()
+                    .is_some_and(|w| document_current(w) && w.bbox() == rect)
+                {
+                    return crate::hitl::reject("focus_lost");
+                }
+            }
+            Err(status) => return crate::hitl::reject(&status),
         }
-        if let Some(ov) = &ai_cursor {
-            ov.move_to(px, py);
-        }
-        if unsafe { SetCursorPos(px, py) } == 0 {
-            return input_failed(0);
-        }
-        mark_agent_input_now();
-        last_pos = (px, py);
-        std::thread::sleep(std::time::Duration::from_millis(8));
-    }
-    if let Err(status) = check_calm_guard(last_pos, target_hwnd, ks) {
-        drop(ai_cursor);
-        return crate::receipt::action(json!({ "ok": false, "status": status, "message": status }));
-    }
-    // Hover settle so UWP Settings controls register pointer enter before click.
-    std::thread::sleep(std::time::Duration::from_millis(25));
+    };
     let (down, up) = match button {
         "right" => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
         "middle" => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
@@ -1393,11 +1448,23 @@ pub fn move_and_click(
     };
     let clicks = if double_click { 2 } else { 1 };
     for i in 0..clicks {
+        if let Err(status) = check_calm_guard(last_pos, target_hwnd, ks) {
+            return crate::receipt::action(
+                json!({"ok":false,"status":status,"completed_inputs":i*2}),
+            );
+        }
         if !send_mouse_flag(down, 0) {
             return input_failed(i * 2);
         }
-        std::thread::sleep(std::time::Duration::from_millis(45));
-        if !send_mouse_flag(up, 0) {
+        for _ in 0..9 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            if cancel.is_some_and(|c| c.load(Ordering::Acquire))
+                || check_calm_guard(last_pos, target_hwnd, ks).is_err()
+            {
+                break;
+            }
+        }
+        if !send_mouse_flag(up, 0) && !send_mouse_flag(up, 0) {
             return input_failed(i * 2 + 1);
         }
         if i + 1 < clicks {
@@ -1405,10 +1472,12 @@ pub fn move_and_click(
         }
     }
     drop(ai_cursor);
-    unsafe {
-        SetCursorPos(orig_pos.0, orig_pos.1);
+    if check_calm_guard(last_pos, target_hwnd, ks).is_ok() {
+        unsafe {
+            SetCursorPos(orig_pos.0, orig_pos.1);
+        }
+        mark_agent_input_now();
     }
-    mark_agent_input_now();
     spawn_click_halo(tx, ty);
     crate::receipt::action(json!({
         "ok": true,
@@ -1439,6 +1508,9 @@ pub fn drag_between(
 
     let (sx, sy) = norm_to_screen_pixel(rect, x1_norm, y1_norm);
     let (tx, ty) = norm_to_screen_pixel(rect, x2_norm, y2_norm);
+    let Some(_lease) = crate::input_guard::INPUT.enter() else {
+        return cancelled_input(0);
+    };
     let orig_pos = get_cursor_pos();
     let ai_cursor = AiCursorOverlay::new(sx, sy);
     if unsafe { SetCursorPos(sx, sy) } == 0 {
@@ -1457,6 +1529,10 @@ pub fn drag_between(
     let mut status_err: Option<String> = None;
     let mut drag_inputs_sent = 1; // Mouse down has already been dispatched.
     for (px, py) in generate_bezier_points(sx, sy, tx, ty, 16) {
+        if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+            status_err = Some("cancelled".into());
+            break;
+        }
         if let Err(status) = check_calm_guard(last_pos, target_hwnd, ks) {
             status_err = Some(status);
             break;
@@ -1474,15 +1550,22 @@ pub fn drag_between(
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     // ALWAYS release mouse button even on abort.
-    if !send_mouse_flag(MOUSEEVENTF_LEFTUP, 0) && status_err.is_none() {
+    if !send_mouse_flag(MOUSEEVENTF_LEFTUP, 0)
+        && !send_mouse_flag(MOUSEEVENTF_LEFTUP, 0)
+        && status_err.is_none()
+    {
         status_err = Some("input_failed".into());
     }
     drop(ai_cursor);
     if let Some(st) = status_err {
         return crate::receipt::action(json!({ "ok": false, "status": st, "drag_inputs_sent": drag_inputs_sent }));
     }
-    unsafe { SetCursorPos(orig_pos.0, orig_pos.1) };
-    mark_agent_input_now();
+    if check_calm_guard((tx, ty), target_hwnd, ks).is_ok() {
+        unsafe {
+            SetCursorPos(orig_pos.0, orig_pos.1);
+        }
+        mark_agent_input_now();
+    }
     crate::receipt::action(json!({ "ok": true, "status": "ok", "from_px": [sx, sy], "to_px": [tx, ty] }))
 }
 
@@ -1502,6 +1585,9 @@ pub fn scroll_at(
     if let Err(status) = wait_for_user_idle(ks, cancel, 6000) {
         return crate::receipt::action(json!({ "ok": false, "status": status, "message": status }));
     }
+    let Some(_lease) = crate::input_guard::INPUT.enter() else {
+        return cancelled_input(0);
+    };
     let orig_pos = get_cursor_pos();
     let (tx, ty) = norm_to_screen_pixel(rect, x_norm, y_norm);
     if unsafe { SetCursorPos(tx, ty) } == 0 {
@@ -1513,8 +1599,12 @@ pub fn scroll_at(
     }
     let delta = (-dy.clamp(-4000, 4000)) as u32;
     let sent = send_mouse_flag(MOUSEEVENTF_WHEEL, delta);
-    unsafe { SetCursorPos(orig_pos.0, orig_pos.1) };
-    mark_agent_input_now();
+    if check_calm_guard((tx, ty), target_hwnd, ks).is_ok() {
+        unsafe {
+            SetCursorPos(orig_pos.0, orig_pos.1);
+        }
+        mark_agent_input_now();
+    }
     if !sent {
         return input_failed(0);
     }
@@ -1522,41 +1612,98 @@ pub fn scroll_at(
 }
 
 #[cfg(windows)]
-fn send_vk(vk: u16, key_up: bool) -> bool {
+static HOST_CONSOLE: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+#[cfg(windows)]
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetConsoleWindow() -> isize;
+    fn FreeConsole() -> i32;
+}
+#[cfg(windows)]
+pub fn detach_hud_console() {
+    unsafe {
+        HOST_CONSOLE.store(GetConsoleWindow(), Ordering::Release);
+        if FreeConsole() == 0 && GetConsoleWindow() != 0 {
+            panic!("HUD console isolation failed");
+        }
+    }
+}
+#[cfg(windows)]
+fn blocked_host(pid: u32, process: &str, hwnd: isize, host: isize) -> bool {
+    // Under ConPTY the visible terminal is not GetConsoleWindow().
+    pid == 0
+        || pid == std::process::id()
+        || hwnd == 0
+        || hwnd == host
+        || process.is_empty()
+        || matches!(
+            process.to_ascii_lowercase().as_str(),
+            "bob-pilot.exe"
+                | "conhost.exe"
+                | "windowsterminal.exe"
+                | "openconsole.exe"
+                | "wezterm-gui.exe"
+        )
+}
+#[cfg(windows)]
+fn held(keys: &[u16]) -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    [0x10, 0x11, 0x12, 0x5b, 0x5c, 1, 2, 4]
+        .iter()
+        .chain(keys)
+        .any(|&vk| unsafe { GetAsyncKeyState(vk as i32) < 0 })
+}
+#[cfg(windows)]
+fn dispatch_keys(keys: &[u16], prior: usize) -> Result<(), Value> {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
     };
-    let sent = unsafe {
-        let input = INPUT {
+    let events: Vec<_> = keys
+        .iter()
+        .chain(keys.iter().rev())
+        .enumerate()
+        .map(|(i, &vk)| INPUT {
             r#type: INPUT_KEYBOARD,
             Anonymous: INPUT_0 {
                 ki: KEYBDINPUT {
                     wVk: vk,
                     wScan: 0,
-                    dwFlags: if key_up { KEYEVENTF_KEYUP } else { 0 },
+                    dwFlags: if i >= keys.len() { KEYEVENTF_KEYUP } else { 0 },
                     time: 0,
                     dwExtraInfo: 0,
                 },
             },
-        };
-        SendInput(1, &input, std::mem::size_of::<INPUT>() as i32)
+        })
+        .collect();
+    let Some(_lease) = crate::input_guard::INPUT.enter() else {
+        return Err(cancelled_input(prior));
     };
-    if sent != 0 {
+    let busy = held(keys);
+    let result = crate::input_guard::chord(&events, busy, |slice| unsafe {
+        SendInput(
+            slice.len() as _,
+            slice.as_ptr(),
+            std::mem::size_of::<INPUT>() as _,
+        ) as usize
+    });
+    if result.as_ref().err().is_none_or(|e| e.inserted > 0) {
         mark_agent_input_now();
     }
-    sent == 1
+    result.map_err(|e| {
+        crate::receipt::action(json!({
+            "ok":false,"status":if busy{"paused_user_busy"}else{"input_failed"},
+            "completed_inputs":prior+e.inserted,"release_pending":e.pending,
+            "outcome_unknown":e.inserted>0
+        }))
+    })
 }
-
 #[cfg(windows)]
-fn tap_vk(vk: u16, hold_ms: u64, prior_inputs: usize) -> Result<(), Value> {
-    if !send_vk(vk, false) {
-        return Err(input_failed(prior_inputs));
-    }
-    std::thread::sleep(std::time::Duration::from_millis(hold_ms));
-    if !send_vk(vk, true) {
-        return Err(input_failed(prior_inputs + 1));
-    }
-    Ok(())
+fn cancelled_input(prior: usize) -> Value {
+    crate::receipt::action(json!({"ok":false,"status":"cancelled","completed_inputs":prior}))
+}
+#[cfg(windows)]
+fn tap_vk(vk: u16, _hold_ms: u64, prior: usize) -> Result<(), Value> {
+    dispatch_keys(&[vk], prior)
 }
 
 #[cfg(windows)]
@@ -1676,6 +1823,9 @@ pub fn type_checked(
     ks: &KillSwitch,
     cancel: Option<&AtomicBool>,
 ) -> Value {
+    if let Some(v) = crate::hitl::native_guard(hwnd, gate) {
+        return v;
+    }
     let can_read = !enter && !text.is_empty() && text.chars().count() <= 500 && !ks.is_triggered();
     let before = if can_read {
         edit_contains(hwnd, text, gate)
@@ -1683,6 +1833,9 @@ pub fn type_checked(
         None
     };
     let mut r = type_unicode_text(text, Some(hwnd), enter, ks, cancel);
+    // The receipt withholds the text even when local readback succeeds.
+    r["value_redacted"] = json!(true);
+    r["readback_verified"] = Value::Null;
     if let Some((id, false)) = before {
         if r["ok"] == true
             && !ks.is_triggered()
@@ -1740,8 +1893,19 @@ fn type_unicode_text_inner(
             }
         }
     }
+    if document.is_none() {
+        if let Some(hwnd) = target_hwnd {
+            if let Some(v) = crate::hitl::native_guard(hwnd, &ks.input_gate()) {
+                return v;
+            }
+        }
+    }
     let interrupted = |sent: usize| {
-        let status = if ks.is_triggered() {
+        let status = if let Some(reason) = crate::hitl::blocked() {
+            reason
+        } else if held(&[]) || idle_since_human() < 1500 {
+            "human_takeover"
+        } else if ks.is_triggered() {
             "emergency_stopped"
         } else if cancel.is_some_and(|f| f.load(Ordering::Relaxed)) {
             "cancelled"
@@ -1759,7 +1923,12 @@ fn type_unicode_text_inner(
     }
     let clean = text;
     for (sent, code_unit) in clean.encode_utf16().enumerate() {
-        if let Some(error) = interrupted(sent) { return error; }
+        if let Some(error) = interrupted(sent) {
+            return error;
+        }
+        let Some(_lease) = crate::input_guard::INPUT.enter() else {
+            return cancelled_input(sent * 2);
+        };
         unsafe {
             let inputs = [
                 INPUT {
@@ -1809,6 +1978,33 @@ fn type_unicode_text_inner(
 }
 
 #[cfg(windows)]
+pub fn parsed_keys(args: &Value) -> Vec<String> {
+    args["keys"]
+        .as_array()
+        .and_then(|arr| arr.iter().map(|v| v.as_str().map(String::from)).collect())
+        .unwrap_or_default()
+}
+#[cfg(windows)]
+pub fn start_dictation(host: isize, ks: &KillSwitch) -> Value {
+    if host == 0
+        || !get_window_info(Some(host))
+            .is_some_and(|w| w.pid == std::process::id() && w.is_foreground)
+    {
+        return cancelled_input(0);
+    }
+    if wait_for_user_idle(ks, None, 6000).is_err()
+        || ks.is_triggered()
+        || !get_window_info(Some(host))
+            .is_some_and(|w| w.pid == std::process::id() && w.is_foreground)
+    {
+        return cancelled_input(0);
+    }
+    dispatch_keys(&[0x5b, 0x48], 0)
+        .err()
+        .unwrap_or_else(|| crate::receipt::action(json!({"ok":true,"status":"ok"})))
+}
+
+#[cfg(windows)]
 pub fn press_hotkey(
     keys: &[String],
     target_hwnd: Option<isize>,
@@ -1819,6 +2015,54 @@ pub fn press_hotkey(
 }
 
 #[cfg(windows)]
+fn check_key_target(w: &WindowInfo, keys: &[String], gate: &ActionGate) -> Result<(), Value> {
+    let fail = |s: &str| crate::receipt::action(json!({"ok":false,"status":s}));
+    if let Some(err) = gate.check_control_mode("desktop_hotkey") {
+        return Err(crate::receipt::action(err));
+    }
+    if !w.is_foreground || w.is_minimized {
+        return Err(fail("focus_lost"));
+    }
+    if blocked_host(
+        w.pid,
+        &w.process_name,
+        w.hwnd,
+        HOST_CONSOLE.load(Ordering::Acquire),
+    ) || w.hwnd == unsafe { GetConsoleWindow() }
+    {
+        return Err(fail("denied"));
+    }
+    if w.is_elevated || is_window_elevated(w.hwnd) {
+        return Err(fail("elevated_window_uipi"));
+    }
+    if gate
+        .is_privacy_blacklisted(&w.process_name, &w.title)
+        .is_some()
+    {
+        return Err(fail("privacy_blacklist"));
+    }
+    let dec = gate.evaluate(
+        &crate::safety::ActionRequest {
+            channel: "desktop".into(),
+            action: "desktop_key".into(),
+            target: keys.join("+"),
+            origin_or_process: w.process_name.clone(),
+            window_title: w.title.clone(),
+            ..Default::default()
+        },
+        false,
+    );
+    if !dec.allowed {
+        return Err(fail(if dec.requires_human_confirm {
+            "requires_human_confirm"
+        } else {
+            "denied"
+        }));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
 fn press_hotkey_inner(
     keys: &[String],
     target_hwnd: Option<isize>,
@@ -1826,77 +2070,70 @@ fn press_hotkey_inner(
     cancel: Option<&AtomicBool>,
     guard: Option<(&WindowInfo, Option<u32>)>,
 ) -> Value {
-    use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-
-    let norm = match normalize_hotkey_combo(keys) {
-        Ok(k) => k,
-        Err(msg) => return crate::receipt::action(json!({ "ok": false, "status": "denied", "message": msg })),
+    let fail = |status: &str| crate::receipt::action(json!({"ok":false,"status":status}));
+    let Ok(norm) = normalize_hotkey_combo(keys) else {
+        return fail("denied");
+    };
+    let Some(vks) = norm
+        .iter()
+        .map(|s| vk_from_name(s))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return fail("invalid_args");
     };
     if ks.is_triggered() {
-        return crate::receipt::action(json!({ "ok": false, "status": "emergency_stopped" }));
+        return fail("emergency_stopped");
+    }
+    if target_hwnd == Some(0) {
+        return fail("denied");
+    }
+    let Some(bound) = get_window_info(target_hwnd) else {
+        return fail("window_not_found");
+    };
+    if let Err(err) = check_key_target(&bound, &norm, &ks.input_gate()) {
+        return err;
     }
     if let Err(status) = wait_for_user_idle(ks, cancel, 6000) {
-        return crate::receipt::action(json!({ "ok": false, "status": status, "message": status }));
+        return fail(&status);
     }
-    if let Some(h) = target_hwnd {
-        if h != 0 && is_window_elevated(h) {
-            return crate::receipt::action(json!({
-                "ok": false,
-                "status": "elevated_window_uipi",
-                "message": "目标窗口以管理员权限运行（UIPI 隔离），普通权限的 BobPilot 无法向其输入文字，请手动操作或以管理员权限运行。"
-            }));
-        }
-        unsafe {
-            if h != 0 && GetForegroundWindow() as isize != h {
-                return crate::receipt::action(json!({ "ok": false, "status": "focus_lost" }));
-            }
-        }
+    let Some(current) = get_window_info(Some(bound.hwnd)) else {
+        return fail("window_not_found");
+    };
+    if !same_document(&bound, &current)
+        || guard.is_some_and(|(target, _)| !same_document(target, &current))
+    {
+        return fail("target_changed");
     }
-    let mut vks = Vec::with_capacity(norm.len());
-    for name in &norm {
-        match vk_from_name(name) {
-            Some(vk) => vks.push(vk),
-            None => return crate::receipt::action(json!({ "ok": false, "status": "invalid_args", "message": format!("Unsupported key: {name}") })),
-        }
+    if let Err(err) = check_key_target(&current, &norm, &ks.input_gate()) {
+        return err;
     }
-    let mut pressed = 0;
-    let mut interrupted = None;
-    for &vk in &vks {
-        interrupted = if ks.is_triggered() {
-            Some("emergency_stopped")
-        } else if cancel.is_some_and(|f| f.load(Ordering::Relaxed)) {
-            Some("cancelled")
-        } else if target_hwnd.is_some_and(|h| h != 0 && unsafe { GetForegroundWindow() } as isize != h) {
-            Some("focus_lost")
-        } else if guard.is_some_and(|(target,_)| !document_current(target)) {
-            Some("target_changed")
-        } else if guard.and_then(|(_,seq)| seq).is_some_and(|seq| {
-            !same_clipboard(seq, unsafe { windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber() })
-        }) {
-            Some("clipboard_changed")
-        } else {
-            None
-        };
-        if interrupted.is_some() || !send_vk(vk, false) {
-            break;
-        }
-        pressed += 1;
-        std::thread::sleep(std::time::Duration::from_millis(15));
+    if guard.and_then(|(_, seq)| seq).is_some_and(|seq| {
+        !same_clipboard(seq, unsafe {
+            windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber()
+        })
+    }) {
+        return fail("clipboard_changed");
     }
-    std::thread::sleep(std::time::Duration::from_millis(25));
-    // Even after a failed key-down, release every modifier we inserted.
-    let mut sent = pressed;
-    for &vk in vks[..pressed].iter().rev() {
-        sent += usize::from(send_vk(vk, true));
-        std::thread::sleep(std::time::Duration::from_millis(12));
+    if cancel.is_some_and(|f| f.load(Ordering::Acquire)) {
+        return fail("cancelled");
     }
-    if let Some(status) = interrupted {
-        return crate::receipt::action(json!({"ok":false,"status":status,"completed_inputs":sent}));
+    if let Err(reason) = check_calm_guard(get_cursor_pos(), bound.hwnd, ks) {
+        return fail(&reason);
     }
-    if sent != 2 * vks.len() {
-        return input_failed(sent);
+    if let Err(err) = dispatch_keys(&vks, 0) {
+        return err;
     }
-    crate::receipt::action(json!({ "ok": true, "status": "ok", "keys": norm }))
+    crate::receipt::action(json!({"ok":true,"status":"ok"}))
+}
+
+#[test]
+#[cfg(windows)]
+fn hotkey_host_and_malformed_keys_fail_closed() {
+    assert!(blocked_host(std::process::id(), "x", 2, 0));
+    assert!(blocked_host(12, "Bob-Pilot.exe", 2, 0));
+    assert!(blocked_host(12, "conhost.exe", 2, 0));
+    assert!(blocked_host(12, "x", 8, 8));
+    assert!(parsed_keys(&json!({"keys":["ctrl",1]})).is_empty());
 }
 
 #[cfg(windows)]
@@ -2383,7 +2620,7 @@ fn fresh_copy(before: u32, after: u32, stable: u32, clip: Value) -> Value {
     result
 }
 
-fn cell_xy(name: &str) -> Option<(usize, usize)> {
+pub(crate) fn cell_xy(name: &str) -> Option<(usize, usize)> {
     let name = name.trim();
     if !is_valid_cell_ref(name) || name.contains(':') {
         return None;
@@ -2463,6 +2700,9 @@ pub(crate) fn guarded_focus(
     if let Err(status) = wait_for_user_idle(ks, cancel, if verify { 0 } else { 6000 }) {
         return Err(json!({"ok":false,"status":status}));
     }
+    let Some(_lease) = crate::input_guard::INPUT.enter() else {
+        return Err(cancelled_input(0));
+    };
     if verify {
         if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() } as isize
             != hwnd
@@ -2606,7 +2846,38 @@ pub fn sheet_fill_cells(
 ) -> Value {
     let start = std::time::Instant::now();
     let target = get_window_info(Some(hwnd));
-    let mut result = sheet_fill_cells_inner(hwnd, cells, name_box_xy_norm, gate, ks, cancel, target.as_ref());
+    let filtered;
+    let original = cells.len();
+    let mut cells = cells;
+    if let (Some(t), Some(w)) = (crate::hitl::current(), target.as_ref()) {
+        let surface = crate::hitl::Surface::Native(hwnd, w.pid);
+        if t.checked(&surface) {
+            let Some(frame) = crate::uia_html::handoff_frame(hwnd, w.pid, gate) else {
+                return crate::hitl::reject("anchor_unavailable");
+            };
+            filtered = match crate::hitl::skip_cells(&t, &surface, &frame, cells) {
+                Ok(v) => v,
+                Err(e) => return e,
+            };
+            cells = &filtered;
+            if cells.is_empty() {
+                return crate::receipt::finish(
+                    "sheet_fill_cells",
+                    json!({"ok":true,"status":"HUMAN_EDITED","filled_count":0,"skipped_human_edited":original}),
+                );
+            }
+        }
+    }
+    let mut result = sheet_fill_cells_inner(
+        hwnd,
+        cells,
+        name_box_xy_norm,
+        gate,
+        ks,
+        cancel,
+        target.as_ref(),
+    );
+    result["skipped_human_edited"] = json!(original - cells.len());
     if result["ok"] == true {
         let plan = readback_plan(cells);
         let mut verified = 0;
@@ -2779,6 +3050,9 @@ fn sheet_fill_cells_inner(
                 "duration_ms": t0.elapsed().as_millis() as u64,
             });
         }
+        if let Some(t) = crate::hitl::current() {
+            t.cell_sent(crate::hitl::Surface::Native(hwnd, current.pid), cell_ref);
+        }
         filled_cells.push(cell_ref.trim().to_string());
         std::thread::sleep(std::time::Duration::from_millis(40));
     }
@@ -2829,19 +3103,20 @@ fn desktop_batch_inner(
         return json!({ "ok": false, "status": "privacy_blacklist", "message": reason });
     }
     let mut results = Vec::with_capacity(steps.len());
+    let mut skipped = 0usize;
     for (idx, step) in steps.iter().enumerate() {
         // A batch can outlive a window, or switch into a protected document.
         let Some(info) = get_window_info(Some(hwnd)).filter(|w| w.pid == info.pid) else {
-            return json!({"ok":false,"status":"target_changed","completed_steps":idx,"results":results});
+            return json!({"ok":false,"status":"target_changed","completed_steps":idx-skipped,"skipped_human_edited":skipped,"results":results});
         };
         if gate.is_privacy_blacklisted(&info.process_name, &info.title).is_some() {
-            return json!({"ok":false,"status":"privacy_blacklist","completed_steps":idx,"results":results});
+            return json!({"ok":false,"status":"privacy_blacklist","completed_steps":idx-skipped,"skipped_human_edited":skipped,"results":results});
         }
         if ks.is_triggered() {
             return json!({
                 "ok": false,
                 "status": "emergency_stopped",
-                "completed_steps": idx,
+                "completed_steps": idx-skipped,"skipped_human_edited":skipped,
                 "results": results,
                 "duration_ms": t0.elapsed().as_millis() as u64,
             });
@@ -2850,12 +3125,33 @@ fn desktop_batch_inner(
             return json!({
                 "ok": false,
                 "status": "cancelled",
-                "completed_steps": idx,
+                "completed_steps": idx-skipped,"skipped_human_edited":skipped,
                 "results": results,
                 "duration_ms": t0.elapsed().as_millis() as u64,
             });
         }
-        let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("").trim().to_ascii_lowercase();
+        let op = step
+            .get("op")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if let Some(reason) = crate::hitl::blocked() {
+            return json!({"ok":false,"status":reason,"completed_steps":idx-skipped,"skipped_human_edited":skipped,"results":results});
+        }
+        if crate::uia_html::modal(hwnd) {
+            return json!({"ok":false,"status":"WAITING_FOR_HUMAN","completed_steps":idx-skipped,"results":results});
+        }
+        if matches!(op.as_str(), "type" | "paste" | "hotkey") {
+            if let Some(error) = crate::hitl::native_guard(hwnd, gate) {
+                if crate::hitl::batch_skip(&error) {
+                    skipped += 1;
+                    results.push(json!({"index":idx,"op":op,"result":error,"skipped":true}));
+                    continue;
+                }
+                return json!({"ok":false,"status":error["status"],"completed_steps":idx-skipped,"skipped_human_edited":skipped,"results":results});
+            }
+        }
         let request = crate::safety::ActionRequest {
             channel:"desktop".into(),
             action: match op.as_str() {
@@ -2898,11 +3194,7 @@ fn desktop_batch_inner(
                 }
             }
             "hotkey" => {
-                let keys: Vec<String> = step
-                    .get("keys")
-                    .and_then(|v| v.as_array())
-                    .map(|arr| arr.iter().filter_map(|k| k.as_str().map(String::from)).collect())
-                    .unwrap_or_default();
+                let keys=parsed_keys(step);
                 press_hotkey(&keys, Some(hwnd), ks, cancel)
             }
             "paste" => {
@@ -2934,7 +3226,7 @@ fn desktop_batch_inner(
                 "ok": false,
                 "status": "step_failed",
                 "failed_index": idx,
-                "completed_steps": idx,
+                "completed_steps": idx-skipped,"skipped_human_edited":skipped,
                 "results": results,
                 "duration_ms": t0.elapsed().as_millis() as u64,
             });
@@ -2942,8 +3234,9 @@ fn desktop_batch_inner(
     }
     json!({
         "ok": true,
-        "status": "ok",
-        "completed_steps": steps.len(),
+        "status": if skipped==steps.len() {"HUMAN_EDITED"}else{"ok"},
+        "skipped_human_edited":skipped,
+        "completed_steps":steps.len()-skipped,
         "results": results,
         "duration_ms": t0.elapsed().as_millis() as u64,
     })
@@ -3178,5 +3471,73 @@ mod tests {
         assert_eq!(sum["preview_truncated"], true);
         assert_eq!(sum["preview_rows"].as_array().unwrap().len(), 2);
         assert_eq!(sum["preview_rows"][1]["row"], 2);
+    }
+}
+
+// Isolated test processes only. Never broadcast to the test runner's own console.
+#[cfg(all(test, windows))]
+#[test]
+fn detached_hud_survives_private_console_interrupt() {
+    use std::{
+        os::windows::process::CommandExt,
+        process::{Command, Stdio},
+        time::{Duration, Instant},
+    };
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetConsoleProcessList(p: *mut u32, n: u32) -> u32;
+        fn GenerateConsoleCtrlEvent(code: u32, group: u32) -> i32;
+        fn SetConsoleCtrlHandler(cb: usize, ignore: i32) -> i32;
+    }
+    let runner = || {
+        let mut c = Command::new(std::env::current_exe().unwrap());
+        c.args([
+            "--exact",
+            "win32_desktop::detached_hud_survives_private_console_interrupt",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+        c
+    };
+    let role = std::env::var("BOB_TEST_CONSOLE_ROLE").unwrap_or_default();
+    if role == "hud" {
+        detach_hud_console();
+        assert_eq!(unsafe { GetConsoleWindow() }, 0);
+        std::fs::write("detached", b"ready").unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        std::fs::write("survived", b"done").unwrap();
+    } else if role == "sender" {
+        let alone = || {
+            let mut ids = [0u32; 4];
+            assert_eq!(unsafe { GetConsoleProcessList(ids.as_mut_ptr(), 4) }, 1);
+            assert_eq!(ids[0], std::process::id());
+        };
+        alone();
+        let mut hud = runner()
+            .env("BOB_TEST_CONSOLE_ROLE", "hud")
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        while !Path::new("detached").exists() {
+            assert!(start.elapsed() < Duration::from_secs(6));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        alone();
+        unsafe {
+            assert_ne!(SetConsoleCtrlHandler(0, 1), 0);
+            assert_ne!(GenerateConsoleCtrlEvent(0, 0), 0);
+        }
+        assert!(hud.wait().unwrap().success());
+        assert!(Path::new("survived").exists());
+    } else {
+        let tmp = tempfile::tempdir().unwrap();
+        let result = runner()
+            .current_dir(tmp.path())
+            .env("BOB_TEST_CONSOLE_ROLE", "sender")
+            .creation_flags(0x08000000) // CREATE_NO_WINDOW: a private console without a visible window
+            .status()
+            .unwrap();
+        assert!(result.success() && tmp.path().join("survived").exists());
     }
 }

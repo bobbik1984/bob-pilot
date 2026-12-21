@@ -46,3 +46,22 @@
 - [x] 统一模型预览和请求，检查旧档位、凭据隔离和 4 个模型错误场景。
 - [x] 普通网页动作绑定观察目标，表格写入检查文档与剪贴板，未解决的工具错误不报完成。
 - [ ] 真实账号授权和服务可用性由独立联调验收，保留原跨屏、语音和工作簿验收项。
+
+## P10 人机协同与输入安全加固（`BP-D-021` · [本地与隔离验收](docs/evidence/2026-12-21-p10-hitl-and-hotkey-verification.md)已通过，实机终验待办）
+
+- [x] **热键与控制台隔离（P0）**：`hud` 模式脱离共享控制台（`FreeConsole` / `SetConsoleCtrlHandler`）并将 `scripts/launch-hud-rs.ps1` 改为独立进程拉起，阻断 `CTRL_C_EVENT` / `CTRL_CLOSE_EVENT` 自杀链路。
+- [x] **同批发键与收尾同步（P0）**：短组合键按下与逆序释放合并入同批 `SendInput`，按实际返回数量补偿释放确实按下未释放的键；退出前阻止新动作并等待在途输入片段释放完毕；补 `std::panic::set_hook` 最小崩溃面包屑，HUD 回调裸 `borrow_mut()` 收口为 `try_borrow_mut()`。
+- [x] **热键目标与盲操护栏（P0）**：`desktop_hotkey` 禁止打向自身 `bob-pilot.exe` 或宿主控制台，保护 `alt+space`；非视觉模型（`vision: false`）禁止无 `hwnd` 盲发快捷键。
+- [x] **后台并行与前台三档控制**：确保后台 CDP、只读采集、API 与推理期间移动鼠标绝不中断；前台物理写入区分临时礼让（松键保留上下文，未切窗停手 1–2s 礼貌接上）、主动暂停（冻结旧队列保留断点）、彻底停止（清空队列不自恢复）。
+- [x] **防覆写双快照对账（`HUMAN_EDITED`）**：暂停瞬间丢弃未执行物理队列并拍轻量锚点（表单哈希 / TSV / UIA 或局部哈希）；恢复首步强制只读 Diff，给人工修改的字段与单元格贴 `HUMAN_EDITED` 锁（批填跳过、单步写拒覆写，仅显式覆盖放行）。
+- [x] **弹窗/验证挂起与轻唤醒接力（`WAITING_FOR_HUMAN`）**：遇登录/验证码/模态框/必填报错封存主线断点；零 Token L0 哨兵检测解除且停手约 1.5s 后默认轻提示（可选 2s 倒计时自动接续且动鼠标退回手动）；接回先核验防重复提交；密码/验证码仅传 `human_step_completed: true` 绝不读明文。
+
+- [ ] **P10 实机终验**　用户确认后验证日常 HUD 的暂停、语音纠偏、热键冲突、按住修饰键及跨权限切窗。用非敏感工作簿验证 UIA 网格、人工改两格后的续填与不可读画布停写。实际登录及验证码均由用户完成，确认提示、自动倒计时取消和无重复提交。
+
+## P11 Responses 协议、视觉校正、浏览器硬约束与回复卡收口（`BP-D-023` · [本地验证](docs/evidence/2026-12-21-p11-responses-browser-reply-verification.md)已通过）
+
+- [x] 正式接入 OpenAI `/v1/responses`（`gpt-6.1-terra` / `gpt-6.2-sol` / `gpt-6.3-astra`），探测同步走 `/responses`。
+- [x] 校正 `MiniMax-M4` 与 `qwen3.8-flash` 视觉能力（保留既有纯文本配置），并同步全局 `unified_model_registry.json`。
+- [x] `browser_mode` 执行层硬约束（`user_edge` 禁 `web_bg_*`/`recipe_replay`，`cdp_edge` 禁 `browser_open_url`）+ 高级设置页控件。
+- [x] HUD 回复卡双层 SDF 抗锯齿透明圆角 + WinHTTP 与工具失败脱敏原因直显。
+- [ ] **P11 实机终验**　用户确认后复测 `gpt-6.1-terra` / `gpt-6.2-sol` 线上 Responses 连续工具调用与不同 DPI 下回复卡圆角观感。

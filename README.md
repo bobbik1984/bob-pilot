@@ -38,6 +38,8 @@ cargo test --manifest-path .\rust\Cargo.toml --offline
 
 在 HUD 输入 `/recipe list` 或运行 `bob-pilot.exe recipe list` 可以查看本地网页配方。使用方法、批任务续做、WinRT OCR 与实时模式见[功能说明](docs/FEATURES.md)。本机测试范围及限制见[验收记录](docs/evidence/2026-12-21-p8-followup-verification.md)。
 
+普通 MCP 调用由宿主选择模型。经用户逐次授权后，宿主还可以通过 `pilot_modes` [查询独立版已配置的模型并委托一次文本推理](docs/FEATURES.md#外部-agent-复用独立版模型)。原有客户端正常重连后即可发现新参数。
+
 ### MCP 接入片段（Antigravity / Codex CLI）
 
 ```json

@@ -229,10 +229,19 @@ pub fn render_reply_card(buf: &mut [u8], w: u32, h: u32, p: ReplyCardRender) {
             let mut g = bg_g;
             let mut b = bg_b;
 
-            // Smooth rounded card border SDF
+            // Smooth rounded card border SDF + sub-pixel outer alpha AA (zero square-ear artifacts)
             let qx = (fx - cx).abs() - inner_hw;
             let qy = (fy - cy).abs() - inner_hh;
             let sd_corner = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0);
+            let outer_cov = (corner_r - 0.5 - sd_corner).clamp(0.0, 1.0);
+            if outer_cov <= 0.002 {
+                let idx = (py * wi + px) * 4;
+                buf[idx] = 0;
+                buf[idx + 1] = 0;
+                buf[idx + 2] = 0;
+                buf[idx + 3] = 0;
+                continue;
+            }
             let ring_dist = (sd_corner - border_mid).abs() - stroke_w * 0.5;
             let bd_cov = (0.55 - ring_dist).clamp(0.0, 1.0);
             if bd_cov > 0.0 {
@@ -364,10 +373,10 @@ pub fn render_reply_card(buf: &mut [u8], w: u32, h: u32, p: ReplyCardRender) {
 
             // Premultiplied BGRA for silky smooth UpdateLayeredWindow(ULW_ALPHA) compositing
             let idx = (py * wi + px) * 4;
-            buf[idx] = b.round().clamp(0.0, 255.0) as u8;
-            buf[idx + 1] = g.round().clamp(0.0, 255.0) as u8;
-            buf[idx + 2] = r.round().clamp(0.0, 255.0) as u8;
-            buf[idx + 3] = 255;
+            buf[idx] = (b * outer_cov).round().clamp(0.0, 255.0) as u8;
+            buf[idx + 1] = (g * outer_cov).round().clamp(0.0, 255.0) as u8;
+            buf[idx + 2] = (r * outer_cov).round().clamp(0.0, 255.0) as u8;
+            buf[idx + 3] = (outer_cov * 255.0).round().clamp(0.0, 255.0) as u8;
         }
     }
 }
@@ -988,16 +997,15 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
-    use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
     use windows_sys::Win32::Graphics::Gdi::{
-        BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreatePen,
+        BeginPaint, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreatePen,
         CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint,
         GetDC, IntersectClipRect, InvalidateRect, ReleaseDC, RestoreDC, RoundRect,
         SaveDC, SelectObject, SetBkColor, SetBkMode, SetTextColor, UpdateWindow,
         AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
         CLEARTYPE_QUALITY, DIB_RGB_COLORS, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
         DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, HBRUSH, HDC, HFONT, PAINTSTRUCT,
-        PS_SOLID, SRCCOPY, TRANSPARENT,
+        PS_SOLID, TRANSPARENT,
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -1023,6 +1031,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
     const TIMER_SYNC: usize = 2;
     const TIMER_SMOKE: usize = 3;
     const HOTKEY_TOGGLE: i32 = 1;
+    const WM_HANDOFF: u32 = WM_APP + 63;
     const WM_HUD_EVENT: u32 = WM_APP + 10;
 
     const ID_EDIT_INPUT: isize = 1001;
@@ -1107,6 +1116,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         working_text: String,
         last_reply_text: String,
         current_prompt: String,
+        session: Arc<crate::hitl::Session>,
         paused_task_prompt: Option<String>,
         checkpoint: Option<crate::checkpoint::Checkpoint>,
         control_mode: String,
@@ -1258,9 +1268,13 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 DeleteObject(old_small);
                 InvalidateRect(layout.reply_hwnd, std::ptr::null(), 1);
                 HUD_STATE.with(|cell| {
-                    if let Some(st) = cell.borrow_mut().as_mut() {
+                    let Ok(mut state) = cell.try_borrow_mut() else {
+                        return;
+                    };
+                    if let Some(st) = state.as_mut() {
                         paint_orb(st);
                         paint_input_pill_layered(st);
+                        paint_reply_card_layered(st);
                     }
                 });
             }
@@ -1320,11 +1334,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         dx * dx + dy * dy <= (c.2 + 2.0).powi(2)
     }
 
-    unsafe fn apply_win11_round(hwnd: HWND, border_color: COLORREF) {
-        let pref_round: u32 = 2; // DWMWCP_ROUND
-        let _ = DwmSetWindowAttribute(hwnd, 33, &pref_round as *const _ as *const _, 4);
-        let _ = DwmSetWindowAttribute(hwnd, 34, &border_color as *const _ as *const _, 4);
-    }
+    // Rounded corners are rendered via SDF premultiplied alpha inside `UpdateLayeredWindow(ULW_ALPHA)`.
 
     /// Native Win11 GPU-antialiased rounded corners (no 1-bit SetWindowRgn stair-stepping!).
     unsafe fn apply_window_regions(_st: &HudState) {}
@@ -1350,7 +1360,10 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
     // Commit both surfaces before revealing either window.
     unsafe fn show_focused_input(pill: HWND, host: HWND, edit: HWND) {
         HUD_STATE.with(|cell| {
-            if let Some(st) = cell.borrow_mut().as_mut() {
+            let Ok(mut state) = cell.try_borrow_mut() else {
+                return;
+            };
+            if let Some(st) = state.as_mut() {
                 st.input_visible = true;
                 st.input_idle_since = None;
                 st.input_active = true;
@@ -1359,7 +1372,9 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         });
         SetLayeredWindowAttributes(host, 0, INPUT_ACTIVE_ALPHA, LWA_ALPHA);
         HUD_STATE.with(|cell| {
-            if let Some(st) = cell.borrow().as_ref() { paint_input_pill_layered(st); }
+            if let Some(st) = cell.try_borrow().ok().as_deref().and_then(Option::as_ref) {
+                paint_input_pill_layered(st);
+            }
         });
         ShowWindow(pill, SW_SHOWNOACTIVATE);
         ShowWindow(host, SW_SHOW);
@@ -1376,17 +1391,16 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         }
         let gray = input_gray(st.dark_mode);
         let pill_bg = rgb(gray, gray, gray);
-        let (card_bg, border) = if st.dark_mode {
+        let (card_bg, _border) = if st.dark_mode {
             (rgb(20, 20, 20), rgb(58, 58, 58))
         } else {
             (rgb(250, 250, 250), rgb(212, 212, 212))
         };
         st.bg_brush = CreateSolidBrush(pill_bg);
         st.card_brush = CreateSolidBrush(card_bg);
-        apply_win11_round(st.reply_hwnd, border);
         paint_input_pill_layered(st);
+        paint_reply_card_layered(st);
         InvalidateRect(st.edit_hwnd, std::ptr::null(), 1);
-        InvalidateRect(st.reply_hwnd, std::ptr::null(), 1);
     }
 
     /// Paints the input capsule using `UpdateLayeredWindow(ULW_ALPHA)` for silky sub-pixel AA arcs.
@@ -1463,6 +1477,194 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         ReleaseDC(std::ptr::null_mut(), screen_dc);
     }
 
+    /// Paints the reply card via `UpdateLayeredWindow(ULW_ALPHA)` with SDF sub-pixel rounded corners
+    /// and restores interior alpha=255 strictly inside the rounded rect after GDI DrawTextW.
+    unsafe fn paint_reply_card_layered(st: &HudState) {
+        let w = st.reply_w.max(1) as u32;
+        let h = st.reply_h.max(1) as u32;
+        let s = st.scale.max(0.8);
+        let pad_x = (16.0 * s).round() as i32;
+        let pad_top = (14.0 * s).round() as i32;
+        let pad_bot = (14.0 * s).round() as i32;
+        let view_h = (h as i32 - pad_top - pad_bot).max(16);
+        let max_scroll = (st.reply_content_h - view_h).max(0);
+        let show_thumb = max_scroll > 2;
+        let scroll_ratio = if max_scroll > 0 {
+            (st.reply_scroll_y as f32 / max_scroll as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let thumb_ratio = if st.reply_content_h > 0 {
+            (view_h as f32 / st.reply_content_h as f32).clamp(0.15, 1.0)
+        } else {
+            1.0
+        };
+        let copied = st.copied_until.map(|t| Instant::now() < t).unwrap_or(false);
+        let rem = quota_remaining_ratio(st.quota_spend_usd, st.quota_cap_usd);
+        let pct = (rem * 100.0).round() as i32;
+        let quota_detail = if st.last_model.is_empty() {
+            format!("${:.2} / ${:.0} ({pct}%)", st.quota_spend_usd, st.quota_cap_usd)
+        } else {
+            format!("{} · ${:.2}/${:.0} ({pct}%)", st.last_model, st.quota_spend_usd, st.quota_cap_usd)
+        };
+        let p = ReplyCardRender {
+            scale: st.scale,
+            dark_mode: st.dark_mode,
+            chrome_alpha: st.reply_chrome_alpha,
+            quota_remaining: rem,
+            quota_hovered: st.quota_hovered,
+            copy_hovered: st.copy_hovered,
+            copied,
+            close_hovered: st.reply_close_hovered,
+            show_scroll_thumb: show_thumb,
+            scroll_ratio,
+            thumb_ratio,
+        };
+
+        let mut buf = vec![0u8; (w * h * 4) as usize];
+        render_reply_card(&mut buf, w, h, p);
+
+        let snap = compute_layout(st);
+        let screen_dc = GetDC(std::ptr::null_mut());
+        if screen_dc.is_null() {
+            return;
+        }
+        let mem_dc = CreateCompatibleDC(screen_dc);
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w as i32,
+                biHeight: -(h as i32),
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                biSizeImage: 0,
+                biXPelsPerMeter: 0,
+                biYPelsPerMeter: 0,
+                biClrUsed: 0,
+                biClrImportant: 0,
+            },
+            bmiColors: [std::mem::zeroed(); 1],
+        };
+        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+        let hbm = CreateDIBSection(screen_dc, &bmi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+        if !hbm.is_null() && !bits.is_null() {
+            let old = SelectObject(mem_dc, hbm);
+            std::ptr::copy_nonoverlapping(buf.as_ptr(), bits as *mut u8, buf.len());
+
+            // Draw pure answer text clipped cleanly to viewport
+            let saved = SaveDC(mem_dc);
+            IntersectClipRect(mem_dc, pad_x, pad_top, w as i32 - pad_x, h as i32 - pad_bot);
+            let old_font = SelectObject(mem_dc, st.font_ui);
+            SetBkMode(mem_dc, TRANSPARENT as i32);
+            SetTextColor(mem_dc, if p.dark_mode { rgb(238, 243, 252) } else { rgb(18, 24, 38) });
+            let normalized = st.last_reply_text.replace("\r\n", "\n").replace('\n', "\r\n");
+            let mut tw = wide(&normalized);
+            let tl = tw.len().saturating_sub(1) as i32;
+            let mut tr = RECT {
+                left: pad_x,
+                top: pad_top - st.reply_scroll_y,
+                right: w as i32 - pad_x - (4.0 * s).round() as i32,
+                bottom: h as i32 - pad_bot + st.reply_scroll_y + 4096,
+            };
+            DrawTextW(mem_dc, tw.as_mut_ptr(), tl, &mut tr, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
+            SelectObject(mem_dc, old_font);
+            RestoreDC(mem_dc, saved);
+
+            // Quota hover detail badge (shown ONLY while hovering the ring icon)
+            if p.chrome_alpha > 0.25 && p.quota_hovered {
+                let (quota_c, _, _) = reply_micro_controls(w as i32, p.scale);
+                let of = SelectObject(mem_dc, st.font_small);
+                let mut dw = wide(&quota_detail);
+                let dl = dw.len().saturating_sub(1) as i32;
+                let mut calc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                DrawTextW(mem_dc, dw.as_mut_ptr(), dl, &mut calc, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT);
+                let bw = (calc.right - calc.left) + (14.0 * s).round() as i32;
+                let bh = (20.0 * s).round() as i32;
+                let bx_r = (quota_c.0 - quota_c.2 - (7.0 * s)).round() as i32;
+                let bx_l = (bx_r - bw).max((8.0 * s).round() as i32);
+                let by_t = (quota_c.1 - bh as f32 / 2.0).round() as i32;
+                let bg = if p.dark_mode { rgb(36, 45, 62) } else { rgb(236, 241, 249) };
+                let bd = if p.dark_mode { rgb(82, 102, 134) } else { rgb(176, 189, 210) };
+                let br = CreateSolidBrush(bg);
+                let pn = CreatePen(PS_SOLID as i32, 1, bd);
+                let op = SelectObject(mem_dc, pn);
+                let ob = SelectObject(mem_dc, br);
+                RoundRect(mem_dc, bx_l, by_t, bx_r, by_t + bh, 10, 10);
+                SelectObject(mem_dc, ob);
+                SelectObject(mem_dc, op);
+                DeleteObject(br);
+                DeleteObject(pn);
+
+                SetBkMode(mem_dc, TRANSPARENT as i32);
+                SetTextColor(mem_dc, if p.dark_mode { rgb(226, 232, 240) } else { rgb(30, 41, 59) });
+                let mut dr = RECT { left: bx_l, top: by_t, right: bx_r, bottom: by_t + bh };
+                DrawTextW(mem_dc, dw.as_mut_ptr(), dl, &mut dr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+                SelectObject(mem_dc, of);
+            }
+
+            // Restore alpha=255 strictly inside the rounded card interior (GDI DrawTextW clears alpha to 0)
+            // while preserving the SDF anti-aliased rounded corners & transparent exterior untouched.
+            let wf = w as f32;
+            let hf = h as f32;
+            let corner_r = (14.0 * s).min(wf / 2.0).min(hf / 2.0);
+            let inner_hw = (wf / 2.0 - corner_r).max(0.0);
+            let inner_hh = (hf / 2.0 - corner_r).max(0.0);
+            let cx = wf / 2.0;
+            let cy = hf / 2.0;
+            let pixels = std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize);
+            let wi = w as usize;
+            let hi = h as usize;
+            for py in 0..hi {
+                let fy = py as f32 + 0.5;
+                let qy = (fy - cy).abs() - inner_hh;
+                for px in 0..wi {
+                    let fx = px as f32 + 0.5;
+                    let qx = (fx - cx).abs() - inner_hw;
+                    let sd_corner = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0);
+                    if sd_corner <= corner_r - 1.5 {
+                        pixels[(py * wi + px) * 4 + 3] = 255;
+                    }
+                }
+            }
+
+            let pt_dst = POINT { x: snap.rp_x, y: snap.rp_y };
+            let sz = SIZE { cx: w as i32, cy: h as i32 };
+            let pt_src = POINT { x: 0, y: 0 };
+            let blend = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: st.reply_fade_alpha.round().clamp(0.0, 255.0) as u8,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            };
+            UpdateLayeredWindow(
+                st.reply_hwnd,
+                screen_dc,
+                &pt_dst,
+                &sz,
+                mem_dc,
+                &pt_src,
+                COLORREF::default(),
+                &blend,
+                ULW_ALPHA,
+            );
+            SelectObject(mem_dc, old);
+            DeleteObject(hbm);
+        }
+        DeleteDC(mem_dc);
+        ReleaseDC(std::ptr::null_mut(), screen_dc);
+    }
+
+    unsafe fn paint_reply_card_now() {
+        HUD_STATE.with(|cell| {
+            if let Ok(b) = cell.try_borrow() {
+                if let Some(st) = b.as_ref() {
+                    paint_reply_card_layered(st);
+                }
+            }
+        });
+    }
+
     unsafe fn measure_reply_metrics(reply_hwnd: HWND, font_ui: HFONT, text: &str, reply_w: i32, scale: f32) -> (i32, i32) {
         let s = scale.max(0.8);
         let pad_x = (16.0 * s).round() as i32;
@@ -1515,12 +1717,120 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         });
     }
 
+    fn stop_task(st: &mut HudState) {
+        st.session.stop();
+        st.request_seq = st.request_seq.wrapping_add(1);
+        if let Some(flag) = st.cancel_flag.take() {
+            flag.store(true, Ordering::Release);
+        }
+        if let Ok(mut q) = st.steer_queue.lock() {
+            q.clear()
+        }
+        st.paused_task_prompt = None;
+        st.current_prompt.clear();
+        st.checkpoint = None;
+        st.working_text.clear();
+        st.is_working = false;
+        cancel_voice(st);
+    }
+
+    fn pause_task(st: &mut HudState) {
+        if !st.is_working {
+            return;
+        }
+        if let Some(c) = st.cancel_flag.take() {
+            c.store(true, Ordering::Release);
+        }
+        st.request_seq = st.request_seq.wrapping_add(1);
+        st.paused_task_prompt = Some(st.current_prompt.clone());
+        st.checkpoint = None;
+        st.is_working = false;
+        st.working_text.clear();
+        if let Ok(mut q) = st.steer_queue.lock() {
+            q.clear()
+        }
+        let (task, root) = (st.session.clone(), st.state_root.clone());
+        if task.freeze(false) {
+            let orb = st.orb_hwnd as isize;
+            let seq = st.request_seq;
+            std::thread::spawn(move || {
+                task.capture(&crate::safety::ActionGate::from_state_root(&root));
+                if task.mode() == crate::hitl::Mode::Waiting {
+                    sentinel(task, root, seq, orb)
+                }
+            });
+        }
+    }
+
+    fn sentinel(task: Arc<crate::hitl::Session>, root: std::path::PathBuf, seq: u64, orb: isize) {
+        use crate::hitl::{Mode, Notice, Sentinel};
+        let mut watcher = Sentinel::default();
+        let mut last = Notice::Quiet;
+        let ks = KillSwitch::new(&root);
+        while task.mode() == Mode::Waiting
+            && !ks.is_triggered()
+            && !crate::input_guard::INPUT.closing()
+        {
+            std::thread::sleep(Duration::from_millis(350));
+            if task.mode()!=Mode::Waiting {break;}
+            let ready = task.ready(&crate::safety::ActionGate::from_state_root(&root));
+            let (now, idle) = crate::win32_desktop::idle_clock();
+            let notice = watcher.tick(ready, idle, now, load_prefs(&root).auto_resume);
+            if notice != last {
+                unsafe {
+                    PostMessageW(orb as HWND, WM_HANDOFF, seq as usize, notice as isize);
+                }
+                last = notice;
+            }
+            if notice == Notice::Resume {
+                break;
+            }
+        }
+    }
+
     unsafe fn submit_prompt(prompt: String) {
-        start_turn(prompt, false);
+        let cmd = prompt
+            .trim()
+            .trim_end_matches(['。', '！', '!', '.'])
+            .to_lowercase();
+        let mut resume = false;
+        let mut handled = false;
+        HUD_STATE.with(|cell| {
+            let Ok(mut b) = cell.try_borrow_mut() else {
+                return;
+            };
+            let Some(st) = b.as_mut() else { return };
+            if is_stop_phrase(&cmd) {
+                stop_task(st);
+                handled = true;
+            } else if matches!(cmd.as_str(), "暂停" | "等一下" | "稍等" | "pause") {
+                pause_task(st);
+                handled = true;
+            } else if st.paused_task_prompt.is_some() {
+                resume = true;
+            }
+            if handled {
+                InvalidateRect(st.edit_hwnd, std::ptr::null(), 1);
+            }
+        });
+        if handled {
+            if let Some(edit) =
+                HUD_STATE.with(|cell| cell.try_borrow().ok()?.as_ref().map(|s| s.edit_hwnd))
+            {
+                SetWindowTextW(edit, wide("").as_ptr());
+            }
+            repaint_voice();
+            return;
+        }
+        start_turn(prompt, resume);
     }
 
     unsafe fn start_turn(prompt: String, resume: bool) {
-        let trimmed = prompt.trim().to_string();
+        let mut trimmed = prompt.trim().to_string();
+        let allow = matches!(
+            trimmed.as_str(),
+            "覆盖人工修改并继续" | "resume and overwrite human edits"
+        );
         if trimmed.is_empty() {
             return;
         }
@@ -1531,6 +1841,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 input_hwnd: HWND,
                 root: std::path::PathBuf,
                 orb_h_raw: isize,
+                session: Arc<crate::hitl::Session>,
                 checkpoint: Option<crate::checkpoint::Checkpoint>,
                 hist_arc: Arc<Mutex<Vec<(String, String)>>>,
                 q_arc: Arc<Mutex<VecDeque<HudUiEvent>>>,
@@ -1540,7 +1851,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             },
         }
         let mode = HUD_STATE.with(|cell| {
-            let mut b = cell.borrow_mut();
+            let mut b = cell.try_borrow_mut().ok()?;
             let st = b.as_mut()?;
             // A typed correction or explicit resume supersedes an earlier voice request.
             cancel_voice(st);
@@ -1563,6 +1874,22 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             if let Ok(mut sq) = st.steer_queue.lock() {
                 sq.clear();
             }
+            if resume {
+                if st.ks.is_triggered() || st.session.mode() == crate::hitl::Mode::Stopped {
+                    return None;
+                }
+                if let Some(orig) = st.paused_task_prompt.take() {
+                    if !allow && !matches!(trimmed.as_str(), "继续" | "resume" | "continue") {
+                        st.checkpoint = None;
+                        trimmed = format!("{orig}\n{trimmed}");
+                    } else {
+                        trimmed = orig
+                    }
+                }
+            } else {
+                st.session.stop();
+                st.session = Default::default();
+            }
             st.request_seq += 1;
             let seq = st.request_seq;
             let cancel = Arc::new(AtomicBool::new(false));
@@ -1576,6 +1903,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 input_hwnd: st.input_hwnd,
                 root: st.state_root.clone(),
                 orb_h_raw: st.orb_hwnd as isize,
+                session: st.session.clone(),
                 checkpoint: st.checkpoint.take().filter(|_| resume),
                 hist_arc: st.history.clone(),
                 q_arc: st.event_queue.clone(),
@@ -1597,6 +1925,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 input_hwnd,
                 root,
                 orb_h_raw,
+                session,
                 checkpoint,
                 hist_arc,
                 q_arc,
@@ -1619,18 +1948,70 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                             PostMessageW(orb_h_raw as HWND, WM_HUD_EVENT, 0, 0);
                         }
                     };
+                    crate::hitl::install(session.clone());
                     let mut local_hist = hist_arc.lock().map(|g| g.clone()).unwrap_or_default();
-                    let reply = if let Some(cp) = checkpoint {
-                        crate::brain::resume_batch(&root, cp, &cancel, &mut local_hist)
+                    let gate = crate::safety::ActionGate::from_state_root(&root);
+                    let check = if resume {
+                        session.resume(&gate, allow)
                     } else {
-                        run_agent_turn(&root, &trimmed, &mut local_hist, &cancel,
-                            &steer_arc, &transport, &progress_cb)
+                        Ok(serde_json::Value::Null)
                     };
+                    let mut reply = match check {
+                        Err(reason) => {
+                            let mut r = crate::brain::handoff_reply(
+                                session.mode() == crate::hitl::Mode::Waiting,
+                            );
+                            r.reply = format!("{} ({reason})", r.reply);
+                            r.checkpoint = checkpoint;
+                            r
+                        }
+                        Ok(diff) => {
+                            if let Some(cp) = checkpoint {
+                                crate::brain::resume_batch(&root, cp, &cancel, &mut local_hist)
+                            } else {
+                                let goal = if resume {
+                                    format!("{trimmed}\nLocal reconciliation: {diff}. Inspect current state before acting. Never replay a prior submission or a completed step.")
+                                } else {
+                                    trimmed
+                                };
+                                run_agent_turn(
+                                    &root,
+                                    &goal,
+                                    &mut local_hist,
+                                    &cancel,
+                                    &steer_arc,
+                                    &transport,
+                                    &progress_cb,
+                                )
+                            }
+                        }
+                    };
+                    if cancel.load(Ordering::Acquire) {
+                        return;
+                    }
+                    if reply.status == "emergency_stopped" || reply.status == "cancelled" {
+                        session.stop()
+                    }
+                    if reply.paused_for_user {
+                        session.pause(&gate, reply.status == "WAITING_FOR_HUMAN");
+                        // Raw clicks and key queues are not resumable. Keep only addressed sheet work.
+                        if reply
+                            .checkpoint
+                            .as_ref()
+                            .is_some_and(|cp| cp.tool != "sheet_fill_cells")
+                        {
+                            reply.checkpoint = None;
+                        }
+                    }
+                    let watch = session.mode() == crate::hitl::Mode::Waiting;
                     if let Ok(mut q) = q_arc.lock() {
                         q.push_back(HudUiEvent::Finished { seq, reply, updated_hist: local_hist });
                     }
                     unsafe {
                         PostMessageW(orb_h_raw as HWND, WM_HUD_EVENT, 0, 0);
+                    }
+                    if watch {
+                        sentinel(session, root, seq, orb_h_raw)
                     }
                 });
             }
@@ -1749,7 +2130,13 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     st.working_text.as_str()
                 }
             } else if st.paused_task_prompt.is_some() {
-                "任务已暂停 · 点击橙色小球继续"
+                if !st.working_text.is_empty() {
+                    st.working_text.as_str()
+                } else if st.lang.starts_with("en") {
+                    "Paused · Click to resume"
+                } else {
+                    "任务已暂停 · 点击橙色小球继续"
+                }
             } else {
                 "问点什么…"
             };
@@ -1810,10 +2197,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                 if st.is_recording || st.is_transcribing {
                                     cancel_voice(st);
                                     InvalidateRect(st.edit_hwnd, std::ptr::null(), 1);
-                                } else if st.is_working {
-                                    if let Some(c) = &st.cancel_flag {
-                                        c.store(true, Ordering::Relaxed);
-                                    }
+                                } else if st.is_working || st.paused_task_prompt.is_some() {
+                                    stop_task(st);
                                 } else if st.reply_visible {
                                     st.reply_visible = false;
                                     hide = Some(st.reply_hwnd);
@@ -1996,7 +2381,10 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                             show_focused_input(hwnd, host, edit_h);
                         }
                         InputClick::Submit(txt) => submit_prompt(txt),
-                        InputClick::CancelWork(c) => c.store(true, Ordering::Relaxed),
+                        InputClick::CancelWork(c) => {
+                            c.store(true, Ordering::Release);
+                            submit_prompt("stop".into());
+                        }
                         InputClick::CancelVoice => repaint_voice(),
                         InputClick::StopVoice(sf) => {
                             sf.store(true, Ordering::Release);
@@ -2013,9 +2401,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                         let lock = crate::safety::DesktopWriterLock::new(&root);
                                         let Ok(_guard) = lock.try_acquire("hud_dictation") else { return; };
                                         let ks = KillSwitch::new(&root);
-                                        let _ = crate::win32_desktop::press_hotkey(
-                                            &["win".into(), "h".into()], Some(host), &ks, None,
-                                        );
+                                        let _ = crate::win32_desktop::start_dictation(host, &ks);
                                     });
                                 }
                                 _ => {
@@ -2093,147 +2479,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             WM_ERASEBKGND => 1,
             WM_PAINT => {
                 let mut ps: PAINTSTRUCT = std::mem::zeroed();
-                let hdc = BeginPaint(hwnd, &mut ps);
-                let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-                GetClientRect(hwnd, &mut rc);
-                let w = (rc.right - rc.left).max(0) as u32;
-                let h = (rc.bottom - rc.top).max(0) as u32;
-                let snap = HUD_STATE.with(|cell| {
-                    let b = cell.try_borrow().ok()?;
-                    let st = b.as_ref()?;
-                    let s = st.scale.max(0.8);
-                    let pad_top = (14.0 * s).round() as i32;
-                    let pad_bot = (14.0 * s).round() as i32;
-                    let view_h = (h as i32 - pad_top - pad_bot).max(16);
-                    let max_scroll = (st.reply_content_h - view_h).max(0);
-                    let show_thumb = max_scroll > 2;
-                    let scroll_ratio = if max_scroll > 0 {
-                        (st.reply_scroll_y as f32 / max_scroll as f32).clamp(0.0, 1.0)
-                    } else {
-                        0.0
-                    };
-                    let thumb_ratio = if st.reply_content_h > 0 {
-                        (view_h as f32 / st.reply_content_h as f32).clamp(0.15, 1.0)
-                    } else {
-                        1.0
-                    };
-                    let copied = st.copied_until.map(|t| Instant::now() < t).unwrap_or(false);
-                    let rem = quota_remaining_ratio(st.quota_spend_usd, st.quota_cap_usd);
-                    let pct = (rem * 100.0).round() as i32;
-                    let detail = if st.last_model.is_empty() {
-                        format!("${:.2} / ${:.0} ({pct}%)", st.quota_spend_usd, st.quota_cap_usd)
-                    } else {
-                        format!("{} · ${:.2}/${:.0} ({pct}%)", st.last_model, st.quota_spend_usd, st.quota_cap_usd)
-                    };
-                    Some((
-                        ReplyCardRender {
-                            scale: st.scale,
-                            dark_mode: st.dark_mode,
-                            chrome_alpha: st.reply_chrome_alpha,
-                            quota_remaining: rem,
-                            quota_hovered: st.quota_hovered,
-                            copy_hovered: st.copy_hovered,
-                            copied,
-                            close_hovered: st.reply_close_hovered,
-                            show_scroll_thumb: show_thumb,
-                            scroll_ratio,
-                            thumb_ratio,
-                        },
-                        st.last_reply_text.clone(),
-                        st.reply_scroll_y,
-                        st.font_ui,
-                        st.font_small,
-                        detail,
-                    ))
-                });
-                if w > 0 && h > 0 {
-                    if let Some((p, body_raw, scroll_y, font_ui, font_small, quota_detail)) = snap {
-                        let mut buf = vec![0u8; (w * h * 4) as usize];
-                        render_reply_card(&mut buf, w, h, p);
-                        let mem_dc = CreateCompatibleDC(hdc);
-                        let bmi = BITMAPINFO {
-                            bmiHeader: BITMAPINFOHEADER {
-                                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                                biWidth: w as i32,
-                                biHeight: -(h as i32),
-                                biPlanes: 1,
-                                biBitCount: 32,
-                                biCompression: BI_RGB,
-                                biSizeImage: 0,
-                                biXPelsPerMeter: 0,
-                                biYPelsPerMeter: 0,
-                                biClrUsed: 0,
-                                biClrImportant: 0,
-                            },
-                            bmiColors: [std::mem::zeroed(); 1],
-                        };
-                        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-                        let hbm = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
-                        if !hbm.is_null() && !bits.is_null() {
-                            let old = SelectObject(mem_dc, hbm);
-                            std::ptr::copy_nonoverlapping(buf.as_ptr(), bits as *mut u8, buf.len());
-                            BitBlt(hdc, 0, 0, w as i32, h as i32, mem_dc, 0, 0, SRCCOPY);
-                            SelectObject(mem_dc, old);
-                            DeleteObject(hbm);
-                        }
-                        DeleteDC(mem_dc);
-
-                        // Pure answer text clipped cleanly to viewport
-                        let s = p.scale.max(0.8);
-                        let pad_x = (16.0 * s).round() as i32;
-                        let pad_top = (14.0 * s).round() as i32;
-                        let pad_bot = (14.0 * s).round() as i32;
-                        let saved = SaveDC(hdc);
-                        IntersectClipRect(hdc, pad_x, pad_top, w as i32 - pad_x, h as i32 - pad_bot);
-                        let old_font = SelectObject(hdc, font_ui);
-                        SetBkMode(hdc, TRANSPARENT as i32);
-                        SetTextColor(hdc, if p.dark_mode { rgb(238, 243, 252) } else { rgb(18, 24, 38) });
-                        let normalized = body_raw.replace("\r\n", "\n").replace('\n', "\r\n");
-                        let mut tw = wide(&normalized);
-                        let tl = tw.len().saturating_sub(1) as i32;
-                        let mut tr = RECT {
-                            left: pad_x,
-                            top: pad_top - scroll_y,
-                            right: w as i32 - pad_x - (4.0 * s).round() as i32,
-                            bottom: h as i32 - pad_bot + scroll_y + 4096,
-                        };
-                        DrawTextW(hdc, tw.as_mut_ptr(), tl, &mut tr, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
-                        SelectObject(hdc, old_font);
-                        RestoreDC(hdc, saved);
-
-                        // Quota hover detail badge (shown ONLY while hovering the ring icon)
-                        if p.chrome_alpha > 0.25 && p.quota_hovered {
-                            let (quota_c, _, _) = reply_micro_controls(w as i32, p.scale);
-                            let of = SelectObject(hdc, font_small);
-                            let mut dw = wide(&quota_detail);
-                            let dl = dw.len().saturating_sub(1) as i32;
-                            let mut calc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-                            DrawTextW(hdc, dw.as_mut_ptr(), dl, &mut calc, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT);
-                            let bw = (calc.right - calc.left) + (14.0 * s).round() as i32;
-                            let bh = (20.0 * s).round() as i32;
-                            let bx_r = (quota_c.0 - quota_c.2 - (7.0 * s)).round() as i32;
-                            let bx_l = (bx_r - bw).max((8.0 * s).round() as i32);
-                            let by_t = (quota_c.1 - bh as f32 / 2.0).round() as i32;
-                            let bg = if p.dark_mode { rgb(36, 45, 62) } else { rgb(236, 241, 249) };
-                            let bd = if p.dark_mode { rgb(82, 102, 134) } else { rgb(176, 189, 210) };
-                            let br = CreateSolidBrush(bg);
-                            let pn = CreatePen(PS_SOLID as i32, 1, bd);
-                            let op = SelectObject(hdc, pn);
-                            let ob = SelectObject(hdc, br);
-                            RoundRect(hdc, bx_l, by_t, bx_r, by_t + bh, 10, 10);
-                            SelectObject(hdc, ob);
-                            SelectObject(hdc, op);
-                            DeleteObject(br);
-                            DeleteObject(pn);
-
-                            SetBkMode(hdc, TRANSPARENT as i32);
-                            SetTextColor(hdc, if p.dark_mode { rgb(226, 232, 240) } else { rgb(30, 41, 59) });
-                            let mut dr = RECT { left: bx_l, top: by_t, right: bx_r, bottom: by_t + bh };
-                            DrawTextW(hdc, dw.as_mut_ptr(), dl, &mut dr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-                            SelectObject(hdc, of);
-                        }
-                    }
-                }
+                BeginPaint(hwnd, &mut ps);
                 EndPaint(hwnd, &ps);
                 0
             }
@@ -2257,7 +2503,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     false
                 });
                 if do_inv {
-                    InvalidateRect(hwnd, std::ptr::null(), 0);
+                    paint_reply_card_now();
                 }
                 0
             }
@@ -2300,7 +2546,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     ShowWindow(rp, SW_HIDE);
                 } else if let Some(txt) = copy_txt {
                     let _ = stage_draft_to_clipboard(&txt);
-                    InvalidateRect(hwnd, std::ptr::null(), 0);
+                    paint_reply_card_now();
                 }
                 0
             }
@@ -2308,13 +2554,79 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         }
     }
 
+    unsafe fn request_shutdown() {
+        crate::input_guard::INPUT.close();
+        HUD_STATE.with(|cell| {
+            if let Ok(mut b) = cell.try_borrow_mut() {
+                if let Some(st) = b.as_mut() {
+                    st.session.stop();
+                    if let Some(flag) = &st.cancel_flag {
+                        flag.store(true, Ordering::SeqCst);
+                    }
+                    cancel_voice(st);
+                }
+            }
+        });
+        PostQuitMessage(0);
+    }
+
     unsafe extern "system" fn orb_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         match msg {
+            WM_HANDOFF => {
+                use crate::hitl::{Mode, Notice};
+                let mut resume = false;
+                HUD_STATE.with(|cell| {
+                    let Ok(mut b) = cell.try_borrow_mut() else {
+                        return;
+                    };
+                    let Some(st) = b.as_mut() else { return };
+                    if st.request_seq != wparam as u64
+                        || st.session.mode() != Mode::Waiting
+                        || st.is_working
+                        || st.ks.is_triggered()
+                    {
+                        return;
+                    }
+                    let en = st.lang.starts_with("en");
+                    st.working_text = if lparam == Notice::Countdown as isize {
+                        if en {
+                            "Resuming in 2s · Move to cancel"
+                        } else {
+                            "2 秒后继续 · 移动鼠标取消"
+                        }
+                    } else if lparam == Notice::Quiet as isize {
+                        ""
+                    } else {
+                        resume = lparam == Notice::Resume as isize
+                            && crate::win32_desktop::idle_clock().1 >= 3500;
+                        if en {
+                            "Ready · Click or press Ctrl+Alt+Space"
+                        } else {
+                            "已检测到处理完成，点我或按 Ctrl+Alt+空格继续"
+                        }
+                    }
+                    .into();
+                    InvalidateRect(st.edit_hwnd, std::ptr::null(), 1);
+                });
+                if resume {
+                    start_turn("继续".into(), true)
+                }
+                return 0;
+            }
             WM_HUD_EVENT => {
                 let events: Vec<HudUiEvent> = HUD_STATE.with(|cell| {
-                    cell.borrow()
+                    let Ok(state) = cell.try_borrow() else {
+                        PostMessageW(hwnd, WM_HUD_EVENT, 0, 0);
+                        return Vec::new();
+                    };
+                    state
                         .as_ref()
-                        .and_then(|st| st.event_queue.lock().ok().map(|mut q| q.drain(..).collect()))
+                        .and_then(|st| {
+                            st.event_queue
+                                .lock()
+                                .ok()
+                                .map(|mut q| q.drain(..).collect())
+                        })
                         .unwrap_or_default()
                 });
                 struct ReplyFinished {
@@ -2330,7 +2642,10 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 let mut save_hist: Option<(std::path::PathBuf, Vec<(String, String)>)> = None;
                 let mut voice_submit: Option<String> = None;
                 HUD_STATE.with(|cell| {
-                    if let Some(st) = cell.borrow_mut().as_mut() {
+                    let Ok(mut state) = cell.try_borrow_mut() else {
+                        return;
+                    };
+                    if let Some(st) = state.as_mut() {
                         for ev in events {
                             match ev {
                                 HudUiEvent::VoiceLevel { session, level, heard } => {
@@ -2355,11 +2670,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                     st.voice_cancel_flag = None;
                                     inv_input = Some((st.edit_hwnd, st.input_hwnd));
                                     if is_stop_phrase(&text) {
-                                        if !st.is_working { continue; }
-                                        if let Some(flag) = &st.cancel_flag {
-                                            flag.store(true, Ordering::Release);
-                                        }
-                                        st.working_text = "正在停止…".into();
+                                        stop_task(st);
                                     } else if !text.trim().is_empty() {
                                         voice_submit = Some(text);
                                     }
@@ -2404,7 +2715,18 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                     if let Ok(mut h) = st.history.lock() {
                                         *h = updated_hist.clone();
                                     }
-                                    save_hist = Some((st.state_root.clone(), updated_hist));
+                                    save_hist = Some((
+                                        st.state_root.clone(),
+                                        vec![(
+                                            "[local task]".into(),
+                                            format!(
+                                                "ok={} steps={} paused={}",
+                                                reply.ok,
+                                                reply.steps.len(),
+                                                reply.paused_for_user
+                                            ),
+                                        )],
+                                    ));
                                     st.is_working = false;
                                     st.working_text.clear();
                                     st.cancel_flag = None;
@@ -2447,7 +2769,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     let cap = b_stat.get("monthly_hard_stop_usd").and_then(|v| v.as_f64()).unwrap_or(95.0);
                     let (content_h, card_h) = measure_reply_metrics(f.reply_hwnd, f.font_ui, &f.body, f.reply_w, f.scale);
                     let snap = HUD_STATE.with(|cell| {
-                        let mut b = cell.borrow_mut();
+                        let mut b = cell.try_borrow_mut().ok()?;
                         let st = b.as_mut()?;
                         st.quota_spend_usd = spend;
                         st.quota_cap_usd = cap;
@@ -2459,10 +2781,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                         apply_reply_region(f.reply_hwnd, f.reply_w, card_h, f.scale);
                         apply_layout(s);
                     }
-                    SetLayeredWindowAttributes(f.reply_hwnd, 0, 236, LWA_ALPHA);
+                    paint_reply_card_now();
                     ShowWindow(f.reply_hwnd, SW_SHOWNOACTIVATE);
-                    InvalidateRect(f.reply_hwnd, std::ptr::null(), 1);
-                    UpdateWindow(f.reply_hwnd);
                 }
                 if let Some(vtxt) = voice_submit {
                     submit_prompt(vtxt);
@@ -2472,7 +2792,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             WM_TIMER => {
                 if wparam == TIMER_SMOKE {
                     KillTimer(hwnd, TIMER_SMOKE);
-                    PostQuitMessage(0);
+                    request_shutdown();
                     return 0;
                 }
                 if wparam == TIMER_SYNC { place_orb(None); }
@@ -2485,9 +2805,12 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 let mut repaint_pill = false;
                 let mut inv_reply_hwnd: Option<HWND> = None;
                 HUD_STATE.with(|cell| {
-                    if let Some(st) = cell.borrow_mut().as_mut() {
+                    let Ok(mut state) = cell.try_borrow_mut() else { return; };
+                    if let Some(st) = state.as_mut() {
                         if wparam == TIMER_SYNC {
                             st.is_stopped = st.ks.is_triggered();
+                            let esc=st.paused_task_prompt.is_some() && windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x1b)<0;
+                            if esc || st.is_stopped && (st.is_working || st.paused_task_prompt.is_some()){stop_task(st)}
                             st.menu_open = is_panel_open();
                             let p = load_prefs(&st.state_root);
                             st.control_mode = p.control_mode;
@@ -2559,7 +2882,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                 && cur.y >= st.orb_y
                                 && cur.y <= in_rc.bottom;
 
-                            if !st.menu_open && !st.input_visible && (over_orb || st.pin_input || st.is_working) {
+                            if !st.menu_open && !st.input_visible && (over_orb || st.pin_input || st.is_working || st.paused_task_prompt.is_some()) {
                                 st.input_visible = true;
                                 st.input_idle_since = None;
                                 st.input_fade_alpha = 220.0;
@@ -2569,7 +2892,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                             }
 
                             if st.input_visible {
-                                let keep_input = st.pin_input
+                                let keep_input = st.pin_input || st.paused_task_prompt.is_some()
                                     || over_orb
                                     || over_close
                                     || gap_corridor
@@ -2718,14 +3041,11 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     ShowWindow(eh, SW_HIDE);
                     ShowWindow(ih, SW_HIDE);
                 }
-                if let Some((rh, alpha)) = reply_alpha_upd {
-                    SetLayeredWindowAttributes(rh, 0, alpha, LWA_ALPHA);
+                if reply_alpha_upd.is_some() || inv_reply_hwnd.is_some() {
+                    paint_reply_card_now();
                 }
                 if let Some(rh) = hide_reply_hwnd {
                     ShowWindow(rh, SW_HIDE);
-                }
-                if let Some(rh) = inv_reply_hwnd {
-                    InvalidateRect(rh, std::ptr::null(), 0);
                 }
                 0
             }
@@ -2738,6 +3058,16 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 1
             }
             WM_HOTKEY => {
+                if wparam == 2 {
+                    if HUD_STATE.with(|c| {
+                        c.try_borrow().is_ok_and(|b| {
+                            b.as_ref().is_some_and(|s| s.paused_task_prompt.is_some())
+                        })
+                    }) {
+                        start_turn("继续".into(), true);
+                    }
+                    return 0;
+                }
                 if wparam as i32 == HOTKEY_TOGGLE {
                     enum HotkeyAction {
                         Hide { orb: HWND, input: HWND, edit_host: HWND, reply: HWND },
@@ -2752,7 +3082,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                         },
                     }
                     let act = HUD_STATE.with(|cell| {
-                        let mut b = cell.borrow_mut();
+                        let mut b = cell.try_borrow_mut().ok()?;
                         let st = b.as_mut()?;
                         let vis = IsWindowVisible(st.orb_hwnd) != 0;
                         if vis {
@@ -2801,7 +3131,10 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 let mut cur = POINT { x: 0, y: 0 };
                 GetCursorPos(&mut cur);
                 HUD_STATE.with(|cell| {
-                    if let Some(st) = cell.borrow_mut().as_mut() {
+                    let Ok(mut state) = cell.try_borrow_mut() else {
+                        return;
+                    };
+                    if let Some(st) = state.as_mut() {
                         let rel_x = (cur.x - st.orb_x) as f32;
                         let rel_y = (cur.y - st.orb_y) as f32;
                         let close_c = orb_close_button(st.stage_w, st.stage_h, st.orb_size, st.scale);
@@ -2839,8 +3172,12 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     ResumePaused(String),
                 }
                 let action = HUD_STATE.with(|cell| {
-                    let mut b = cell.borrow_mut();
-                    let Some(st) = b.as_mut() else { return UpAction::None; };
+                    let Ok(mut b) = cell.try_borrow_mut() else {
+                        return UpAction::None;
+                    };
+                    let Some(st) = b.as_mut() else {
+                        return UpAction::None;
+                    };
                     let pressed_close = st.close_btn_pressed;
                     st.close_btn_pressed = false;
                     let rel_x = (cur.x - st.orb_x) as f32;
@@ -2864,12 +3201,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                         let _ = save_prefs_patch(&st.state_root, &patch);
                         UpAction::LayoutOnly(compute_layout(st))
                     } else if !st.is_working && !st.is_stopped {
-                        if let Some(orig) = st.paused_task_prompt.take() {
-                            let brief: String = orig.chars().take(200).collect();
-                            let resume = format!(
-                                "用户已点击继续，请接着完成刚才被中断的任务（原目标：{brief}），不要从头重复已完成步骤。"
-                            );
-                            return UpAction::ResumePaused(resume);
+                        if st.paused_task_prompt.is_some() {
+                            return UpAction::ResumePaused("继续".into());
                         }
                         st.input_visible = true;
                         UpAction::FocusInput {
@@ -2889,7 +3222,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 // Perform all windowing/focus calls strictly AFTER releasing HUD_STATE borrow_mut()!
                 match action {
                     UpAction::None => {}
-                    UpAction::Quit => PostQuitMessage(0),
+                    UpAction::Quit => request_shutdown(),
                     UpAction::LayoutOnly(snap) => apply_layout(snap),
                     UpAction::FocusInput { snap, input_hwnd, edit_hwnd } => {
                         apply_layout(snap);
@@ -2924,7 +3257,9 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                             protected_count: [st.orb_hwnd, st.input_hwnd, st.edit_host_hwnd, st.reply_hwnd]
                                 .iter().filter(|&&h| capture_protected(h)).count(),
                             is_stopped: st.is_stopped,
-                            paused_task_present: st.paused_task_prompt.is_some(),
+                            paused_task_present: st.paused_task_prompt.is_some() || st.is_working,
+                            working: st.is_working,
+                            english: st.lang.starts_with("en"),
                         },
                         st.panel_cmd_queue.clone(),
                     ))
@@ -2965,17 +3300,19 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 for cmd in cmds {
                     match cmd {
                         PanelCommand::ResumePaused => {
-                            let resume_opt = HUD_STATE.with(|cell| {
-                                let mut b = cell.borrow_mut();
-                                let st = b.as_mut()?;
-                                let orig = st.paused_task_prompt.take()?;
-                                let brief: String = orig.chars().take(200).collect();
-                                Some(format!(
-                                    "用户已点击继续，请接着完成刚才被中断的任务（原目标：{brief}），不要从头重复已完成步骤。"
-                                ))
+                            let running = HUD_STATE.with(|c| {
+                                c.try_borrow().ok().and_then(|b| {
+                                    b.as_ref()
+                                        .filter(|st| {
+                                            st.is_working || st.paused_task_prompt.is_some()
+                                        })
+                                        .map(|st| st.is_working)
+                                })
                             });
-                            if let Some(rp) = resume_opt {
-                                start_turn(rp, true);
+                            if running == Some(true) {
+                                submit_prompt("暂停".into());
+                            } else if running == Some(false) {
+                                submit_prompt("继续".into());
                             }
                         }
                         PanelCommand::SetControlMode(m) => {
@@ -3007,7 +3344,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                         }
                         PanelCommand::TogglePinInput => {
                             let show_ih = HUD_STATE.with(|cell| {
-                                let mut b = cell.borrow_mut();
+                                let mut b = cell.try_borrow_mut().ok()?;
                                 let st = b.as_mut()?;
                                 let next_pin = !st.pin_input;
                                 st.pin_input = next_pin;
@@ -3038,7 +3375,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                         }
                         PanelCommand::ToggleStealth => {
                             let aff_targets = HUD_STATE.with(|cell| {
-                                let mut b = cell.borrow_mut();
+                                let mut b = cell.try_borrow_mut().ok()?;
                                 let st = b.as_mut()?;
                                 st.stealth = !st.stealth;
                                 let aff = if st.stealth { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
@@ -3053,7 +3390,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                         }
                         PanelCommand::ToggleTheme => {
                             let next_dark = HUD_STATE.with(|cell| {
-                                let mut b = cell.borrow_mut();
+                                let mut b = cell.try_borrow_mut().ok()?;
                                 let st = b.as_mut()?;
                                 let nd = !st.dark_mode;
                                 st.dark_mode = nd;
@@ -3071,7 +3408,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                             let _ = stage_draft_to_clipboard(&prompt);
                             let body = "已复制 AI 接入指令到剪贴板：直接粘贴给 Antigravity / Codex / Claude / DSH，对方会自动读取规范并完成 MCP 接入。".to_string();
                             let info = HUD_STATE.with(|cell| {
-                                let mut b = cell.borrow_mut();
+                                let mut b = cell.try_borrow_mut().ok()?;
                                 let st = b.as_mut()?;
                                 st.last_reply_text = body.clone();
                                 st.reply_scroll_y = 0;
@@ -3085,7 +3422,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                             if let Some((rp_hwnd, font_ui, reply_w, scale)) = info {
                                 let (content_h, card_h) = measure_reply_metrics(rp_hwnd, font_ui, &body, reply_w, scale);
                                 let snap = HUD_STATE.with(|cell| {
-                                    let mut b = cell.borrow_mut();
+                                    let mut b = cell.try_borrow_mut().ok()?;
                                     let st = b.as_mut()?;
                                     st.reply_content_h = content_h;
                                     st.reply_h = card_h;
@@ -3095,10 +3432,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                     apply_reply_region(rp_hwnd, reply_w, card_h, scale);
                                     apply_layout(s);
                                 }
-                                SetLayeredWindowAttributes(rp_hwnd, 0, 236, LWA_ALPHA);
+                                paint_reply_card_now();
                                 ShowWindow(rp_hwnd, SW_SHOWNOACTIVATE);
-                                InvalidateRect(rp_hwnd, std::ptr::null(), 1);
-                                UpdateWindow(rp_hwnd);
                             }
                         }
                         PanelCommand::OpenWorkEdge => {
@@ -3106,7 +3441,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                         }
                         PanelCommand::ClearHistory => {
                             let hide_rp = HUD_STATE.with(|cell| {
-                                let mut b = cell.borrow_mut();
+                                let mut b = cell.try_borrow_mut().ok()?;
                                 let st = b.as_mut()?;
                                 if let Ok(mut h) = st.history.lock() {
                                     h.clear();
@@ -3126,18 +3461,23 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                 let _ = ks.reset();
                             } else {
                                 let _ = ks.trigger("hud_panel_stop");
+                                submit_prompt("stop".into());
                             }
                         }
-                        PanelCommand::Quit => PostQuitMessage(0),
+                        PanelCommand::Quit => request_shutdown(),
                     }
                 }
                 0
             }
             WM_DESTROY => {
                 close_panel();
+                UnregisterHotKey(hwnd, 2);
                 UnregisterHotKey(hwnd, HOTKEY_TOGGLE);
                 HUD_STATE.with(|cell| {
-                    if let Some(st) = cell.borrow_mut().as_mut() {
+                    let Ok(mut state) = cell.try_borrow_mut() else {
+                        return;
+                    };
+                    if let Some(st) = state.as_mut() {
                         if !st.bg_brush.is_null() {
                             DeleteObject(st.bg_brush);
                             st.bg_brush = std::ptr::null_mut();
@@ -3156,7 +3496,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                         }
                     }
                 });
-                PostQuitMessage(0);
+                request_shutdown();
                 0
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -3285,7 +3625,6 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             hinst,
             std::ptr::null(),
         );
-        SetLayeredWindowAttributes(reply_hwnd, 0, 240, LWA_ALPHA);
 
         let font_ui = hud_font(15.0, scale);
         let font_small = hud_font(12.0, scale);
@@ -3405,6 +3744,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             working_text: String::new(),
             last_reply_text: String::new(),
             current_prompt: String::new(),
+            session: Default::default(),
             paused_task_prompt: None,
             checkpoint: None,
             control_mode: prefs.control_mode,
@@ -3421,10 +3761,12 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
 
         // Store HUD_STATE BEFORE any painting or ShowWindow so WM_PAINT/WM_ERASEBKGND never see None.
         HUD_STATE.with(|cell| {
-            *cell.borrow_mut() = Some(init_state);
+            if let Ok(mut b) = cell.try_borrow_mut() {
+                *b = Some(init_state);
+            }
         });
         let init_layout = HUD_STATE.with(|cell| {
-            let mut b = cell.borrow_mut();
+            let mut b = cell.try_borrow_mut().ok()?;
             let st = b.as_mut()?;
             refresh_theme_brushes(st);
             apply_window_regions(st);
@@ -3445,6 +3787,12 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             UpdateWindow(edit_hwnd);
         }
 
+        let _ = RegisterHotKey(
+            orb_hwnd,
+            2,
+            MOD_ALT | MOD_NOREPEAT | windows_sys::Win32::UI::Input::KeyboardAndMouse::MOD_CONTROL,
+            0x20,
+        );
         let _ = RegisterHotKey(orb_hwnd, HOTKEY_TOGGLE, MOD_ALT | MOD_NOREPEAT, 0x20);
         SetTimer(orb_hwnd, TIMER_ANIM, 33, None);
         SetTimer(orb_hwnd, TIMER_SYNC, 400, None);
@@ -3457,6 +3805,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        request_shutdown();
+        crate::input_guard::INPUT.drain(std::time::Duration::from_millis(500));
     }
     Ok(())
 }
@@ -3469,6 +3819,36 @@ pub fn run_hud(_state_root: std::path::PathBuf, _smoke_exit_ms: Option<u64>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reply_card_corners_are_transparent_and_interior_opaque() {
+        let (w, h) = (320u32, 120u32);
+        let mut buf = vec![0u8; (w * h * 4) as usize];
+        render_reply_card(
+            &mut buf,
+            w,
+            h,
+            ReplyCardRender {
+                scale: 1.0,
+                dark_mode: true,
+                chrome_alpha: 0.0,
+                quota_remaining: 0.8,
+                quota_hovered: false,
+                copy_hovered: false,
+                copied: false,
+                close_hovered: false,
+                show_scroll_thumb: false,
+                scroll_ratio: 0.0,
+                thumb_ratio: 1.0,
+            },
+        );
+        for (x, y) in [(0u32, 0u32), (w - 1, 0), (0, h - 1), (w - 1, h - 1)] {
+            let a = buf[((y * w + x) * 4 + 3) as usize];
+            assert_eq!(a, 0, "corner ({x},{y}) should be transparent");
+        }
+        let center_a = buf[((h / 2 * w + w / 2) * 4 + 3) as usize];
+        assert_eq!(center_a, 255);
+    }
 
     #[test]
     fn orb_renderer_draws_dots_and_solid_hit_disc() {

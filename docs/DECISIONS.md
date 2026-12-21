@@ -124,7 +124,7 @@
 - **背景**：综合五路输入（竞品分析与 10 道固定评测题、L0–L3 逐层加料伪 HTML 架构、`DeepSeek-V4.1-Flash-1214` / `deepseek-flash` 原生 Computer Use 能力与国内 DSH 插件生态、日常个人化体验需求、以及 Claude Opus 5.5 独立架构评审），正式锁定 P8.1 → P8.2 → P8.3 演进路线。
 - **核心决策**：
   1. **双脑边界与静态一主一备路由**：
-     - 宿主驱动模式（Antigravity / Codex / DSH 通过 MCP 调用）：BobPilot 仅做确定性感知与执行，**内部绝不再调用大模型**。
+     - 宿主驱动模式（Antigravity / Codex / DSH 通过 MCP 调用）：BobPilot 仅做确定性感知与执行，**内部绝不再调用大模型**。单独请求文本推理的例外见 [BP-D-022](#bp-d-022)。
      - 独立桌宠模式：放弃“三模型并列 + 智能路由器”；默认主力推荐 **`deepseek-flash`（底层 `DeepSeek-V4.1-Flash-1214`）**，高频桌面步骤默认关闭长思考（`thinking.type = "disabled"`），国内免代理直连；`gpt-6.1-terra` 仅在显式开启 `allow_fallback: true` 时作为 2 次失败/校验不通过后的兜底，默认不跨渠道偷偷切换收费 API。
   2. **缓存友好上下文策略（替代每步滑窗删图）**：
      - 将固定前缀（System + Tools + 只读 `AGENTS.md`）保持逐字节稳定放在最前；运行中采用追加式历史 + 达到阈值时分段摘要压缩（而非每步滚动改写删除旧截图），以吃满 `deepseek-flash` 缓存命中折扣（`\$0.003/1M`）。
@@ -206,3 +206,30 @@
 2. 同一配置目录只运行一个常驻 HUD。由桌宠打开的高级设置归属于悬浮球，保留独立 `console` 入口。录音按次启动，未检测到连续有效音量时取消，不发起转写。
 3. 预览、探测与正式模型请求由 Rust 生成思考参数。连接测试只用当前供应商和同一来源的凭据，不自动改用其他端点试错。预设不代表账号权限。
 4. 普通 CDP 编号绑定当前会话观察的标签页与元素，失效后重新观察。前台写入重新核对目标和剪贴板，续做的尾段读回不证明先前步骤成功。
+
+## BP-D-021：人机协同分层（后台并行 / 前台三档控制）、防覆写对账、弹窗接力与热键安全基线
+- **状态**：Accepted（2026-12-21，已通过[本地隔离验证](evidence/2026-12-21-p10-hitl-and-hotkey-verification.md)，实机验收待办）
+- **背景**：综合两路输入：(a) 2026-12-21 独立版桌宠消失与 `Ctrl` 残留审查（[现场记录](evidence/2026-12-21-hud-hotkey-incident.md)）及对共享控制台 `CTRL_C_EVENT`、`Alt+Space` 隐藏、UIPI 单边吞松键和主线程 `RefCell` 重入的补充分析；(b) 用户对人机协同时序的明确要求——区分后台并行与前台抢控、区分「暂停」与「停止」、防止恢复后覆写用户手动填写的内容，以及弹窗/验证处理完毕后丝滑接续。
+- **核心决策**：
+  1. **后台并行与前台三档控制分离**：后台通道（CDP 网页、只读采集、API 调用、模型思考/规划）与用户键鼠完全互不干扰，不因鼠标移动或打字中断；仅前台共享物理键鼠写入区分三档——**临时礼让（软暂停）**（立即松键保住上下文，未切窗且短时停手约 1–2 秒可礼貌接上，持续操作或切窗转为待继续）、**主动暂停（Pause）**（冻结待执行动作并保留断点与短期记忆，支持纠偏或手动补步后继续）、**彻底停止（Stop / Kill / `Esc`）**（清空队列中止任务，绝不自恢复）。
+  2. **暂停冻队列 + 恢复前双快照对账 + `HUMAN_EDITED` 防覆写锁**：暂停瞬间丢弃未执行的裸物理队列并采集轻量“暂停锚点”；点击继续后第一步必为只读重看与确定性 Diff（网页表单值哈希、L1 表格 TSV、L2 UIA/局部哈希），凡被用户填写或改写的字段/单元格在本次任务余下生命周期内标记 `HUMAN_EDITED`，本地执行层与批任务续做默认跳过并拒绝覆写（除非用户显式要求覆盖）。
+  3. **弹窗/验证挂起（`WAITING_FOR_HUMAN`）与零 Token 轻唤醒接力**：遇登录页、验证码、模态确认或必填项拦截时不报错结束，封存主线断点进入 `WAITING_FOR_HUMAN`；本地零 Token L0 哨兵监测弹窗关闭/URL 回跳/必填满足且用户停手约 1.5 秒后，默认触发**轻唤醒提示**（不突袭抢鼠标，用户点继续或按快捷键接力；可选开启 2 秒倒计时自动接续且动鼠标即退回手动）；接回前必须先核验原步骤是否已被用户顺手提交，防止重复提交。
+  4. **隐私对账边界与前台热键安全不变量**：密码框/验证码/敏感窗只监测状态变化（空→非空、弹窗关闭、页面跳转），向模型仅回传 `human_step_completed: true`，严禁读回或外发明文；同步落实热键安全修复（`hud` 模式脱离共享控制台防 `CTRL_C_EVENT` 自杀、短组合键同批 `SendInput` 与按实际插入数补偿释放、禁止打向自身进程/宿主终端与 `alt+space` 保护、退出前等待在途输入清理、`panic` 面包屑与 `try_borrow_mut()`、非视觉模型禁止无 `hwnd` 盲发快捷键）。
+
+<a id="bp-d-022"></a>
+## BP-D-022　外部 Agent 按次委托独立版模型
+
+2026-12-21，根据用户提出的模型配置复用需求，补充 BP-D-015 的宿主驱动规则。常规感知和执行不触发额外推理。保留 28 工具，允许可信宿主通过 `pilot_modes` 查询本地配置，并在用户授权后显式委托一次可能计费的文本推理。
+
+- 复用 HUD 按服务商及地址来源隔离的凭据、模型映射、思考参数和共享预算。宿主不能传入密钥或端点，不能借委托修改偏好。
+- 只返回建议和用量。所有后续动作继续遵循 BP-D-021。禁止模型回答直接触发动作、隐式重试、自动换模型和附送桌面上下文。
+- [调用规范](FEATURES.md#外部-agent-复用独立版模型)及[验证记录](evidence/2026-12-21-mcp-saved-models.md)。
+
+## BP-D-023：OpenAI Responses 协议正式接入、视觉目录校正、浏览器硬约束与回复卡圆角收口
+- **状态**：Accepted（2026-12-21，已通过[本地离线验证](evidence/2026-12-21-p11-responses-browser-reply-verification.md)）
+- **背景**：基于 2026-12-21 十一模型公平对照（[报告](evidence/2026-12-21-fair-comparison.md)）与浏览器/OCR 排查（[记录](evidence/2026-12-21-browser-and-ocr.md)），确认：`gpt-6.1-terra`/`gpt-6.2-sol` 带图工具调用须走 `/v1/responses`；`MiniMax-M4` 与 `qwen3.8-flash` 实测 6/6 支持视觉；`browser_mode` 此前未在执行层硬约束；回复卡受 Win11 DWM 圆角与 `LWA_ALPHA` 影响存在锯齿且失败提示过于笼统。
+- **核心决策**：
+  1. **OpenAI Responses API（`rust/src/brain/responses.rs`）**：OpenAI `gpt-6*` 系列（`terra`/`sol`/`astra`）默认走 `/v1/responses`（`store: false`、扁平工具定义、`input_image`、`function_call`/`function_call_output`、`reasoning.effort` 与 `usage` 归一化），探测同样走 `/responses`；显式指定 `/chat/completions` 的端点保持原路径。
+  2. **视觉能力校正与隐私默认保留**：`MiniMax-M4` 与 `qwen3.8-flash` 目录能力更新为 `vision: true`（1M），但已保存 `supports_vision: false` 的用户配置保持原值，绝不静默开始发送截图；全局 SSOT `unified_model_registry.json` 同步校准。
+  3. **`browser_mode` 执行层硬约束**：`ActionGate::check_browser_mode` 在 `brain.rs` 与 `mcp.rs` 统一拦截违背用户偏好的浏览器通道（`user_edge` 硬禁 `web_bg_*`/`recipe_replay`，`cdp_edge`/`isolated` 硬禁 `browser_open_url`，返回 `denied_browser_mode` + `execution_status: "not_executed"`），并在设置页新增「浏览器策略」分段控件。
+  4. **回复卡 SDF 透明圆角与失败原因直显**：`reply_hwnd` 统一使用 `UpdateLayeredWindow(ULW_ALPHA)` 预乘 BGRA 亚像素圆角与圆角内 alpha 恢复（移除 `apply_win11_round` / `LWA_ALPHA` 冲突），并在 `connection_hint` 与 `unresolved` 汇总中直显脱敏失败原因。

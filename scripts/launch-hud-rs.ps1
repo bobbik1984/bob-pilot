@@ -10,4 +10,6 @@ if (-not $Exe) {
     Write-Error "bob-pilot.exe not built yet. Run: .\scripts\build-rs.ps1"
     exit 1
 }
-& $Exe hud @args
+# Keep the interactive HUD independent from the caller's console.
+$HudArgs = @("hud") + @($args)
+Start-Process -FilePath $Exe -ArgumentList $HudArgs -WindowStyle Hidden

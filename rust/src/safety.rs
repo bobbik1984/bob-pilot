@@ -21,6 +21,10 @@ impl KillSwitch {
         }
     }
 
+    pub(crate) fn input_gate(&self) -> ActionGate {
+        ActionGate::from_state_root(self.state_path.parent().unwrap_or(Path::new(".")))
+    }
+
     fn read_state(&self) -> (bool, String) {
         let raw = match fs::read_to_string(&self.state_path) {
             Ok(s) => s,
@@ -307,6 +311,7 @@ const GREEN_ACTIONS: &[&str] = &[
 
 const DANGEROUS_HOTKEYS: &[&str] = &[
     "alt+f4",
+    "alt+space",
     "ctrl+alt+del",
     "ctrl+alt+delete",
     "ctrl+shift+esc",
@@ -336,11 +341,13 @@ pub fn normalize_hotkey_combo(keys: &[String]) -> Result<Vec<String>, String> {
     if norm.is_empty() {
         return Err("Hotkey combo is empty".to_string());
     }
-    let mut sorted = norm.clone();
-    sorted.sort();
-    let sig = sorted.join("+");
     let raw_sig = norm.join("+");
-    if DANGEROUS_HOTKEYS.iter().any(|&d| d == sig || d == raw_sig) {
+    if norm.len() != keys.len()
+        || norm.iter().enumerate().any(|(i, k)| norm[..i].contains(k))
+        || DANGEROUS_HOTKEYS
+            .iter()
+            .any(|d| d.split('+').all(|part| norm.iter().any(|k| k == part)))
+    {
         return Err(format!("Dangerous hotkey combo denied: {raw_sig}"));
     }
     Ok(norm)
@@ -407,6 +414,33 @@ impl ActionGate {
                 "status": "mode_tutor_only",
                 "message": "当前处于「指引」模式，仅允许查看与屏幕高亮指引，未自动执行操作。",
             }));
+        }
+        None
+    }
+
+    pub fn check_browser_mode(&self, action: &str) -> Option<Value> {
+        if self.browser_mode == "user_edge"
+            && matches!(
+                action,
+                "web_bg_open" | "web_bg_snapshot" | "web_bg_click" | "web_bg_type" | "recipe_replay"
+            )
+        {
+            return Some(crate::receipt::action(json!({
+                "ok": false,
+                "status": "denied_browser_mode",
+                "browser_mode": "user_edge",
+                "message": "当前浏览器策略为「仅日常浏览器 (user_edge)」，已禁止自动启动或操作独立工作 Edge。请改用 browser_open_url 在日常浏览器打开并配合桌面通道，或在「安全与权限」中切回「智能分流 (auto)」/「仅独立工作 Edge (cdp_edge)」。",
+            })));
+        }
+        if matches!(self.browser_mode.as_str(), "cdp_edge" | "isolated")
+            && action == "browser_open_url"
+        {
+            return Some(crate::receipt::action(json!({
+                "ok": false,
+                "status": "denied_browser_mode",
+                "browser_mode": self.browser_mode,
+                "message": "当前浏览器策略限定使用独立工作 Edge，已禁止打开日常浏览器。请改用 web_bg_open 后台工作通道，或在设置中切回「智能分流 (auto)」。",
+            })));
         }
         None
     }
@@ -653,6 +687,8 @@ mod tests {
 
     #[test]
     fn hotkey_blocks_dangerous_combos() {
+        assert!(normalize_hotkey_combo(&["space".into(), "alt".into()]).is_err());
+        assert!(normalize_hotkey_combo(&["ctrl".into(), "control".into()]).is_err());
         assert!(normalize_hotkey_combo(&["alt".into(), "f4".into()]).is_err());
         assert!(normalize_hotkey_combo(&["win".into(), "l".into()]).is_err());
         assert!(normalize_hotkey_combo(&["ctrl".into(), "t".into()]).is_ok());

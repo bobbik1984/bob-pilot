@@ -349,9 +349,15 @@ tr:hover td { background: var(--bg-secondary); }
         <div class="field"><label>微信保护级别</label><div class="seg-row" id="wxModeSegs"></div></div>
         <div class="field"><label>省流与速度</label><div class="seg-row" id="resModeSegs"></div></div>
         <div class="field">
+          <label>浏览器策略</label>
+          <div class="seg-row" id="browserModeSegs"></div>
+          <div style="margin-top:6px;font-size:12px;color:var(--text-tertiary)">智能分流：自动查/填网页走后台工作 Edge，打开链接走日常浏览器；仅日常浏览器：绝不新开工作窗。</div>
+        </div>
+        <div class="field">
           <label>桌面悬浮球</label>
           <div class="row-inline" style="padding-top:4px">
             <label style="display:inline-flex;gap:6px;align-items:center;margin:0;cursor:pointer"><input type="checkbox" id="prefPin"> 固定显示输入框</label>
+            <label><input type="checkbox" id="prefAutoResume"><span id="autoResumeLabel"></span></label>
             <label style="display:inline-flex;gap:6px;align-items:center;margin:0;cursor:pointer"><input type="checkbox" id="prefStealth"> 截屏时隐藏自身</label>
           </div>
         </div>
@@ -591,6 +597,11 @@ function renderAll() {
   renderSegs("resModeSegs", [["eco","省流省费"],["balanced","日常均衡"],["live","高速实时"]], STATE.prefs?.resource_mode, async v => {
     await api("/api/prefs", "POST", { resource_mode: v }); toast("模式已更新"); await refresh();
   });
+  renderSegs("browserModeSegs", [["auto","智能分流（推荐）"],["user_edge","仅日常浏览器"],["cdp_edge","仅独立工作 Edge"]], STATE.prefs?.browser_mode || "auto", async v => {
+    await api("/api/prefs", "POST", { browser_mode: v }); toast("浏览器策略已更新"); await refresh();
+  });
+  document.getElementById("prefAutoResume").checked = !!STATE.prefs?.auto_resume;
+  document.getElementById("autoResumeLabel").textContent = STATE.prefs?.lang?.startsWith("en") ? "Resume 2s after verification" : "验证处理完成后倒计时 2 秒自动继续";
   document.getElementById("prefPin").checked = !!STATE.prefs?.pin_input;
   document.getElementById("prefStealth").checked = !!STATE.prefs?.stealth_capture;
   const ks = STATE.kill_switch || {};
@@ -803,6 +814,7 @@ document.getElementById("pingBtn").onclick = async () => {
   }
 };
 
+document.getElementById("prefAutoResume").onchange = async e => { await api("/api/prefs", "POST", { auto_resume:e.target.checked }); };
 document.getElementById("prefPin").onchange = async e => { await api("/api/prefs", "POST", { pin_input: e.target.checked }); toast("已保存"); };
 document.getElementById("prefStealth").onchange = async e => { await api("/api/prefs", "POST", { stealth_capture: e.target.checked }); toast("已保存"); };
 document.getElementById("ksTriggerBtn").onclick = async () => { await api("/api/kill-switch", "POST", { mode: "trigger", reason: "console_manual" }); await refresh(); toast("已触发急停"); };

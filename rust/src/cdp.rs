@@ -507,11 +507,121 @@ fn ensure_cdp_ready(state_root: &Path, initial_url: &str, port: u16) -> Result<V
     Err("Timed out waiting for work Edge CDP port 127.0.0.1:9222".to_string())
 }
 
+// Evaluate on the bound target only. Secret controls never enter the value branch.
+// Fingerprints stay in process and never become part of a page/tool response.
+const HANDOFF_JS: &str = r#"(()=>{
+ const visible=e=>e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden';
+ const digest=s=>{let a=2166136261,b=5381;for(const c of s){a=Math.imul(a^c.codePointAt(0),16777619);b=Math.imul(b,33)^c.codePointAt(0)}return (a>>>0)+'-'+(b>>>0)};
+ const fields=[],keys={},statusOnly=false;
+ const secret=e=>/password|passwd|passcode|otp|cvv|captcha|one.time|verification.code|验证码|校验码|密码|动态码|(^|\W)pin(\W|$)/i.test([e.type,e.id,e.name,e.autocomplete,e.placeholder,e.getAttribute('aria-label'),e.labels?.[0]?.innerText].join(' '));
+ let sensitive=/(^|\/)(login|signin|sign-in|captcha|verify)(\/|$)/i.test(location.pathname);
+ let blocked=[...document.querySelectorAll('dialog[open],[aria-modal=true],[role=alertdialog],:user-invalid,[aria-invalid=true]')].some(visible);
+ const nodes=[...document.querySelectorAll('a,button,input,textarea,select,[role="button"],[role="link"]')].filter(visible);
+ for (const [i,e] of nodes.entries()){
+    if(!e.matches('input,textarea,select'))continue;
+    if(secret(e)){sensitive=true;continue}
+    if(statusOnly||e.type==='hidden'||e.type==='file')continue;
+    const k=digest([e.tagName,e.type,e.id||e.name||e.autocomplete||e.placeholder||i].join('|'));
+    keys['b'+(i+1)]=k;
+    fields.push([k,digest(e.type==='checkbox'||e.type==='radio'?String(e.checked):e.value)]);
+ }
+ return {blocked:blocked||sensitive,sensitive,fields,keys,origin:digest(location.origin),page:digest(location.href)};
+})()"#;
+
+fn read_frame(client: &mut CdpWsClient) -> Option<(crate::hitl::Frame, Value)> {
+    use crate::hitl::{hash, Frame};
+    let data = client.eval_value(HANDOFF_JS).ok()?;
+    let mut f = Frame {
+        blocked: data["blocked"].as_bool()?,
+        sensitive: data["sensitive"].as_bool()?,
+        origin: hash(data["origin"].as_str()?),
+        page: hash(data["page"].as_str()?),
+        ..Default::default()
+    };
+    for pair in data["fields"].as_array()? {
+        let key = pair[0].as_str()?.to_owned();
+        let prev = f.fields.get(&key).copied();
+        f.fields.insert(key, hash((prev, pair[1].as_str()?)));
+    }
+    Some((f, data["keys"].clone()))
+}
+
+pub fn handoff_frame(port: u16, id: &str, gate: &ActionGate, status_only:bool) -> Option<crate::hitl::Frame> {
+    let target = list_page_targets(port)
+        .ok()?
+        .into_iter()
+        .find(|v| v["id"] == id)?;
+    if ["url", "title"].iter().any(|k| {
+        gate.is_privacy_blacklisted("msedge.exe", target[*k].as_str().unwrap_or(""))
+            .is_some()
+    }) {
+        return Some(crate::hitl::Frame {
+            blocked: true,
+            sensitive: true,
+            ..Default::default()
+        });
+    }
+    let ws = target["webSocketDebuggerUrl"].as_str()?;
+    let (_, p, path) = parse_loopback_ws_url(ws).ok()?;
+    if p != port || path != format!("/devtools/page/{id}") {
+        return None;
+    }
+    let mut client=CdpWsClient::connect(ws).ok()?;
+    if status_only {
+        let status=client.eval_value(&HANDOFF_JS.replace("statusOnly=false","statusOnly=true")).ok()?;
+        return Some(crate::hitl::Frame {
+            blocked:status["blocked"].as_bool()?,
+            origin:crate::hitl::hash(status["origin"].as_str()?),
+            ..Default::default()
+        })
+    }
+    read_frame(&mut client).map(|x| x.0)
+}
+fn watch_page(
+    client: &mut CdpWsClient,
+    port: u16,
+    id: &str,
+    write: Option<(&str, bool)>,
+) -> Option<Value> {
+    use crate::hitl::{current, reject, Surface};
+    let task = current()?;
+    let surface = Surface::Web(port, id.to_owned());
+    if !task.allow_surface(&surface) {
+        return Some(reject("target_changed"));
+    }
+    if let Some(reason) = task.blocked() {
+        return Some(reject(reason));
+    }
+    let Some((frame, keys)) = read_frame(client) else {
+        return Some(reject("anchor_unavailable"));
+    };
+    task.watch(surface.clone(), &frame);
+    if frame.blocked {
+        return Some(reject("WAITING_FOR_HUMAN"));
+    }
+    if let Some((bid, typing)) = write {
+        if task.checked(&surface)
+            && (typing || keys[bid].is_string())
+            && keys[bid].as_str().is_none_or(|k| task.locked(&surface, k))
+        {
+            return Some(reject("HUMAN_EDITED"));
+        }
+        if !typing && task.no_submit() {
+            return Some(reject("replay_blocked"));
+        }
+    }
+    None
+}
+
 fn pick_latest_page_target(port: u16, gate: &ActionGate) -> Result<(String, Value), String> {
     let targets = list_page_targets(port)?;
+    let pin = crate::hitl::current().and_then(|t| t.web_target());
     let target = targets
         .into_iter()
-        .next()
+        .find(|v| {
+            pin.as_ref()
+                .is_none_or(|(p, id)| *p == port && v["id"] == *id)
+        })
         .ok_or_else(|| "No background page tab available in work Edge".to_string())?;
     let page_url = target.get("url").and_then(|v| v.as_str()).unwrap_or("");
     let page_title = target.get("title").and_then(|v| v.as_str()).unwrap_or("");
@@ -583,6 +693,11 @@ pub fn cdp_open_tab(state_root: &Path, url: &str, port: u16, gate: &ActionGate) 
             }
         }
     }
+    if let Some(id) = ws.rsplit('/').next() {
+        if let Some(v) = watch_page(&mut client, port, id, None) {
+            return v;
+        }
+    }
     crate::receipt::action(json!({
         "ok": true,
         "status": "ok",
@@ -605,6 +720,35 @@ struct BoundView {
     target: String,
     port: u16,
     url: String,
+}
+
+fn mask_values(view: &mut Value, resumed: bool) {
+    let mut any = false;
+    if let Some(items) = view["elements"].as_array_mut() {
+        for item in items {
+            let hidden = item["value_redacted"] == true
+                || resumed && (item["tag"] == "input" || item["tag"] == "textarea");
+            if hidden {
+                item["text"] = json!("");
+                item["value_redacted"] = json!(true);
+                any = true;
+            }
+        }
+    }
+    view["value_redacted"] = json!(any);
+}
+
+#[test]
+fn masked_field_is_not_evidence_of_empty_input() {
+    let mut v = json!({"elements":[{"tag":"input","text":"fixture"},
+        {"tag":"textarea","text":""},{"tag":"button","text":"ok"}]});
+    mask_values(&mut v, false);
+    assert_eq!(v["value_redacted"],false);
+    mask_values(&mut v, true);
+    assert_eq!(v["elements"][0]["text"],"");
+    assert_eq!(v["elements"][1]["value_redacted"],true);
+    assert_eq!(v["elements"][2]["text"],"ok");
+    assert_eq!(v["value_redacted"],true);
 }
 
 fn need_snapshot() -> Value {
@@ -637,6 +781,9 @@ impl ObservedPage {
         let Ok(mut client) = CdpWsClient::connect(&ws) else {
             return json!({"ok":false,"status":"cdp_ws_error"});
         };
+        if let Some(v) = watch_page(&mut client, port, id, None) {
+            return v;
+        }
         // Build a view and a private list together. Do not add attributes to
         // the document or return the remote object ID to an MCP caller.
         let snapshot = r#"(() => {
@@ -648,9 +795,9 @@ impl ObservedPage {
                 const r=el.getBoundingClientRect();
                 if(!r.width || !r.height || getComputedStyle(el).visibility!=='visible')continue;
                 const id='b'+(items.length+1);
-                const secret=el.type==='password'||/password|passwd|otp|cvv|card|pin|one-time-code/i.test([el.id,el.name,el.autocomplete].join(' '));
+                const secret=el.type==='password'||/password|passwd|passcode|otp|captcha|验证码|密码|校验码|cvv|card|pin|one-time-code/i.test([el.id,el.name,el.autocomplete].join(' '));
                 const text=secret?'':(el.innerText||el.value||el.getAttribute('aria-label')||el.placeholder||'').replace(/\s+/g,' ').trim();
-                items.push({id,tag:el.tagName.toLowerCase(),type:(el.getAttribute('type')||'').toLowerCase(),
+                items.push({id,value_redacted:secret,tag:el.tagName.toLowerCase(),type:(el.getAttribute('type')||'').toLowerCase(),
                     text:text.slice(0,80),href:el.tagName==='A'?(el.href||'').slice(0,140):''});
                 nodes.push({el,key:identity(el)});
             }
@@ -687,6 +834,9 @@ impl ObservedPage {
         {
             return json!({"ok":false,"status":"privacy_blacklist"});
         }
+        let resumed = crate::hitl::current()
+            .is_some_and(|t| t.checked(&crate::hitl::Surface::Web(port, id.to_owned())));
+        mask_values(&mut view, resumed);
         view["ok"] = json!(true);
         view["status"] = json!("ok");
         view["background"] = json!(true);
@@ -742,6 +892,19 @@ impl ObservedPage {
             self.clear();
             return crate::receipt::action(json!({"ok":false,"status":"privacy_blacklist"}));
         }
+        if let Some(v) = watch_page(
+            &mut bound.client,
+            port,
+            &bound.target,
+            Some((bid, input.is_some())),
+        ) {
+            return v;
+        }
+        if input.is_some_and(|(_, enter)| enter)
+            && crate::hitl::current().is_some_and(|t| t.no_submit())
+        {
+            return crate::hitl::reject("replay_blocked");
+        }
         let action = r#"async function(id,title,input){
             const node=this.nodes[Number(id.slice(1))-1];
             if(!node)return {ok:false,status:'element_not_found'};
@@ -750,8 +913,11 @@ impl ObservedPage {
                 el.ownerDocument===document && el.isConnected && this.identity(el)===node.key &&
                 el.getClientRects().length>0 && getComputedStyle(el).visibility==='visible';
             if(!current())return {ok:false,status:'target_changed'};
+            const visible=[...document.querySelectorAll('a,button,input,textarea,select,[role="button"],[role="link"]')]
+                .filter(e=>e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden');
+            if(visible[Number(id.slice(1))-1]!==el)return {ok:false,status:'target_changed'};
             if(el.disabled||el.getAttribute('aria-disabled')==='true')return {ok:false,status:'denied'};
-            if(/password|passwd|otp|cvv|card|pin|one-time-code|file|hidden/i.test([el.type,el.id,el.name,el.autocomplete].join(' ')))
+            if(/password|passwd|passcode|otp|captcha|验证码|密码|校验码|cvv|card|pin|one-time-code|file|hidden/i.test([el.type,el.id,el.name,el.autocomplete].join(' ')))
                 return {ok:false,status:'denied_sensitive_input'};
             if(input){
                 if(!['INPUT','TEXTAREA'].includes(el.tagName)||el.readOnly||
@@ -764,7 +930,7 @@ impl ObservedPage {
                     for(const type of ['keydown','keyup'])el.dispatchEvent(new KeyboardEvent(type,{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true}));
                 }
                 await new Promise(resolve=>setTimeout(resolve,60));
-                return {ok:true,readback_verified:!enter&&current()&&el.value===val,status:'ok',element_id:id,
+                return {ok:true,value_redacted:true,readback_verified:!enter&&current()&&el.value===val,status:'ok',element_id:id,
                     char_count:val.length,press_enter:enter,background:true};
             }
             const label=(el.innerText||el.getAttribute('aria-label')||el.title||(['button','submit'].includes(el.type)&&el.value)||'').replace(/\s+/g,' ').trim();
@@ -786,6 +952,16 @@ impl ObservedPage {
             Ok(mut v) if v["result"]["value"].is_object() => {
                 let mut value = v["result"]["value"].take();
                 value["target_id"] = json!(bound.target);
+                if value["ok"] == true {
+                    if let Some(task) = crate::hitl::current() {
+                        if let Some((f, _)) = read_frame(&mut bound.client) {
+                            task.watch(crate::hitl::Surface::Web(port, bound.target.clone()), &f);
+                            if f.blocked {
+                                value["handoff"] = json!("WAITING_FOR_HUMAN");
+                            }
+                        }
+                    }
+                }
                 if value["status"] == "target_changed" {
                     self.clear();
                 }
@@ -925,7 +1101,7 @@ impl RecipeTab {
             });
             if (candidates.length!==1) return candidates.length?'ambiguous_label':'element_not_found';
             const e=candidates[0];
-            if (/password|passwd|otp|card|cvv|pin|one-time-code|file|hidden/i.test([e.type,e.id,e.name,e.autocomplete].join(' '))) return 'denied_sensitive_input';
+            if (/password|passwd|passcode|otp|captcha|验证码|密码|校验码|card|cvv|pin|one-time-code|file|hidden/i.test([e.type,e.id,e.name,e.autocomplete].join(' '))) return 'denied_sensitive_input';
             if (s.action==='type_label'){
                 if(!['INPUT','TEXTAREA'].includes(e.tagName)|| e.readOnly || !['text','textarea','search','email','tel','url'].includes(e.type))return 'denied';
                 const proto=e.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;

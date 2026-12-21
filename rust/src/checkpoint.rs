@@ -83,6 +83,9 @@ impl Checkpoint {
         prior: usize,
     ) -> Option<Self> {
         pause_reason(result)?;
+        if result["skipped_human_edited"].as_u64().unwrap_or(0) > 0 {
+            return None;
+        }
         let (key, count) = match tool {
             "sheet_fill_cells" => ("cells", "filled_count"),
             "desktop_batch" => ("steps", "completed_steps"),

@@ -10,8 +10,12 @@
 | `rust/src/hud.rs` | 原生 Win32 旋转斐波那契原子球桌宠、亚像素抗锯齿胶囊与原生输入区分开绘制、Win11 DWM 圆角回复卡、纯黑白灰配色、实时纠偏与语音入口 | `implemented` |
 | `rust/src/settings_panel.rs` | `256px` 宽纯黑白灰极简右键菜单（双缓冲 SDF 渲染、中文思考档位、直达原生高级设置窗口） | `implemented` |
 | `rust/src/console.rs` + `rust/src/console.html` | 无边框 DPI 自适应 `960×840` 原生 Win32 + 内嵌 WebView2「高级设置」窗口（桌宠所属或独立启动、隔离 `console_webview_data`、回环 `127.0.0.1` + `Host` 校验 + 128-bit Token、纯黑白灰白领友好中文文案） | `implemented` |
+| `scripts/sync-ark-preset.ps1` → `rust/src/brain/ark_preset.rs` | 维护者从共享注册表导入豆包 Turbo 的 ID、别名和标准价。用 `-Check` 只读校验，`-Registry` 可指定源文件。跨系列需复核协议。运行和离线编译只使用仓内快照 | `implemented` |
 | `rust/src/brain.rs` | 纯 WinHTTP BYOK 客户端、8 家服务商 21 模型 SSOT 视觉/思考矩阵、思考档位精准映射、缓存友好分段摘要、单任务限额、按供应商和来源隔离的手动连通性探测 | `implemented` |
+| `rust/src/brain/delegate.rs` | 接收 MCP 单次文本委托，按独立版配置解析模型引用，检查授权和预算，收敛错误并记录用量 | `implemented` |
 | `rust/src/mcp.rs` | **28 工具**原生 stdio JSON-RPC 2.0 MCP Server（含 `initialize.instructions`、`connect --json`、`mcp --self-test`、`pilot_doctor` 能力矩阵、`SKILL.md` 生成与 `duration_ms` 遥测） | `implemented` |
+| `rust/src/input_guard.rs` | 在途输入计数、关闭屏障和短写逆序补偿 | `implemented` |
+| `rust/src/hitl.rs` | 任务级暂停锚点、字段保护、阻塞接力与倒计时策略，HUD 与 MCP 共用 | `implemented` |
 | `rust/src/checkpoint.rs` | HUD 批任务剩余步骤、累计进度与窗口身份校验，仅驻内存 | `implemented` |
 | `rust/src/frames.rs` | 同一轮视觉去重和带原图偏移的局部变化图 | `implemented` |
 | `rust/src/ocr.rs` | Windows 本地 OCR、中文语言检测、超时及降级 | `implemented` |

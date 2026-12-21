@@ -5,15 +5,17 @@ mod cdp;
 mod checkpoint;
 mod console;
 mod frames;
+mod hitl;
 mod hud;
+mod input_guard;
 mod ipc;
 mod mcp;
-mod receipt;
 mod ocr;
+mod receipt;
 mod recipe;
-mod sse;
 mod safety;
 mod settings_panel;
+mod sse;
 mod state;
 mod uia_html;
 mod voice;
@@ -23,11 +25,72 @@ use serde_json::json;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
+fn install_panic_log(root: std::path::PathBuf) {
+    std::panic::set_hook(Box::new(move |info| {
+        use std::io::Write;
+        // Do not render panic payloads, command line, stack or absolute paths.
+        let (file, line) = info
+            .location()
+            .map(|loc| {
+                (
+                    loc.file().rsplit(['/', '\\']).next().unwrap_or("?"),
+                    loc.line(),
+                )
+            })
+            .unwrap_or(("?", 0));
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        if std::fs::create_dir_all(&root).is_ok() {
+            if let Ok(mut out) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(root.join("panic.log"))
+            {
+                let _ = writeln!(
+                    out,
+                    "{} pid={} panic {}:{}",
+                    timestamp,
+                    std::process::id(),
+                    file,
+                    line
+                );
+            }
+        }
+    }));
+}
+
+#[test]
+fn panic_log_does_not_copy_payload() {
+    const FLAG: &str = "BOB_TEST_PANIC_FIXTURE";
+    if let Some(root) = std::env::var_os(FLAG) {
+        install_panic_log(root.into());
+        let _ = std::panic::catch_unwind(|| panic!("private-fixture"));
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "panic_log_does_not_copy_payload"])
+        .env(FLAG, tmp.path())
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let log = std::fs::read_to_string(tmp.path().join("panic.log")).unwrap();
+    assert!(
+        log.contains("panic main.rs:") && !log.contains("private-fixture") && !log.contains('\\')
+    );
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cmd = args.first().map(String::as_str).unwrap_or("hud");
     let state_root = state::default_state_root();
 
+    if !cfg!(test) {
+        install_panic_log(state_root.clone());
+    }
     let res: Result<(), String> = match cmd {
         "doctor" => {
             let mut report = mcp::build_doctor_report(&state_root);
@@ -39,6 +102,8 @@ fn main() {
             Ok(())
         }
         "hud" => {
+            #[cfg(windows)]
+            win32_desktop::detach_hud_console();
             let mut smoke_ms: Option<u64> = None;
             let mut i = 1usize;
             while i < args.len() {
@@ -59,7 +124,9 @@ fn main() {
         "init" => (|| -> Result<(), String> {
             let src = std::env::current_exe().map_err(|e| format!("locate current exe: {e}"))?;
             let dst = state::stable_install_exe_path(&state_root);
-            let bin_dir = dst.parent().ok_or_else(|| "invalid install path".to_string())?;
+            let bin_dir = dst
+                .parent()
+                .ok_or_else(|| "invalid install path".to_string())?;
             std::fs::create_dir_all(bin_dir)
                 .map_err(|e| format!("create {}: {e}", bin_dir.display()))?;
             let same_file = std::fs::canonicalize(&src)
@@ -100,7 +167,9 @@ fn main() {
         "install" => (|| -> Result<(), String> {
             let src = std::env::current_exe().map_err(|e| format!("locate current exe: {e}"))?;
             let dst = state::stable_install_exe_path(&state_root);
-            let bin_dir = dst.parent().ok_or_else(|| "invalid install path".to_string())?;
+            let bin_dir = dst
+                .parent()
+                .ok_or_else(|| "invalid install path".to_string())?;
             std::fs::create_dir_all(bin_dir)
                 .map_err(|e| format!("create {}: {e}", bin_dir.display()))?;
             let same_file = std::fs::canonicalize(&src)
@@ -128,7 +197,10 @@ fn main() {
             let exe = std::env::current_exe().unwrap_or_else(|_| "bob-pilot.exe".into());
             let spec = mcp::build_connect_spec(&state_root, &exe);
             if args.iter().any(|a| a == "--json") {
-                println!("{}", serde_json::to_string_pretty(&spec).unwrap_or_default());
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&spec).unwrap_or_default()
+                );
             } else {
                 print!("{}", mcp::format_connect_markdown(&spec));
             }
@@ -200,33 +272,40 @@ fn main() {
             match safety::KillSwitch::new(&state_root).trigger(&reason) {
                 Ok(st) => {
                     let pipe = ipc::pipe_name_for_current_user();
-                    let _ = ipc::send_pipe_request(&pipe, &json!({ "cmd": "trigger_stop", "reason": reason }));
+                    let _ = ipc::send_pipe_request(
+                        &pipe,
+                        &json!({ "cmd": "trigger_stop", "reason": reason }),
+                    );
                     println!("{}", serde_json::to_string_pretty(&st).unwrap_or_default());
                     Ok(())
                 }
                 Err(e) => Err(e),
             }
         }
-        "reset-stop" => {
-            match safety::KillSwitch::new(&state_root).reset() {
-                Ok(st) => {
-                    let pipe = ipc::pipe_name_for_current_user();
-                    let _ = ipc::send_pipe_request(&pipe, &json!({ "cmd": "reset_stop" }));
-                    println!("{}", serde_json::to_string_pretty(&st).unwrap_or_default());
-                    Ok(())
-                }
-                Err(e) => Err(e),
+        "reset-stop" => match safety::KillSwitch::new(&state_root).reset() {
+            Ok(st) => {
+                let pipe = ipc::pipe_name_for_current_user();
+                let _ = ipc::send_pipe_request(&pipe, &json!({ "cmd": "reset_stop" }));
+                println!("{}", serde_json::to_string_pretty(&st).unwrap_or_default());
+                Ok(())
             }
-        }
+            Err(e) => Err(e),
+        },
         "launch-edge" => {
             let mut url = "https://www.youtube.com/".to_string();
             let mut port = 9222u16;
             let mut i = 1usize;
             while i < args.len() {
                 if args[i] == "--url" {
-                    if let Some(u) = args.get(i + 1) { url = u.clone(); i += 1; }
+                    if let Some(u) = args.get(i + 1) {
+                        url = u.clone();
+                        i += 1;
+                    }
                 } else if args[i] == "--port" {
-                    if let Some(p) = args.get(i + 1) { port = p.parse().unwrap_or(9222); i += 1; }
+                    if let Some(p) = args.get(i + 1) {
+                        port = p.parse().unwrap_or(9222);
+                        i += 1;
+                    }
                 }
                 i += 1;
             }
@@ -237,7 +316,11 @@ fn main() {
         "recipe" => {
             let result = recipe::command(&state_root, &args[1..].join(" "), None);
             println!("{result}");
-            if result["ok"] == true { Ok(()) } else { Err("Recipe did not complete".into()) }
+            if result["ok"] == true {
+                Ok(())
+            } else {
+                Err("Recipe did not complete".into())
+            }
         }
         "ask" => {
             let prompt = args[1..].join(" ");
@@ -245,17 +328,29 @@ fn main() {
             let cancel = Arc::new(AtomicBool::new(false));
             let steer = Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
             let transport = brain::WinHttpTransport;
-            let rep = brain::run_agent_turn(&state_root, &prompt, &mut hist, &cancel, &steer, &transport, &|p| {
-                eprintln!("[bob-pilot] {p}");
-            });
-            println!("{}", serde_json::to_string_pretty(&json!({
-                "ok": rep.ok,
-                "status": rep.status,
-                "model": rep.model,
-                "reply": rep.reply,
-                "steps": rep.steps,
-                "spend": rep.spend_summary,
-            })).unwrap_or_default());
+            let rep = brain::run_agent_turn(
+                &state_root,
+                &prompt,
+                &mut hist,
+                &cancel,
+                &steer,
+                &transport,
+                &|p| {
+                    eprintln!("[bob-pilot] {p}");
+                },
+            );
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({
+                    "ok": rep.ok,
+                    "status": rep.status,
+                    "model": rep.model,
+                    "reply": rep.reply,
+                    "steps": rep.steps,
+                    "spend": rep.spend_summary,
+                }))
+                .unwrap_or_default()
+            );
             Ok(())
         }
         "-h" | "--help" | "help" => {
@@ -263,19 +358,31 @@ fn main() {
             println!("Commands:");
             println!("  recipe list | validate NAME [JSON] | replay NAME [JSON]");
             println!("  hud [--smoke-exit-ms N]        Launch native Win32 Spinning Fibonacci Orb HUD (default)");
-            println!("  daemon                         Run SID-locked Named Pipe single-instance daemon");
+            println!(
+                "  daemon                         Run SID-locked Named Pipe single-instance daemon"
+            );
             println!("  init                           Idempotent new-PC setup (install + rules + SKILL.md + self-test)");
             println!("  install                        Install binary to stable %LOCALAPPDATA%\\bob-pilot\\bin\\bob-pilot.exe");
-            println!("  connect [--json]               Print self-describing agent integration contract");
-            println!("  mcp [--print-config|--self-test]  Run stdio JSON-RPC 2.0 MCP server (23 tools)");
-            println!("  doctor                    Probe DPIv2, screen metrics, native Edge, SID pipe");
+            println!(
+                "  connect [--json]               Print self-describing agent integration contract"
+            );
+            println!(
+                "  mcp [--print-config|--self-test]  Run stdio JSON-RPC 2.0 MCP server (23 tools)"
+            );
+            println!(
+                "  doctor                    Probe DPIv2, screen metrics, native Edge, SID pipe"
+            );
             println!("  status                    Inspect daemon / kill-switch / modes / budget");
             println!("  stop [--reason TEXT]      Trigger cross-process emergency stop");
             println!("  reset-stop                Reset emergency stop (local human only)");
-            println!("  launch-edge [--url URL]   Launch clean native Edge without automation flags");
+            println!(
+                "  launch-edge [--url URL]   Launch clean native Edge without automation flags"
+            );
             Ok(())
         }
-        other => Err(format!("Unknown command '{other}'. Run 'bob-pilot --help'.")),
+        other => Err(format!(
+            "Unknown command '{other}'. Run 'bob-pilot --help'."
+        )),
     };
 
     if let Err(err) = res {

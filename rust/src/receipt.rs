@@ -5,6 +5,11 @@ fn blocked(v: &Value) -> bool {
     matches!(
         v["status"].as_str().unwrap_or(""),
         "denied"
+            | "denied_browser_mode"
+            | "HUMAN_EDITED"
+            | "WAITING_FOR_HUMAN"
+            | "replay_blocked"
+            | "anchor_unavailable"
             | "denied_sensitive_input"
             | "denied_sensitive_path"
             | "privacy_blacklist"

@@ -36,6 +36,8 @@ pub struct PanelOpenSnapshot {
     #[allow(dead_code)]
     pub is_stopped: bool,
     pub paused_task_present: bool,
+    pub working: bool,
+    pub english: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -524,6 +526,8 @@ mod win32_menu {
         is_stopped: bool,
         #[allow(dead_code)]
         paused_task_present: bool,
+        working: bool,
+        english: bool,
         model_label: String,
         has_key: bool,
         hover_x: i32,
@@ -729,8 +733,24 @@ mod win32_menu {
                         draw_lbl(mem_dc, m.font_sm, hr, "高级 ↗", pal.muted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
                         if let Some(rb) = m.layout.resume_btn {
-                            let col = if rb.contains(m.hover_x, m.hover_y) { pal.accent_ink } else { pal.text };
-                            draw_lbl(mem_dc, m.font_bold, rb, "▶ 继续暂停的任务", col, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                            let col = if rb.contains(m.hover_x, m.hover_y) {
+                                pal.accent_ink
+                            } else {
+                                pal.text
+                            };
+                            draw_lbl(
+                                mem_dc,
+                                m.font_bold,
+                                rb,
+                                match (m.working, m.english) {
+                                    (true, true) => "Pause",
+                                    (true, false) => "暂停任务",
+                                    (false, true) => "Resume",
+                                    _ => "▶ 继续暂停的任务",
+                                },
+                                col,
+                                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                            );
                         }
 
                         draw_lbl(mem_dc, m.font_sm, PanelRect::new(m.layout.pad + 2, m.layout.ctrl_label_y, 120, 16), "权限", pal.muted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
@@ -877,6 +897,8 @@ mod win32_menu {
                     protected_count: snap.protected_count,
                     is_stopped: snap.is_stopped,
                     paused_task_present: snap.paused_task_present,
+                    working: snap.working,
+                    english: snap.english,
                     model_label,
                     has_key,
                     hover_x: -1,

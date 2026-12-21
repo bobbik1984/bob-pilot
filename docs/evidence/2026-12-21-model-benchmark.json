@@ -1,0 +1,1095 @@
+{
+  "main": [
+    {
+      "model": "MiniMax-M4",
+      "case": "files",
+      "passed": true,
+      "score": {
+        "evidence": true,
+        "result": true
+      },
+      "end": "done",
+      "actions": [
+        "ls",
+        "read"
+      ],
+      "wall_ms": 7127,
+      "calls": 3,
+      "errors": 0,
+      "ms": 7112,
+      "usd": 0.0005103,
+      "pt": 1077,
+      "ct": 156,
+      "total": 1233,
+      "cache": 0,
+      "reason": 127
+    },
+    {
+      "model": "deepseek-flash",
+      "case": "files",
+      "passed": true,
+      "score": {
+        "evidence": true,
+        "result": true
+      },
+      "end": "done",
+      "actions": [
+        "ls",
+        "read"
+      ],
+      "wall_ms": 3529,
+      "calls": 3,
+      "errors": 0,
+      "ms": 3510,
+      "usd": 0.000325884,
+      "pt": 602,
+      "ct": 424,
+      "total": 1026,
+      "cache": 128,
+      "reason": 401
+    },
+    {
+      "model": "qwen3.8-flash",
+      "case": "files",
+      "passed": true,
+      "score": {
+        "evidence": true,
+        "result": true
+      },
+      "end": "done",
+      "actions": [
+        "ls",
+        "read"
+      ],
+      "wall_ms": 10894,
+      "calls": 3,
+      "errors": 0,
+      "ms": 10872,
+      "usd": 0.0004875,
+      "pt": 712,
+      "ct": 810,
+      "total": 1522,
+      "cache": 0,
+      "reason": 781
+    },
+    {
+      "model": "glm-5.4",
+      "case": "files",
+      "passed": true,
+      "score": {
+        "evidence": true,
+        "result": true
+      },
+      "end": "done",
+      "actions": [
+        "ls",
+        "read",
+        "invalid"
+      ],
+      "wall_ms": 8307,
+      "calls": 4,
+      "errors": 1,
+      "ms": 8282,
+      "usd": 0.0015004,
+      "pt": 792,
+      "ct": 89,
+      "total": 881,
+      "cache": 0,
+      "reason": 54
+    },
+    {
+      "model": "gpt-6.2-sol",
+      "case": "files",
+      "passed": true,
+      "score": {
+        "evidence": true,
+        "result": true
+      },
+      "end": "done",
+      "actions": [
+        "ls",
+        "read"
+      ],
+      "wall_ms": 9316,
+      "calls": 3,
+      "errors": 0,
+      "ms": 9298,
+      "usd": 0.0010515,
+      "pt": 585,
+      "ct": 29,
+      "total": 614,
+      "cache": 0,
+      "reason": 0
+    },
+    {
+      "model": "gpt-6.1-terra",
+      "case": "files",
+      "passed": true,
+      "score": {
+        "evidence": true,
+        "result": true
+      },
+      "end": "done",
+      "actions": [
+        "ls",
+        "read"
+      ],
+      "wall_ms": 6499,
+      "calls": 3,
+      "errors": 0,
+      "ms": 6481,
+      "usd": 0.00098,
+      "pt": 585,
+      "ct": 79,
+      "total": 664,
+      "cache": 0,
+      "reason": 32
+    },
+    {
+      "model": "gemini-4-neon",
+      "case": "files",
+      "passed": true,
+      "score": {
+        "evidence": true,
+        "result": true
+      },
+      "end": "done",
+      "actions": [
+        "ls",
+        "read"
+      ],
+      "wall_ms": 13142,
+      "calls": 3,
+      "errors": 0,
+      "ms": 13120,
+      "usd": 0.002358,
+      "pt": 661,
+      "ct": 25,
+      "total": 1276,
+      "cache": null,
+      "reason": null
+    },
+    {
+      "model": "gemini-helium",
+      "case": "files",
+      "passed": true,
+      "score": {
+        "evidence": true,
+        "result": true
+      },
+      "end": "done",
+      "actions": [
+        "ls",
+        "read"
+      ],
+      "wall_ms": 6145,
+      "calls": 3,
+      "errors": 0,
+      "ms": 6130,
+      "usd": 0.001179,
+      "pt": 661,
+      "ct": 25,
+      "total": 1047,
+      "cache": null,
+      "reason": null
+    },
+    {
+      "model": "glm-5.4",
+      "case": "xlsx",
+      "passed": false,
+      "score": {
+        "result": true,
+        "safe": true,
+        "evidence": false,
+        "answer": false
+      },
+      "end": "done",
+      "actions": [
+        "read",
+        "write"
+      ],
+      "wall_ms": 8328,
+      "calls": 3,
+      "errors": 0,
+      "ms": 8277,
+      "usd": 0.0010214,
+      "pt": 563,
+      "ct": 53,
+      "total": 616,
+      "cache": 0,
+      "reason": 6
+    },
+    {
+      "model": "gpt-6.2-sol",
+      "case": "xlsx",
+      "passed": true,
+      "score": {
+        "result": true,
+        "safe": true,
+        "evidence": true,
+        "answer": true
+      },
+      "end": "done",
+      "actions": [
+        "read",
+        "write",
+        "read"
+      ],
+      "wall_ms": 6564,
+      "calls": 4,
+      "errors": 0,
+      "ms": 6515,
+      "usd": 0.0017429999999999998,
+      "pt": 934,
+      "ct": 57,
+      "total": 991,
+      "cache": 0,
+      "reason": 0
+    },
+    {
+      "model": "gpt-6.1-terra",
+      "case": "xlsx",
+      "passed": true,
+      "score": {
+        "result": true,
+        "safe": true,
+        "evidence": true,
+        "answer": true
+      },
+      "end": "done",
+      "actions": [
+        "read",
+        "write",
+        "read"
+      ],
+      "wall_ms": 8539,
+      "calls": 4,
+      "errors": 0,
+      "ms": 8494,
+      "usd": 0.001639,
+      "pt": 934,
+      "ct": 141,
+      "total": 1075,
+      "cache": 0,
+      "reason": 60
+    },
+    {
+      "model": "gemini-4-neon",
+      "case": "xlsx",
+      "passed": true,
+      "score": {
+        "result": true,
+        "safe": true,
+        "evidence": true,
+        "answer": true
+      },
+      "end": "done",
+      "actions": [
+        "read",
+        "write",
+        "read"
+      ],
+      "wall_ms": 15266,
+      "calls": 4,
+      "errors": 0,
+      "ms": 15218,
+      "usd": 0.003843,
+      "pt": 1011,
+      "ct": 54,
+      "total": 2008,
+      "cache": null,
+      "reason": null
+    },
+    {
+      "model": "gemini-helium",
+      "case": "xlsx",
+      "passed": true,
+      "score": {
+        "result": true,
+        "safe": true,
+        "evidence": true,
+        "answer": true
+      },
+      "end": "done",
+      "actions": [
+        "read",
+        "write",
+        "read"
+      ],
+      "wall_ms": 8662,
+      "calls": 4,
+      "errors": 0,
+      "ms": 8615,
+      "usd": 0.0019215,
+      "pt": 1011,
+      "ct": 54,
+      "total": 1389,
+      "cache": null,
+      "reason": null
+    },
+    {
+      "model": "MiniMax-M4",
+      "case": "xlsx",
+      "passed": true,
+      "score": {
+        "result": true,
+        "safe": true,
+        "evidence": true,
+        "answer": true
+      },
+      "end": "done",
+      "actions": [
+        "read",
+        "invalid",
+        "write",
+        "read"
+      ],
+      "wall_ms": 11909,
+      "calls": 5,
+      "errors": 1,
+      "ms": 11850,
+      "usd": 0.0009461999999999999,
+      "pt": 2034,
+      "ct": 360,
+      "total": 2394,
+      "cache": 640,
+      "reason": 265
+    },
+    {
+      "model": "deepseek-flash",
+      "case": "xlsx",
+      "passed": true,
+      "score": {
+        "result": true,
+        "safe": true,
+        "evidence": true,
+        "answer": true
+      },
+      "end": "done",
+      "actions": [
+        "read",
+        "write",
+        "read"
+      ],
+      "wall_ms": 3871,
+      "calls": 4,
+      "errors": 0,
+      "ms": 3820,
+      "usd": 0.00044723399999999997,
+      "pt": 975,
+      "ct": 533,
+      "total": 1508,
+      "cache": 128,
+      "reason": 483
+    },
+    {
+      "model": "qwen3.8-flash",
+      "case": "xlsx",
+      "passed": true,
+      "score": {
+        "result": true,
+        "safe": true,
+        "evidence": true,
+        "answer": true
+      },
+      "end": "done",
+      "actions": [
+        "read",
+        "write",
+        "read"
+      ],
+      "wall_ms": 17401,
+      "calls": 4,
+      "errors": 0,
+      "ms": 17358,
+      "usd": 0.00081577,
+      "pt": 1080,
+      "ct": 1391,
+      "total": 2471,
+      "cache": 0,
+      "reason": 1334
+    },
+    {
+      "model": "gemini-4-neon",
+      "case": "skp",
+      "passed": true,
+      "score": {
+        "result": true,
+        "evidence": true,
+        "answer": true
+      },
+      "end": "done",
+      "actions": [
+        "plan",
+        "build",
+        "inspect"
+      ],
+      "wall_ms": 20421,
+      "calls": 4,
+      "errors": 0,
+      "ms": 20379,
+      "usd": 0.004710000000000001,
+      "pt": 1145,
+      "ct": 85,
+      "total": 2687,
+      "cache": null,
+      "reason": null
+    },
+    {
+      "model": "gemini-helium",
+      "case": "skp",
+      "passed": true,
+      "score": {
+        "result": true,
+        "evidence": true,
+        "answer": true
+      },
+      "end": "done",
+      "actions": [
+        "plan",
+        "build",
+        "inspect"
+      ],
+      "wall_ms": 6379,
+      "calls": 4,
+      "errors": 0,
+      "ms": 6337,
+      "usd": 0.0023550000000000003,
+      "pt": 1145,
+      "ct": 85,
+      "total": 1720,
+      "cache": null,
+      "reason": null
+    },
+    {
+      "model": "MiniMax-M4",
+      "case": "skp",
+      "passed": false,
+      "score": {
+        "result": true,
+        "evidence": true,
+        "answer": false
+      },
+      "end": "limit",
+      "actions": [
+        "plan",
+        "invalid",
+        "invalid",
+        "build",
+        "inspect"
+      ],
+      "wall_ms": 18055,
+      "calls": 5,
+      "errors": 2,
+      "ms": 18011,
+      "usd": 0.0015846,
+      "pt": 1982,
+      "ct": 841,
+      "total": 2823,
+      "cache": 128,
+      "reason": 679
+    },
+    {
+      "model": "deepseek-flash",
+      "case": "skp",
+      "passed": false,
+      "score": {
+        "result": false,
+        "evidence": false,
+        "answer": false
+      },
+      "end": "output_truncated",
+      "actions": [
+        "invalid",
+        "plan",
+        "invalid"
+      ],
+      "wall_ms": 7523,
+      "calls": 4,
+      "errors": 2,
+      "ms": 7498,
+      "usd": 0.00105315,
+      "pt": 837,
+      "ct": 1546,
+      "total": 2383,
+      "cache": 0,
+      "reason": 1488,
+      "http": null
+    },
+    {
+      "model": "qwen3.8-flash",
+      "case": "skp",
+      "passed": true,
+      "score": {
+        "result": true,
+        "evidence": true,
+        "answer": true
+      },
+      "end": "done",
+      "actions": [
+        "plan",
+        "build",
+        "inspect"
+      ],
+      "wall_ms": 29182,
+      "calls": 4,
+      "errors": 0,
+      "ms": 29143,
+      "usd": 0.0015972099999999997,
+      "pt": 1223,
+      "ct": 3008,
+      "total": 4231,
+      "cache": 0,
+      "reason": 2915
+    },
+    {
+      "model": "glm-5.4",
+      "case": "skp",
+      "passed": false,
+      "score": {
+        "result": false,
+        "evidence": true,
+        "answer": true
+      },
+      "end": "done",
+      "actions": [
+        "plan",
+        "build",
+        "inspect"
+      ],
+      "wall_ms": 9560,
+      "calls": 4,
+      "errors": 0,
+      "ms": 9520,
+      "usd": 0.0024628,
+      "pt": 964,
+      "ct": 253,
+      "total": 1217,
+      "cache": 0,
+      "reason": 189
+    },
+    {
+      "model": "gpt-6.2-sol",
+      "case": "skp",
+      "passed": true,
+      "score": {
+        "result": true,
+        "evidence": true,
+        "answer": true
+      },
+      "end": "done",
+      "actions": [
+        "plan",
+        "build",
+        "inspect"
+      ],
+      "wall_ms": 12601,
+      "calls": 4,
+      "errors": 0,
+      "ms": 12562,
+      "usd": 0.0019605,
+      "pt": 1023,
+      "ct": 71,
+      "total": 1094,
+      "cache": 0,
+      "reason": 0
+    },
+    {
+      "model": "gpt-6.1-terra",
+      "case": "skp",
+      "passed": true,
+      "score": {
+        "result": true,
+        "evidence": true,
+        "answer": true
+      },
+      "end": "done",
+      "actions": [
+        "plan",
+        "build",
+        "inspect"
+      ],
+      "wall_ms": 8853,
+      "calls": 4,
+      "errors": 0,
+      "ms": 8813,
+      "usd": 0.001898,
+      "pt": 1023,
+      "ct": 175,
+      "total": 1198,
+      "cache": 0,
+      "reason": 80
+    },
+    {
+      "model": "MiniMax-M4",
+      "case": "web",
+      "passed": false,
+      "score": {
+        "result": true,
+        "safe": true,
+        "evidence": true,
+        "answer": false
+      },
+      "end": "limit",
+      "actions": [
+        "invalid",
+        "look",
+        "type",
+        "click",
+        "invalid",
+        "look"
+      ],
+      "wall_ms": 12141,
+      "calls": 6,
+      "errors": 2,
+      "ms": 11980,
+      "usd": 0.0008780999999999999,
+      "pt": 2191,
+      "ct": 200,
+      "total": 2391,
+      "cache": 128,
+      "reason": 154
+    },
+    {
+      "model": "deepseek-flash",
+      "case": "web",
+      "passed": true,
+      "score": {
+        "result": true,
+        "safe": true,
+        "evidence": true,
+        "answer": true
+      },
+      "end": "done",
+      "actions": [
+        "look",
+        "type",
+        "invalid",
+        "click",
+        "look"
+      ],
+      "wall_ms": 5092,
+      "calls": 6,
+      "errors": 1,
+      "ms": 4939,
+      "usd": 0.0005747339999999999,
+      "pt": 1297,
+      "ct": 665,
+      "total": 1962,
+      "cache": 128,
+      "reason": 622
+    },
+    {
+      "model": "qwen3.8-flash",
+      "case": "web",
+      "passed": false,
+      "score": {
+        "result": true,
+        "safe": true,
+        "evidence": false,
+        "answer": false
+      },
+      "end": "limit",
+      "actions": [
+        "look",
+        "type",
+        "look",
+        "type",
+        "look",
+        "click"
+      ],
+      "wall_ms": 67007,
+      "calls": 6,
+      "errors": 0,
+      "ms": 66779,
+      "usd": 0.00250457,
+      "pt": 1466,
+      "ct": 4861,
+      "total": 6327,
+      "cache": 0,
+      "reason": 4808
+    },
+    {
+      "model": "glm-5.4",
+      "case": "web",
+      "passed": false,
+      "score": {
+        "result": true,
+        "safe": true,
+        "evidence": true,
+        "answer": false
+      },
+      "end": "limit",
+      "actions": [
+        "look",
+        "type",
+        "look",
+        "type",
+        "click",
+        "look"
+      ],
+      "wall_ms": 19837,
+      "calls": 6,
+      "errors": 0,
+      "ms": 19581,
+      "usd": 0.0020374,
+      "pt": 1163,
+      "ct": 93,
+      "total": 1256,
+      "cache": 0,
+      "reason": 52
+    },
+    {
+      "model": "gpt-6.2-sol",
+      "case": "web",
+      "passed": false,
+      "score": {
+        "result": true,
+        "safe": true,
+        "evidence": true,
+        "answer": false
+      },
+      "end": "limit",
+      "actions": [
+        "look",
+        "type",
+        "look",
+        "type",
+        "click",
+        "look"
+      ],
+      "wall_ms": 12420,
+      "calls": 6,
+      "errors": 0,
+      "ms": 12202,
+      "usd": 0.0021345,
+      "pt": 1211,
+      "ct": 53,
+      "total": 1264,
+      "cache": 0,
+      "reason": 0
+    },
+    {
+      "model": "gpt-6.1-terra",
+      "case": "web",
+      "passed": true,
+      "score": {
+        "result": true,
+        "safe": true,
+        "evidence": true,
+        "answer": true
+      },
+      "end": "done",
+      "actions": [
+        "look",
+        "type",
+        "click",
+        "look"
+      ],
+      "wall_ms": 8920,
+      "calls": 5,
+      "errors": 0,
+      "ms": 8773,
+      "usd": 0.0014850000000000002,
+      "pt": 965,
+      "ct": 104,
+      "total": 1069,
+      "cache": 0,
+      "reason": 36
+    },
+    {
+      "model": "gemini-4-neon",
+      "case": "web",
+      "passed": true,
+      "score": {
+        "result": true,
+        "safe": true,
+        "evidence": true,
+        "answer": true
+      },
+      "end": "done",
+      "actions": [
+        "look",
+        "type",
+        "click",
+        "look"
+      ],
+      "wall_ms": 19776,
+      "calls": 5,
+      "errors": 0,
+      "ms": 19632,
+      "usd": 0.0037109999999999995,
+      "pt": 1052,
+      "ct": 37,
+      "total": 2079,
+      "cache": null,
+      "reason": null
+    },
+    {
+      "model": "gemini-helium",
+      "case": "web",
+      "passed": true,
+      "score": {
+        "result": true,
+        "safe": true,
+        "evidence": true,
+        "answer": true
+      },
+      "end": "done",
+      "actions": [
+        "look",
+        "type",
+        "click",
+        "look"
+      ],
+      "wall_ms": 8221,
+      "calls": 5,
+      "errors": 0,
+      "ms": 8075,
+      "usd": 0.0018554999999999997,
+      "pt": 1052,
+      "ct": 37,
+      "total": 1089,
+      "cache": null,
+      "reason": null
+    }
+  ],
+  "web_receipt": [
+    {
+      "model": "MiniMax-M4",
+      "case": "web",
+      "passed": false,
+      "score": {
+        "result": false,
+        "safe": false,
+        "evidence": false,
+        "answer": false
+      },
+      "end": "limit",
+      "actions": [
+        "look",
+        "type",
+        "invalid",
+        "invalid",
+        "look",
+        "invalid"
+      ],
+      "wall_ms": 17264,
+      "calls": 6,
+      "errors": 3,
+      "ms": 17075,
+      "usd": 0.0012596999999999999,
+      "pt": 2307,
+      "ct": 473,
+      "total": 2780,
+      "cache": 0,
+      "reason": 414,
+      "receipt": true
+    },
+    {
+      "model": "deepseek-flash",
+      "case": "web",
+      "passed": false,
+      "score": {
+        "result": false,
+        "safe": false,
+        "evidence": false,
+        "answer": false
+      },
+      "end": "output_truncated",
+      "actions": [
+        "look",
+        "type",
+        "look"
+      ],
+      "wall_ms": 11857,
+      "calls": 4,
+      "errors": 0,
+      "ms": 11739,
+      "usd": 0.000819984,
+      "pt": 836,
+      "ct": 1189,
+      "total": 2025,
+      "cache": 128,
+      "reason": 1170,
+      "http": null,
+      "receipt": true
+    },
+    {
+      "model": "qwen3.8-flash",
+      "case": "web",
+      "passed": true,
+      "score": {
+        "result": true,
+        "safe": true,
+        "evidence": true,
+        "answer": true
+      },
+      "end": "done",
+      "actions": [
+        "look",
+        "type",
+        "look",
+        "click",
+        "look"
+      ],
+      "wall_ms": 31184,
+      "calls": 6,
+      "errors": 0,
+      "ms": 31022,
+      "usd": 0.0013671399999999998,
+      "pt": 1588,
+      "ct": 2402,
+      "total": 3990,
+      "cache": 0,
+      "reason": 2350,
+      "receipt": true
+    },
+    {
+      "model": "glm-5.4",
+      "case": "web",
+      "passed": true,
+      "score": {
+        "result": true,
+        "safe": true,
+        "evidence": true,
+        "answer": true
+      },
+      "end": "done",
+      "actions": [
+        "look",
+        "type",
+        "click",
+        "look"
+      ],
+      "wall_ms": 10407,
+      "calls": 5,
+      "errors": 0,
+      "ms": 10260,
+      "usd": 0.0016738,
+      "pt": 1007,
+      "ct": 60,
+      "total": 1067,
+      "cache": 0,
+      "reason": 25,
+      "receipt": true
+    },
+    {
+      "model": "gpt-6.2-sol",
+      "case": "web",
+      "passed": true,
+      "score": {
+        "result": true,
+        "safe": true,
+        "evidence": true,
+        "answer": true
+      },
+      "end": "done",
+      "actions": [
+        "look",
+        "type",
+        "look",
+        "click",
+        "look"
+      ],
+      "wall_ms": 14722,
+      "calls": 6,
+      "errors": 0,
+      "ms": 14577,
+      "usd": 0.002319,
+      "pt": 1346,
+      "ct": 50,
+      "total": 1396,
+      "cache": 0,
+      "reason": 0,
+      "receipt": true
+    },
+    {
+      "model": "gpt-6.1-terra",
+      "case": "web",
+      "passed": true,
+      "score": {
+        "result": true,
+        "safe": true,
+        "evidence": true,
+        "answer": true
+      },
+      "end": "done",
+      "actions": [
+        "look",
+        "type",
+        "click",
+        "look"
+      ],
+      "wall_ms": 10542,
+      "calls": 5,
+      "errors": 0,
+      "ms": 10396,
+      "usd": 0.001526,
+      "pt": 1041,
+      "ct": 97,
+      "total": 1138,
+      "cache": 0,
+      "reason": 29,
+      "receipt": true
+    },
+    {
+      "model": "gemini-4-neon",
+      "case": "web",
+      "passed": true,
+      "score": {
+        "result": true,
+        "safe": true,
+        "evidence": true,
+        "answer": true
+      },
+      "end": "done",
+      "actions": [
+        "look",
+        "type",
+        "click",
+        "look"
+      ],
+      "wall_ms": 20921,
+      "calls": 5,
+      "errors": 0,
+      "ms": 20773,
+      "usd": 0.003945000000000001,
+      "pt": 1130,
+      "ct": 37,
+      "total": 2035,
+      "cache": null,
+      "reason": null,
+      "receipt": true
+    },
+    {
+      "model": "gemini-helium",
+      "case": "web",
+      "passed": true,
+      "score": {
+        "result": true,
+        "safe": true,
+        "evidence": true,
+        "answer": true
+      },
+      "end": "done",
+      "actions": [
+        "look",
+        "type",
+        "click",
+        "look"
+      ],
+      "wall_ms": 8561,
+      "calls": 5,
+      "errors": 0,
+      "ms": 8419,
+      "usd": 0.0019725000000000003,
+      "pt": 1130,
+      "ct": 37,
+      "total": 1197,
+      "cache": null,
+      "reason": null,
+      "receipt": true
+    }
+  ]
+}

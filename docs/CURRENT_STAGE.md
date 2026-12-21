@@ -1,6 +1,14 @@
 # BobPilot — 当前阶段与施工合同（CURRENT_STAGE）
 
-> **当前阶段**　P8.3c 至 P8.6 已完成本地开发与离线回归，P9 已完成[桌宠、模型与操作复核的本机验收](evidence/2026-12-21-p9-hud-and-provider-checks.md)，外部服务与真实工作簿仍待联调。独立 HUD、原生 WebView2 高级设置和 28 工具 MCP 共用纯 Rust 单二进制。详见[本机验证](evidence/2026-12-21-p8-followup-verification.md)。
+> **当前阶段**　P10 已完成[本地与隔离验证](evidence/2026-12-21-p10-hitl-and-hotkey-verification.md)，实机终验待办。P8.3c 至 P8.6 已完成本地开发与离线回归，P9 已完成[桌宠、模型与操作复核的本机验收](evidence/2026-12-21-p9-hud-and-provider-checks.md)，外部服务与真实工作簿仍待联调。独立 HUD、原生 WebView2 高级设置和 28 工具 MCP 共用纯 Rust 单二进制。详见[本机验证](evidence/2026-12-21-p8-followup-verification.md)。
+
+外部 Agent 默认使用宿主模型。已完成 [BP-D-022 单次委托与四个付费模型的隔离实测](evidence/2026-12-21-mcp-saved-models.md)。使用已有的 `pilot_modes`，工具总数保持 28。真实生产表格与长时间前台输入仍待实机验收。
+
+[八模型多步对照](evidence/2026-12-21-model-benchmark.md)已完成文件检索、Excel、SketchUp、网页人工接力四场景主测及网页复测。仅验证隔离任务。未修改默认模型、生产动作或工具总数。
+
+后续[Flash 参数对照及原生视觉测试](evidence/2026-12-21-flash-and-vision.md)已完成。已区分值遮蔽和写入核实，委托可按次指定思考档。未改默认路由。Terra 视觉工具请求 400 和豆包 2.1 视觉测试中的间歇性 404 尚未定位。豆包 Turbo 已[升级到 2.2 并完成隔离验证](evidence/2026-12-21-ark-turbo.md)，[十一模型复核](evidence/2026-12-21-fair-comparison.md)中，豆包 2.2 六图全中，Terra 和 Sol 经测试夹具改用 Responses 后六图全中。当前产品仍使用 Chat 工具接口。
+
+已核对[工作 Edge 默认选择与重复 OCR 诊断崩溃](evidence/2026-12-21-browser-and-ocr.md)。连续诊断修复已热同步并通过十次同进程验证。日常浏览器偏好仍非强制分流，本轮未改浏览器策略。
 
 ## 1. 已完成里程碑
 
@@ -135,6 +143,25 @@
 - [x] 截图保留输入文字，静音取消，桌宠单实例与设置窗口归属。实机检查同一窗口复用，混合 DPI 仍待跨屏手测。
 - [x] 21 个预设共 79 种档位组合通过离线请求比对，四个反馈模型通过 WebView2 切换和本机模拟响应测试。未验证线上鉴权或开通状态。
 - [x] 双标签页错写回归通过，表格目标和剪贴板变化保护、未完成任务回执通过离线用例。全量 91/91，固定回归 10/10 组，28 工具。
+
+### P10 输入安全与人机协同（BP-D-021）
+
+[事故审查](evidence/2026-12-21-hud-hotkey-incident.md) · [定稿决策](DECISIONS.md) · [本地验收记录](evidence/2026-12-21-p10-hitl-and-hotkey-verification.md)
+
+- [x] Phase A 完成 HUD 控制台隔离、短组合键同批提交和按实际数量补偿、共享目标校验、正常退出收尾和最小 panic 日志。先通过 96 项测试及独立控制台对照。
+- [x] Phase B 完成前台礼让、独立暂停与停止、继续前只读对账和人工编辑保护。后台 CDP 不检查本地用户空闲时间。完成等待接力、提示与可选倒计时。最终 106 项测试、12 组回归通过，28 个 MCP 工具。
+- [ ] 用户实机终验。核对工作簿网格暴露能力、跨屏及权限切换、语音纠偏、提示和快捷键冲突。不可读的画布表格暂停后保守停写。未确认现场事故的实际组合键，未调用外部付费服务，未推送。
+
+### P11 协议、视觉校正、浏览器硬约束与回复卡收口（BP-D-023）
+
+[十一模型对照](evidence/2026-12-21-fair-comparison.md) · [浏览器与 OCR 排查](evidence/2026-12-21-browser-and-ocr.md) · [本地离线验证](evidence/2026-12-21-p11-responses-browser-reply-verification.md)
+
+- [x] OpenAI `gpt-6*` 正式接入 `/v1/responses`（`rust/src/brain/responses.rs`），连通性探测同步切换 `/responses`。
+- [x] `MiniMax-M4` / `qwen3.8-flash` 目录修正为 `vision: true`（保留旧配置纯文本默认）；工作区全局 `unified_model_registry.json` 同步校准。
+- [x] `browser_mode` 执行层硬约束（`ActionGate::check_browser_mode`）+ 高级设置页「浏览器策略」分段控件。
+- [x] HUD 回复卡双层亚像素 SDF 透明圆角 + WinHTTP 与工具失败脱敏原因直显。
+- [x] 全量离线单测 **125/125**、固定回归 **12/12 组**、`mcp --self-test`（28 工具）、`doctor` 与 `hud` 冒烟全部通过；`dist\bob-pilot.exe` 与安装版热同步一致（`2.52 MB`，SHA-256 `C6349BD5E0F236182E96A41165450D97DDA21930A18D9440B38CF2170F72B5BB`）。
+- [ ] 用户实机终验：`gpt-6.1-terra` / `gpt-6.2-sol` 线上 Responses 连续工具调用与回复卡不同 DPI 观感。
 
 ## 3. 立即体验
 

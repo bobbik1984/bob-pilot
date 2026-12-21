@@ -77,6 +77,7 @@ pub struct HudPrefs {
     pub browser_mode: String,
     pub wechat_mode: String,
     pub pin_input: bool,
+    pub auto_resume: bool,
     #[serde(default)]
     pub capture_stealth: bool,
     pub knowledge_registry: String,
@@ -96,6 +97,7 @@ impl Default for HudPrefs {
             browser_mode: "auto".to_string(),
             wechat_mode: "readonly".to_string(),
             pin_input: false,
+            auto_resume: false,
             capture_stealth: false,
             knowledge_registry: String::new(),
         }
@@ -159,6 +161,10 @@ impl HudPrefs {
         if let Some(v) = map.get("wechat_mode").and_then(|v| v.as_str()) {
             p.wechat_mode = v.to_lowercase();
         }
+        p.auto_resume = map
+            .get("auto_resume")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         if let Some(v) = map.get("pin_input").and_then(|v| v.as_bool()) {
             p.pin_input = v;
         }
