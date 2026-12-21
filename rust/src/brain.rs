@@ -293,6 +293,9 @@ impl BrainConfig {
     }
 }
 
+const MINIMAX_CN_BASE: &str = "https://api.minimax.cn/v1";
+const MINIMAX_GLOBAL_BASE: &str = "https://api.minimax.io/v1";
+
 #[allow(dead_code)]
 pub fn provider_preset(provider: &str) -> (&'static str, &'static str) {
     match provider.trim().to_lowercase().as_str() {
@@ -301,7 +304,7 @@ pub fn provider_preset(provider: &str) -> (&'static str, &'static str) {
         "zhipu" => ("glm-5.4", "https://open.bigmodel.cn/api/paas/v4"),
         "kimi" => ("kimi-k3.1-pro-highspeed", "https://api.moonshot.cn/v1"),
         "doubao" => (ARK_TURBO, "https://ark.cn-beijing.volces.com/api/v3"),
-        "minimax" => ("MiniMax-M4", "https://api.minimax.io/v1"),
+        "minimax" => ("MiniMax-M4", MINIMAX_GLOBAL_BASE),
         "openai" => ("gpt-6.1-terra", "https://api.openai.com/v1"),
         "gemini" => (
             "gemini-helium",
@@ -320,7 +323,7 @@ pub fn curated_model_catalog() -> Value {
             { "id": "zhipu", "name": "智谱 GLM", "region": "cn", "default_base_url": "https://open.bigmodel.cn/api/paas/v4", "env_var": "ZHIPU_API_KEY" },
             { "id": "kimi", "name": "月之暗面 (Kimi)", "region": "cn", "default_base_url": "https://api.moonshot.cn/v1", "env_var": "KIMI_API_KEY" },
             { "id": "doubao", "name": "火山引擎 (豆包)", "region": "cn", "default_base_url": "https://ark.cn-beijing.volces.com/api/v3", "env_var": "DOUBAO_API_KEY" },
-            { "id": "minimax", "name": "MiniMax", "region": "cn", "default_base_url": "https://api.minimax.io/v1", "alt_base_url": "https://api.minimaxi.com/v1", "env_var": "MINIMAX_API_KEY" },
+            { "id": "minimax", "name": "MiniMax", "region": "cn", "default_base_url": MINIMAX_GLOBAL_BASE, "alt_base_url": MINIMAX_CN_BASE, "env_var": "MINIMAX_API_KEY" },
             { "id": "openai", "name": "OpenAI", "region": "global", "default_base_url": "https://api.openai.com/v1", "env_var": "OPENAI_API_KEY" },
             { "id": "gemini", "name": "Google Gemini", "region": "global", "default_base_url": "https://generativelanguage.googleapis.com/v1beta/openai", "env_var": "GEMINI_API_KEY" }
         ],
@@ -338,7 +341,7 @@ pub fn curated_model_catalog() -> Value {
             { "provider": "doubao", "id": ARK_TURBO, "label": "Doubao-Seed-2.1-Turbo", "region": "cn", "vision": true, "computer_use": false, "tier": "flash", "price_cny": "¥3.6 / ¥18", "price_usd": "", "context": "256K", "thinking_levels": ["off", "low", "medium", "high", "auto"], "note": "火山方舟高速均衡" },
             { "provider": "doubao", "id": "doubao-seed-2-0-pro-260215", "label": "Doubao-Seed-2.0-Pro", "region": "cn", "vision": true, "computer_use": false, "tier": "pro", "price_cny": "¥3.6 / ¥18", "price_usd": "", "context": "256K", "thinking_levels": ["off", "auto"], "note": "火山方舟旗舰推理" },
             { "provider": "doubao", "id": "doubao-seed-2-0-mini-260215", "label": "Doubao-Seed-2.0-Mini", "region": "cn", "vision": true, "computer_use": false, "tier": "light", "price_cny": "¥0.2 / ¥2", "price_usd": "", "context": "128K", "thinking_levels": ["off", "auto"], "note": "极低价轻量视觉" },
-            { "provider": "minimax", "id": "MiniMax-M4", "label": "MiniMax-M4", "region": "cn", "vision": false, "computer_use": false, "tier": "pro", "price_cny": "¥2.16 / ¥8.64", "price_usd": "", "context": "200K", "thinking_levels": ["low", "medium", "high", "xhigh", "max", "auto"], "note": "仅纯文本/L2（国内可切 api.minimaxi.com）" },
+            { "provider": "minimax", "id": "MiniMax-M4", "label": "MiniMax-M4", "region": "cn", "vision": false, "computer_use": false, "tier": "pro", "price_cny": "¥2.16 / ¥8.64", "price_usd": "", "context": "200K", "thinking_levels": ["low", "medium", "high", "xhigh", "max", "auto"], "note": "仅纯文本/L2" },
             { "provider": "minimax", "id": "MiniMax-M3.1-Flash", "label": "MiniMax-M3.1-Flash", "region": "cn", "vision": false, "computer_use": false, "tier": "flash", "price_cny": "¥2.16 / ¥8.64", "price_usd": "", "context": "200K", "thinking_levels": ["low", "medium", "high", "xhigh", "max", "auto"], "note": "仅纯文本/L2 高速响应" },
             { "provider": "openai", "id": "gpt-6.1-terra", "label": "GPT-6.1 Terra", "region": "global", "vision": true, "computer_use": true, "tier": "flash", "price_cny": "", "price_usd": "$1 / $5", "context": "256K", "thinking_levels": ["off", "low", "medium", "high", "auto"], "note": "GUI 实时快路专用，关思考响应极快" },
             { "provider": "openai", "id": "gpt-6.2-sol", "label": "GPT-6.2 Sol", "region": "global", "vision": true, "computer_use": false, "tier": "flash", "price_cny": "", "price_usd": "$1.5 / $6", "context": "400K", "thinking_levels": ["off", "low", "medium", "high", "auto"], "note": "均衡主力多模态与 Agent" },
@@ -3247,7 +3250,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let global = provider_preset("minimax").1;
-        let cn = "https://example.invalid/v1";
+        let catalog = curated_model_catalog();
+        let preset = catalog["providers"].as_array().unwrap().iter()
+            .find(|p| p["id"] == "minimax").unwrap();
+        let cn = preset["alt_base_url"].as_str().unwrap();
+        assert_eq!(cn, "https://api.minimax.cn/v1");
+        assert_eq!(global, "https://api.minimax.io/v1");
+        assert_eq!(preset["default_base_url"], global);
         save_brain_config_update(root, "minimax", "MiniMax-M4", global, "fixture-a", false).unwrap();
         let probe = |provider: &str, base: &str| probe_config(root, provider, "", base, "off");
         assert!(matches!(probe("minimax", cn), Err("missing_credentials")));
@@ -3259,6 +3268,8 @@ mod tests {
         assert!(probe("minimax", cn).unwrap().api_key == "fixture-b");
         assert!(probe("minimax", global).unwrap().api_key == "fixture-a");
         assert_eq!(BrainConfig::load(root).base_url, cn);
+        assert_eq!(probe("minimax", cn).unwrap().chat_endpoint(),
+            "https://api.minimax.cn/v1/chat/completions");
         save_brain_config_update(
             root,
             "zhipu",

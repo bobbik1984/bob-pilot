@@ -39,7 +39,7 @@
 ## 模型连通性
 
 - 设置页只显示对应预设支持的思考档位。GLM-5.4 和 MiniMax-M4 的旧关闭档映射为轻度。GPT 的连通性探测使用 `max_completion_tokens`。查看参数可核对实际思考设置。
-- 供应商卡片按所选地址保存配置。MiniMax 需选择与密钥匹配的国内或国际地址，保存后再设为主力。401 表示鉴权被拒。豆包 404 时在主力模型名称中填写账号已开通的模型 ID 或 `ep-` 接入点 ID。手动测试会向所选服务发起小额请求，离线自检不调用模型。
+- 供应商卡片按所选地址保存配置。MiniMax 请选择与密钥对应的[国内地址](https://platform.minimax.cn/docs/guides/quickstart-preparation.md) `https://api.minimax.cn/v1` 或[国际地址](https://platform.minimax.io/docs/api-reference/text-openai-api) `https://api.minimax.io/v1`，保存后再设为主力。401 表示鉴权被拒。豆包 404 时在主力模型名称中填写账号已开通的模型 ID 或 `ep-` 接入点 ID。手动测试会向所选服务发起小额请求，离线自检不调用模型。
 - 模型预设和显示的能力不保证账号已开通。服务拒绝请求时会提示原因，切换配置后清除旧结果。
 
 ## 结果复核与续做
