@@ -136,6 +136,10 @@ pub fn is_console_window_open() -> bool {
 /// desktop window owned by `bob-pilot.exe` (embedded WebView2 with isolated data directory,
 /// zero Microsoft Edge sync popups or browser chrome).
 pub fn open_advanced_console(state_root: &Path) -> Result<String, String> {
+    open_console_for_owner(state_root, 0)
+}
+
+pub fn open_console_for_owner(state_root: &Path, owner: isize) -> Result<String, String> {
     let url = ensure_console_started(state_root.to_path_buf())?;
     #[cfg(windows)]
     {
@@ -154,13 +158,18 @@ pub fn open_advanced_console(state_root: &Path) -> Result<String, String> {
             }
             return Ok(url);
         }
+        static OPENING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if OPENING.swap(true, Ordering::AcqRel) {
+            return Ok(url);
+        }
         let root_clone = state_root.to_path_buf();
         let url_clone = url.clone();
         std::thread::spawn(move || {
-            if let Err(_e) = win32_native::run_native_webview_window(&root_clone, &url_clone) {
+            if let Err(_e) = win32_native::run_native_webview_window(&root_clone, &url_clone, owner) {
                 let gate = crate::safety::ActionGate::from_state_root(&root_clone);
                 let _ = crate::win32_desktop::open_url_in_user_browser(&url_clone, &gate);
             }
+            OPENING.store(false, Ordering::Release);
         });
     }
     Ok(url)
@@ -293,7 +302,9 @@ mod win32_native {
                         }
                     }
                     WIN_CMD_MINIMIZE => {
-                        ShowWindow(hwnd, SW_MINIMIZE);
+                        use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindow, GW_OWNER, SW_HIDE};
+                        let cmd = if GetWindow(hwnd, GW_OWNER).is_null() { SW_MINIMIZE } else { SW_HIDE };
+                        ShowWindow(hwnd, cmd);
                     }
                     WIN_CMD_TOGGLE_MAX => {
                         if IsZoomed(hwnd) != 0 {
@@ -323,7 +334,7 @@ mod win32_native {
         }
     }
 
-    pub fn run_native_webview_window(state_root: &Path, url: &str) -> Result<(), String> {
+    pub fn run_native_webview_window(state_root: &Path, url: &str, owner: isize) -> Result<(), String> {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         }
@@ -349,7 +360,7 @@ mod win32_native {
                 cbClsExtra: 0,
                 cbWndExtra: 0,
                 hInstance: hinst,
-                hIcon: std::ptr::null_mut(),
+                hIcon: crate::hud::window_icon(),
                 hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
                 hbrBackground: bg_brush,
                 lpszMenuName: std::ptr::null(),
@@ -358,13 +369,15 @@ mod win32_native {
             RegisterClassW(&wc);
 
             let style = WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU;
+            // The HUD has no taskbar button. Only a separately launched
+            // console should have one. Keep the native, resizable WebView2.
             let hwnd = CreateWindowExW(
-                0,
+                if owner == 0 { 0 } else { windows_sys::Win32::UI::WindowsAndMessaging::WS_EX_TOOLWINDOW },
                 cls.as_ptr(),
                 title.as_ptr(),
                 style,
                 x, y, w, h,
-                std::ptr::null_mut(),
+                owner as HWND,
                 std::ptr::null_mut(),
                 hinst,
                 std::ptr::null(),
@@ -373,6 +386,10 @@ mod win32_native {
                 DeleteObject(bg_brush);
                 CoUninitialize();
                 return Err("CreateWindowExW failed".to_string());
+            }
+            use windows_sys::Win32::UI::WindowsAndMessaging::{WM_SETICON, ICON_SMALL, ICON_BIG};
+            for size in [ICON_SMALL, ICON_BIG] {
+                SendMessageW(hwnd, WM_SETICON, size as usize, crate::hud::window_icon() as isize);
             }
             CONSOLE_HWND.store(hwnd as isize, Ordering::Relaxed);
 

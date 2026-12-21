@@ -177,7 +177,7 @@ impl BrainConfig {
         let thinking_level = obj
             .and_then(|m| m.get("thinking_level"))
             .and_then(|v| v.as_str())
-            .map(normalize_thinking_level)
+            .map(str::to_string)
             .unwrap_or_else(|| "off".to_string());
         let max_steps = obj
             .and_then(|m| m.get("max_steps"))
@@ -236,6 +236,9 @@ impl BrainConfig {
             }
         }
 
+        let model = serving_model(&provider, &model, &base_url);
+        let fallback_model = serving_model(&fallback_provider, &fallback_model, &fallback_base_url);
+        let thinking_level = effective_thinking(&provider, &model, &thinking_level);
         Self {
             provider,
             model,
@@ -264,8 +267,10 @@ impl BrainConfig {
             model: self.fallback_model.clone(),
             base_url: self.fallback_base_url.clone(),
             api_key: self.fallback_api_key.clone(),
-            supports_vision: true,
-            thinking_level: self.thinking_level.clone(),
+            supports_vision: curated_model_catalog()["models"].as_array().and_then(|models| {
+                models.iter().find(|m|m["id"] == self.fallback_model && m["provider"] == self.fallback_provider)
+            }).is_some_and(|m|m["vision"] == true),
+            thinking_level: effective_thinking(&self.fallback_provider, &self.fallback_model, &self.thinking_level),
             max_steps: self.max_steps,
             max_task_secs: self.max_task_secs,
             max_task_usd: self.max_task_usd,
@@ -295,7 +300,7 @@ pub fn provider_preset(provider: &str) -> (&'static str, &'static str) {
         "qwen" => ("qwen4-max", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
         "zhipu" => ("glm-5.4", "https://open.bigmodel.cn/api/paas/v4"),
         "kimi" => ("kimi-k3.1-pro-highspeed", "https://api.moonshot.cn/v1"),
-        "doubao" => ("doubao-seed-2-1-turbo", "https://ark.cn-beijing.volces.com/api/v3"),
+        "doubao" => (ARK_TURBO, "https://ark.cn-beijing.volces.com/api/v3"),
         "minimax" => ("MiniMax-M4", "https://api.minimax.io/v1"),
         "openai" => ("gpt-6.1-terra", "https://api.openai.com/v1"),
         "gemini" => (
@@ -308,7 +313,7 @@ pub fn provider_preset(provider: &str) -> (&'static str, &'static str) {
 
 /// Verified 2026-12-19 SSOT catalog of mainstream vision & L2-structured models across 8 providers.
 pub fn curated_model_catalog() -> Value {
-    json!({
+    let mut catalog = json!({
         "providers": [
             { "id": "deepseek", "name": "DeepSeek", "region": "cn", "default_base_url": "https://api.deepseek.com/v1", "env_var": "DEEPSEEK_API_KEY" },
             { "id": "qwen", "name": "通义千问 (Qwen)", "region": "cn", "default_base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "env_var": "DASHSCOPE_API_KEY" },
@@ -325,24 +330,32 @@ pub fn curated_model_catalog() -> Value {
             { "provider": "qwen", "id": "qwen4-max", "label": "Qwen4 Max", "region": "cn", "vision": true, "computer_use": false, "tier": "pro", "price_cny": "¥14.4 / ¥43.2", "price_usd": "", "context": "256K", "thinking_levels": ["off", "high", "auto"], "note": "百炼旗舰多模态视觉识别" },
             { "provider": "qwen", "id": "qwen3.6-plus", "label": "Qwen3.6 Plus", "region": "cn", "vision": true, "computer_use": false, "tier": "medium", "price_cny": "¥2 / ¥12", "price_usd": "", "context": "256K", "thinking_levels": ["off", "high", "auto"], "note": "高性价比看图与表单理解" },
             { "provider": "qwen", "id": "qwen3.8-flash", "label": "Qwen3.8 Flash", "region": "cn", "vision": false, "computer_use": false, "tier": "flash", "price_cny": "¥1.08 / ¥3.38", "price_usd": "", "context": "256K", "thinking_levels": ["off", "high", "auto"], "note": "仅纯文本/L2 结构化操作" },
-            { "provider": "zhipu", "id": "glm-5.4", "label": "GLM-5.4", "region": "cn", "vision": true, "computer_use": false, "tier": "pro", "price_cny": "¥10.08 / ¥31.68", "price_usd": "", "context": "200K", "thinking_levels": ["off", "high", "auto"], "note": "智谱主力多模态旗舰" },
+            { "provider": "zhipu", "id": "glm-5.4", "label": "GLM-5.4", "region": "cn", "vision": true, "computer_use": false, "tier": "pro", "price_cny": "¥10.08 / ¥31.68", "price_usd": "", "context": "200K", "thinking_levels": ["low", "high", "max", "auto"], "note": "智谱主力多模态旗舰" },
             { "provider": "zhipu", "id": "GLM-5V-Turbo", "label": "GLM-5V-Turbo", "region": "cn", "vision": true, "computer_use": false, "tier": "flash", "price_cny": "¥5 / ¥22", "price_usd": "", "context": "128K", "thinking_levels": ["off", "auto"], "note": "高速视觉识别（兼容旧版槽位）" },
             { "provider": "zhipu", "id": "GLM-4.6V-Flash", "label": "GLM-4.6V-Flash", "region": "cn", "vision": true, "computer_use": false, "tier": "free", "price_cny": "¥0 / ¥0", "price_usd": "", "context": "128K", "thinking_levels": ["off", "auto"], "note": "免费轻量视觉兜底" },
             { "provider": "kimi", "id": "kimi-k3.1-pro-highspeed", "label": "Kimi K3.1 Pro Highspeed", "region": "cn", "vision": true, "computer_use": false, "tier": "flash", "price_cny": "¥12 / ¥60", "price_usd": "", "context": "256K", "thinking_levels": ["off", "high", "auto"], "note": "高速多模态与 Agent 协作" },
             { "provider": "kimi", "id": "kimi-k3.1-pro", "label": "Kimi K3.1 Pro", "region": "cn", "vision": true, "computer_use": false, "tier": "pro", "price_cny": "¥12 / ¥60", "price_usd": "", "context": "256K", "thinking_levels": ["off", "high", "auto"], "note": "长上下文视觉与文档推理" },
-            { "provider": "doubao", "id": "doubao-seed-2-1-turbo", "label": "Doubao-Seed-2.1-Turbo", "region": "cn", "vision": true, "computer_use": false, "tier": "flash", "price_cny": "¥3.6 / ¥18", "price_usd": "", "context": "256K", "thinking_levels": ["off", "low", "medium", "high", "auto"], "note": "火山方舟高速均衡" },
+            { "provider": "doubao", "id": ARK_TURBO, "label": "Doubao-Seed-2.1-Turbo", "region": "cn", "vision": true, "computer_use": false, "tier": "flash", "price_cny": "¥3.6 / ¥18", "price_usd": "", "context": "256K", "thinking_levels": ["off", "low", "medium", "high", "auto"], "note": "火山方舟高速均衡" },
             { "provider": "doubao", "id": "doubao-seed-2-0-pro-260215", "label": "Doubao-Seed-2.0-Pro", "region": "cn", "vision": true, "computer_use": false, "tier": "pro", "price_cny": "¥3.6 / ¥18", "price_usd": "", "context": "256K", "thinking_levels": ["off", "auto"], "note": "火山方舟旗舰推理" },
             { "provider": "doubao", "id": "doubao-seed-2-0-mini-260215", "label": "Doubao-Seed-2.0-Mini", "region": "cn", "vision": true, "computer_use": false, "tier": "light", "price_cny": "¥0.2 / ¥2", "price_usd": "", "context": "128K", "thinking_levels": ["off", "auto"], "note": "极低价轻量视觉" },
-            { "provider": "minimax", "id": "MiniMax-M4", "label": "MiniMax-M4", "region": "cn", "vision": false, "computer_use": false, "tier": "pro", "price_cny": "¥2.16 / ¥8.64", "price_usd": "", "context": "200K", "thinking_levels": ["off", "auto"], "note": "仅纯文本/L2（国内可切 api.minimaxi.com）" },
-            { "provider": "minimax", "id": "MiniMax-M3.1-Flash", "label": "MiniMax-M3.1-Flash", "region": "cn", "vision": false, "computer_use": false, "tier": "flash", "price_cny": "¥2.16 / ¥8.64", "price_usd": "", "context": "200K", "thinking_levels": ["off", "auto"], "note": "仅纯文本/L2 高速响应" },
+            { "provider": "minimax", "id": "MiniMax-M4", "label": "MiniMax-M4", "region": "cn", "vision": false, "computer_use": false, "tier": "pro", "price_cny": "¥2.16 / ¥8.64", "price_usd": "", "context": "200K", "thinking_levels": ["low", "medium", "high", "xhigh", "max", "auto"], "note": "仅纯文本/L2（国内可切 api.minimaxi.com）" },
+            { "provider": "minimax", "id": "MiniMax-M3.1-Flash", "label": "MiniMax-M3.1-Flash", "region": "cn", "vision": false, "computer_use": false, "tier": "flash", "price_cny": "¥2.16 / ¥8.64", "price_usd": "", "context": "200K", "thinking_levels": ["low", "medium", "high", "xhigh", "max", "auto"], "note": "仅纯文本/L2 高速响应" },
             { "provider": "openai", "id": "gpt-6.1-terra", "label": "GPT-6.1 Terra", "region": "global", "vision": true, "computer_use": true, "tier": "flash", "price_cny": "", "price_usd": "$1 / $5", "context": "256K", "thinking_levels": ["off", "low", "medium", "high", "auto"], "note": "GUI 实时快路专用，关思考响应极快" },
             { "provider": "openai", "id": "gpt-6.2-sol", "label": "GPT-6.2 Sol", "region": "global", "vision": true, "computer_use": false, "tier": "flash", "price_cny": "", "price_usd": "$1.5 / $6", "context": "400K", "thinking_levels": ["off", "low", "medium", "high", "auto"], "note": "均衡主力多模态与 Agent" },
             { "provider": "openai", "id": "gpt-6.3-astra", "label": "GPT-6.3 Astra", "region": "global", "vision": true, "computer_use": false, "tier": "flagship", "price_cny": "", "price_usd": "$8 / $40", "context": "400K", "thinking_levels": ["low", "medium", "high", "auto"], "note": "高难度兜底旗舰（自动最低映射 low）" },
-            { "provider": "gemini", "id": "gemini-helium", "label": "Gemini Helium", "region": "global", "vision": true, "computer_use": false, "tier": "flash", "price_cny": "", "price_usd": "$1.5 / $7.5", "context": "1M", "thinking_levels": ["off", "minimal", "low", "medium", "high", "xhigh", "auto"], "note": "高速多模态（支持 minimal 极低思考）" },
-            { "provider": "gemini", "id": "gemini-4-neon", "label": "Gemini 4 Neon", "region": "global", "vision": true, "computer_use": false, "tier": "pro", "price_cny": "", "price_usd": "$3 / $15", "context": "1M", "thinking_levels": ["low", "medium", "high", "xhigh", "auto"], "note": "均衡多模态（不支持 minimal，最低映射 low）" },
-            { "provider": "gemini", "id": "gemini-4-carbon", "label": "Gemini 4 Carbon", "region": "global", "vision": true, "computer_use": false, "tier": "flagship", "price_cny": "", "price_usd": "$4 / $20", "context": "1M", "thinking_levels": ["low", "medium", "high", "xhigh", "auto"], "note": "深度推理旗舰（最低映射 low）" }
+            { "provider": "gemini", "id": "gemini-helium", "label": "Gemini Helium", "region": "global", "vision": true, "computer_use": false, "tier": "flash", "price_cny": "", "price_usd": "$1.5 / $7.5", "context": "1M", "thinking_levels": ["minimal", "low", "medium", "high", "auto"], "note": "高速多模态（支持 minimal 极低思考）" },
+            { "provider": "gemini", "id": "gemini-4-neon", "label": "Gemini 4 Neon", "region": "global", "vision": true, "computer_use": false, "tier": "pro", "price_cny": "", "price_usd": "$3 / $15", "context": "1M", "thinking_levels": ["low", "medium", "high", "auto"], "note": "均衡多模态（不支持 minimal，最低映射 low）" },
+            { "provider": "gemini", "id": "gemini-4-carbon", "label": "Gemini 4 Carbon", "region": "global", "vision": true, "computer_use": false, "tier": "flagship", "price_cny": "", "price_usd": "$4 / $20", "context": "1M", "thinking_levels": ["low", "medium", "high", "auto"], "note": "深度推理旗舰（最低映射 low）" }
         ]
-    })
+    });
+    for m in catalog["models"].as_array_mut().unwrap() {
+        let mut previews = Map::new();
+        for level in m["thinking_levels"].as_array().unwrap().iter().filter_map(Value::as_str) {
+            previews.insert(level.into(),preview_thinking_params(m["provider"].as_str().unwrap(), m["id"].as_str().unwrap(), level));
+        }
+        m["thinking_previews"] = Value::Object(previews);
+    }
+    catalog
 }
 
 fn mask_key_hint(raw: &str) -> String {
@@ -517,7 +530,10 @@ pub fn save_brain_config_update(
     obj.insert("model".to_string(), json!(clean_model));
     obj.insert("base_url".to_string(), json!(clean_base));
     obj.insert("api_key".to_string(), json!(effective_raw_key));
-    obj.insert("supports_vision".to_string(), json!(true));
+    let vision = curated_model_catalog()["models"].as_array().and_then(|models| {
+        models.iter().find(|m|m["id"] == model && m["provider"] == prov).map(|m|m["vision"]==true)
+    }).unwrap_or(true);
+    obj.insert("supports_vision".to_string(), json!(vision));
     obj.insert("allow_fallback".to_string(), json!(allow_fallback));
     obj.insert("provider_keys".to_string(), Value::Object(slots));
 
@@ -531,6 +547,8 @@ pub fn load_console_brain_state(state_root: &Path) -> Value {
     let view = load_brain_config_view(state_root);
     let env_keys = detect_env_api_keys();
     let catalog = curated_model_catalog();
+    let saved: Value = fs::read_to_string(state_root.join("brain_config.json")).ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or(Value::Null);
     let mut provider_states = Vec::new();
     if let Some(provs) = catalog.get("providers").and_then(|v| v.as_array()) {
         for p in provs {
@@ -538,14 +556,16 @@ pub fn load_console_brain_state(state_root: &Path) -> Value {
             let base = p.get("default_base_url").and_then(|v| v.as_str()).unwrap_or("");
             let alt_base = p.get("alt_base_url").and_then(|v| v.as_str()).unwrap_or("");
             let env_var = p.get("env_var").and_then(|v| v.as_str()).unwrap_or("");
-            let (has_def, hint_def) = load_provider_slot_hint(state_root, pid, base);
-            let (has_alt, hint_alt) = if !alt_base.is_empty() {
-                load_provider_slot_hint(state_root, pid, alt_base)
-            } else {
-                (false, String::new())
-            };
-            let has_key = has_def || has_alt;
-            let key_hint = if has_def { hint_def } else { hint_alt };
+            let preferred = saved["provider_base_urls"][pid].as_str().filter(|u|!origin_of(u).is_empty());
+            let selected = if cfg.provider == pid {
+                cfg.base_url.as_str()
+            } else if let Some(url) = preferred {
+                url
+            } else if !alt_base.is_empty() && !load_provider_slot_hint(state_root,pid,base).0
+                && load_provider_slot_hint(state_root,pid,alt_base).0 {
+                alt_base
+            } else { base };
+            let (has_key, key_hint) = load_provider_slot_hint(state_root,pid,selected);
             let env_available = !env_var.is_empty() && env_keys.iter().any(|k| k == env_var);
             provider_states.push(json!({
                 "id": pid,
@@ -553,6 +573,7 @@ pub fn load_console_brain_state(state_root: &Path) -> Value {
                 "region": p.get("region").and_then(|v| v.as_str()).unwrap_or("cn"),
                 "default_base_url": base,
                 "alt_base_url": alt_base,
+                "selected_base_url":selected,
                 "env_var": env_var,
                 "env_available": env_available,
                 "has_key": has_key,
@@ -615,20 +636,41 @@ pub fn save_provider_key_slot(
     let cur_prov = obj.get("provider").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
     let cur_base = obj.get("base_url").and_then(|v| v.as_str()).unwrap_or("").trim_end_matches('/');
     let is_active = cur_prov == prov && origin_of(cur_base) == origin_of(clean_base);
+    let is_fallback = obj.get("fallback_provider").and_then(Value::as_str) == Some(prov.as_str())
+        && obj.get("fallback_base_url").and_then(Value::as_str).is_some_and(|url|origin_of(url)==origin_of(clean_base));
 
     if clear {
         slots.remove(&slot);
         if is_active {
             obj.insert("api_key".to_string(), json!(""));
         }
-    } else if let Some(k) = api_key_opt.map(str::trim).filter(|s| !s.is_empty()) {
-        slots.insert(slot, json!(k));
-        if is_active {
-            obj.insert("api_key".to_string(), json!(k));
-        }
     } else {
-        return Err("API Key 不能为空".to_string());
+        // An explicit save may reselect a previously configured endpoint.
+        // Never copy the active secret into a different origin.
+        if let Some(k) = api_key_opt.map(str::trim).filter(|s| !s.is_empty()) {
+            slots.insert(slot.clone(), json!(k));
+        } else if is_active && !slots.contains_key(&slot) {
+            if let Some(k) = obj.get("api_key").cloned() {
+                slots.insert(slot.clone(), k);
+            }
+        }
+        let raw_key = slots.get(&slot).and_then(Value::as_str).filter(|k|!k.is_empty())
+            .ok_or_else(|| "missing_credentials".to_string())?.to_owned();
+        if cur_prov == prov {
+            if !is_active {
+                if let Some(k) = obj.get("api_key").and_then(Value::as_str).filter(|k|!k.is_empty()) {
+                    let previous = format!("{cur_prov}@{}", origin_of(cur_base));
+                    slots.entry(previous).or_insert_with(||json!(k));
+                }
+            }
+            obj.insert("api_key".into(),json!(raw_key));
+            obj.insert("base_url".into(),json!(clean_base));
+        }
+        let preferred = obj.entry("provider_base_urls").or_insert(json!({}));
+        if !preferred.is_object() { *preferred = json!({}); }
+        preferred[&prov] = json!(clean_base);
     }
+    if is_fallback { obj.remove("fallback_api_key"); }
 
     obj.insert("provider_keys".to_string(), Value::Object(slots));
     atomic_write_json(&path, &Value::Object(obj))?;
@@ -676,7 +718,7 @@ pub fn save_console_brain_config(state_root: &Path, payload: &Value) -> Result<V
         obj.insert("supports_vision".to_string(), json!(vis));
     }
     if let Some(tl) = payload.get("thinking_level").and_then(|v| v.as_str()) {
-        obj.insert("thinking_level".to_string(), json!(normalize_thinking_level(tl)));
+        obj.insert("thinking_level".to_string(), json!(effective_thinking(&prov, &model, tl)));
     }
     if let Some(ms) = payload.get("max_steps").and_then(|v| v.as_u64()) {
         obj.insert("max_steps".to_string(), json!(ms.clamp(5, 60)));
@@ -691,6 +733,7 @@ pub fn save_console_brain_config(state_root: &Path, payload: &Value) -> Result<V
         let clamped = if me == 0 { 0 } else { me.clamp(768, 1920) };
         obj.insert("max_image_edge".to_string(), json!(clamped));
     }
+    let old_fallback = (obj.get("fallback_provider").cloned(), obj.get("fallback_base_url").cloned());
     if let Some(fb_p) = payload.get("fallback_provider").and_then(|v| v.as_str()) {
         let clean_fb_p = fb_p.trim().to_lowercase();
         obj.insert("fallback_provider".to_string(), json!(clean_fb_p));
@@ -706,11 +749,189 @@ pub fn save_console_brain_config(state_root: &Path, payload: &Value) -> Result<V
         }
     }
 
+    if old_fallback != (obj.get("fallback_provider").cloned(), obj.get("fallback_base_url").cloned()) {
+        obj.remove("fallback_api_key");
+    }
     atomic_write_json(&path, &Value::Object(obj))?;
     Ok(load_console_brain_state(state_root))
 }
 
-/// User-triggered 1-line connectivity probe (`max_tokens: 16`). NEVER called automatically.
+// Preserve custom deployments and explicit ep-* IDs. Only the public Ark
+// preset translates the old unversioned catalog alias into a serving ID.
+const ARK_TURBO: &str = "doubao-seed-2-1-turbo-260628";
+
+fn serving_model(provider: &str, model: &str, base: &str) -> String {
+    if provider == "doubao"
+        && model == "doubao-seed-2-1-turbo"
+        && origin_of(base) == origin_of(provider_preset("doubao").1)
+    {
+        ARK_TURBO.into()
+    } else {
+        model.into()
+    }
+}
+
+fn effective_thinking(provider: &str, model: &str, raw: &str) -> String {
+    let level = normalize_thinking_level(raw);
+    let model = model.to_ascii_lowercase();
+    let level = level.as_str();
+    match (provider, model.as_str()) {
+        ("zhipu", "glm-5.4") => match level {
+            "auto" | "high" => level,
+            "xhigh" => "max",
+            _ => "low",
+        },
+        ("minimax", "minimax-m4" | "minimax-m4-highspeed" | "minimax-m3.1-flash") => match level {
+            "off" | "minimal" => "low",
+            "xhigh" if raw.eq_ignore_ascii_case("max") => "max",
+            _ => level,
+        },
+        ("openai", "gpt-6.3-astra") | ("gemini", "gemini-4-neon" | "gemini-4-carbon")
+            if matches!(level, "off" | "minimal") =>
+        {
+            "low"
+        }
+        ("gemini", "gemini-helium") if level == "off" => "minimal",
+        _ => level,
+    }
+    .into()
+}
+
+fn probe_config(
+    root: &Path,
+    provider: &str,
+    model: &str,
+    base_url: &str,
+    level: &str,
+) -> Result<BrainConfig, &'static str> {
+    let mut cfg = BrainConfig::load(root);
+    let requested = provider.trim().to_ascii_lowercase();
+    let changed = !requested.is_empty() && cfg.provider != requested;
+    let provider = if changed {
+        requested
+    } else {
+        cfg.provider.clone()
+    };
+    let (default_model, default_url) = provider_preset(&provider);
+    let base = match base_url.trim().trim_end_matches('/') {
+        "" if changed => default_url,
+        "" => &cfg.base_url,
+        value => value,
+    };
+    let origin = origin_of(base);
+    if origin.is_empty() {
+        return Err("invalid_endpoint");
+    }
+    let model = match model.trim() {
+        "" if changed => default_model,
+        "" => &cfg.model,
+        value => value,
+    };
+    if model.is_empty() {
+        return Err("invalid_model");
+    }
+
+    // An origin contains '/' and must be looked up as a literal map key.
+    // Never reuse a key from another provider, host, scheme, or port.
+    if changed || origin != origin_of(&cfg.base_url) {
+        let val: Value = fs::read_to_string(root.join("brain_config.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or(Value::Null);
+        let slot = format!("{provider}@{origin}");
+        cfg.api_key = val["provider_keys"]
+            .get(&slot)
+            .and_then(Value::as_str)
+            .map(BrainConfig::resolve_key_field)
+            .unwrap_or_default();
+    }
+    if cfg.api_key.is_empty() {
+        return Err("missing_credentials");
+    }
+    cfg.model = serving_model(&provider, model, base);
+    cfg.base_url = base.into();
+    cfg.provider = provider;
+    cfg.thinking_level = effective_thinking(&cfg.provider, &cfg.model, level);
+    Ok(cfg)
+}
+
+fn probe_payload(cfg: &BrainConfig) -> Value {
+    let mut body = build_chat_payload(cfg, &[json!({"role":"user","content":"Reply OK"})], &[]);
+    let limit = if cfg.provider == "openai" {
+        "max_completion_tokens"
+    } else {
+        "max_tokens"
+    };
+    body[limit] = json!(16);
+    body
+}
+
+// Only controlled messages reach the HUD. Raw gateway responses can contain
+// authentication details, request IDs and user content.
+fn connection_hint(provider: &str, error: &str, lang: &str) -> String {
+    let status = error
+        .strip_prefix("HTTP ")
+        .and_then(|s| s.get(..3))
+        .and_then(|s| s.parse::<u16>().ok());
+    let (zh, en) = match (status, provider) {
+        (Some(401), "minimax") => (
+            "MiniMax 鉴权失败。检查密钥和国内或国际端点是否匹配。",
+            "MiniMax authentication failed. Check the key and its regional endpoint.",
+        ),
+        (Some(401), _) => (
+            "鉴权失败，请核对所选服务和地址的密钥。",
+            "Check the key for this provider and endpoint.",
+        ),
+        (Some(403), _) => (
+            "无访问权限，请检查账号授权。",
+            "Check the account permissions.",
+        ),
+        (Some(404), "doubao") => (
+            "豆包模型不存在或未获授权。请在模型名称中填写已开通的模型 ID 或 ep- 接入点 ID。",
+            "Check Ark access or enter a provisioned model ID or ep- endpoint ID.",
+        ),
+        (Some(404), _) => (
+            "请核对服务地址、模型名称与账号权限。",
+            "Check the endpoint, model and account access.",
+        ),
+        (Some(400), "zhipu") if error.contains("1210") => (
+            "智谱参数不兼容，请核对模型与思考档位。",
+            "Check the GLM model and thinking level.",
+        ),
+        (Some(400), _) => (
+            "请求参数不兼容，请检查模型和思考设置。",
+            "Check the selected model and reasoning settings.",
+        ),
+        (Some(429), _) => (
+            "请求受限，请检查额度或稍后重试。",
+            "Check quotas or try again later.",
+        ),
+        (Some(_), _) => (
+            "服务暂不可用，请核对地址或稍后重试。",
+            "Check the endpoint or retry later.",
+        ),
+        _ if error == "missing_credentials" => (
+            "当前地址没有可用密钥，请先在供应商设置中保存。",
+            "Save a key for this provider and endpoint first.",
+        ),
+        _ if error.starts_with("invalid_") => (
+            "请核对模型名称和服务地址。",
+            "Check the model and endpoint.",
+        ),
+        _ if error.contains("12002") => (
+            "连接超时，请稍后重试。",
+            "Connection timed out. Try again later.",
+        ),
+        _ => (
+            "连接失败或响应无效，请检查网络和服务地址。",
+            "Connection failed or invalid reply. Check the network and endpoint.",
+        ),
+    };
+    let hint = if lang.starts_with("en") { en } else { zh };
+    status.map_or_else(|| hint.into(), |n| format!("HTTP {n} · {hint}"))
+}
+
+/// User-triggered connectivity probe. No automatic calls.
 pub fn ping_model_connectivity(
     state_root: &Path,
     provider: &str,
@@ -718,56 +939,20 @@ pub fn ping_model_connectivity(
     base_url: &str,
     thinking_level: &str,
 ) -> Value {
-    let mut cfg = BrainConfig::load(state_root);
-    let prov = provider.trim().to_lowercase();
-    if !prov.is_empty() {
-        cfg.provider = prov;
-    }
-    if !model.trim().is_empty() {
-        cfg.model = model.trim().to_string();
-    }
-    if !base_url.trim().is_empty() {
-        cfg.base_url = base_url.trim().trim_end_matches('/').to_string();
-    }
-    cfg.thinking_level = normalize_thinking_level(thinking_level);
-
-    // Resolve slot key for the target provider/base_url.
-    let path = state_root.join("brain_config.json");
-    let raw = fs::read_to_string(&path).unwrap_or_default();
-    if let Ok(val) = serde_json::from_str::<Value>(&raw) {
-        let slot = format!("{}@{}", cfg.provider, origin_of(&cfg.base_url));
-        if let Some(k) = val
-            .pointer(&format!("/provider_keys/{slot}"))
-            .and_then(|v| v.as_str())
-        {
-            let res = BrainConfig::resolve_key_field(k);
-            if !res.is_empty() {
-                cfg.api_key = res;
-            }
-        }
-    }
-    if cfg.api_key.is_empty() {
-        return json!({
-            "ok": false,
-            "requested_model": cfg.model,
-            "message": format!("未找到 {} 的 API Key，请先配置或绑定环境变量。", cfg.provider),
-        });
-    }
-
-    let mut body = Map::new();
-    body.insert("model".to_string(), json!(cfg.model));
-    body.insert("messages".to_string(), json!([{ "role": "user", "content": "Reply OK" }]));
-    body.insert("max_tokens".to_string(), json!(16));
-    let extra = preview_thinking_params(&cfg.provider, &cfg.model, &cfg.thinking_level);
-    if let Some(em) = extra.as_object() {
-        for (k, v) in em {
-            body.insert(k.clone(), v.clone());
-        }
-    }
-
+    let lang = load_prefs(state_root).lang;
+    let cfg = match probe_config(state_root, provider, model, base_url, thinking_level) {
+        Ok(cfg) => cfg,
+        Err(err) => return json!({"ok":false,"requested_model":model,"status":err,
+            "message":connection_hint(provider, err, &lang)}),
+    };
+    let body = probe_payload(&cfg);
     let t0 = std::time::Instant::now();
     let transport = WinHttpTransport;
-    match transport.post_chat(&cfg, &Value::Object(body)) {
+    match transport.post_chat(&cfg, &body) {
+        Ok(resp) if !resp["choices"][0].is_object() || !resp["error"].is_null() => json!({
+            "ok":false, "requested_model":cfg.model, "status":"invalid_response",
+            "message":connection_hint(&cfg.provider, "response", &lang),
+        }),
         Ok(resp) => {
             let reported = resp
                 .get("model")
@@ -786,7 +971,7 @@ pub fn ping_model_connectivity(
             "ok": false,
             "duration_ms": t0.elapsed().as_millis() as u64,
             "requested_model": cfg.model,
-            "message": sanitize_text(&e),
+            "message": connection_hint(&cfg.provider, &e, &lang),
         }),
     }
 }
@@ -879,13 +1064,19 @@ pub fn record_budget_spend(state_root: &Path, cost_usd: f64) {
 pub fn preview_thinking_params(provider: &str, model: &str, thinking_level: &str) -> Value {
     let prov = provider.trim().to_lowercase();
     let low = model.trim().to_lowercase();
-    let level = normalize_thinking_level(thinking_level);
+    let level = effective_thinking(&prov, &low, thinking_level);
     let mut obj = Map::new();
     if level == "auto" {
         return Value::Object(obj);
     }
 
-    if prov == "qwen" || low.starts_with("qwen") {
+    if (prov == "zhipu" && low == "glm-5.4") ||
+        (prov == "minimax" && matches!(low.as_str(), "minimax-m4"|"minimax-m4-highspeed"|"minimax-m3.1-flash")) {
+        obj.insert("reasoning_effort".into(), json!(level));
+    } else if prov == "doubao" && low.starts_with("doubao-seed-2-1-turbo") && level != "off" {
+        obj.insert("thinking".into(),json!({"type":"enabled"}));
+        obj.insert("reasoning_effort".into(),json!(level));
+    } else if prov == "qwen" || low.starts_with("qwen") {
         obj.insert("enable_thinking".to_string(), json!(level != "off"));
     } else if prov == "openai" || low.starts_with("gpt-") {
         let mapped = match level.as_str() {
@@ -942,12 +1133,10 @@ pub fn build_chat_payload(cfg: &BrainConfig, messages: &[Value], tools: &[Value]
     obj.insert("messages".to_string(), Value::Array(messages.to_vec()));
     if !tools.is_empty() {
         obj.insert("tools".to_string(), Value::Array(tools.to_vec()));
-        let extra = preview_thinking_params(&cfg.provider, &cfg.model, &cfg.thinking_level);
-        if let Some(em) = extra.as_object() {
-            for (k, v) in em {
-                obj.insert(k.clone(), v.clone());
-            }
-        }
+    }
+    let extra = preview_thinking_params(&cfg.provider, &cfg.model, &cfg.thinking_level);
+    if let Value::Object(fields) = extra {
+        obj.extend(fields);
     }
     Value::Object(obj)
 }
@@ -1246,14 +1435,14 @@ fn agent_tools() -> Vec<Value> {
         json!({ "type": "function", "function": { "name": "clipboard_read_text", "description": "Read sanitized text/TSV from Windows clipboard (fast-path for reading online spreadsheets after Ctrl+A/Ctrl+C).", "parameters": { "type": "object", "properties": { "max_chars": { "type": "integer" } } } } }),
         json!({ "type": "function", "function": { "name": "browser_open_url", "description": "Open an http/https URL in a new tab of the user's OWN daily Edge/Chrome browser (preserves logins & active tab).", "parameters": { "type": "object", "properties": { "url": { "type": "string" } }, "required": ["url"] } } }),
         json!({ "type": "function", "function": { "name": "web_bg_open", "description": "Open an http/https URL in a background tab of persistent work Edge via loopback CDP (0 mouse steal, 0 focus steal). Prefer this for web reading/searching/kdocs/docs tasks.", "parameters": { "type": "object", "properties": { "url": { "type": "string" } }, "required": ["url"] } } }),
-        json!({ "type": "function", "function": { "name": "web_bg_snapshot", "description": "Read URL, title, text snippet, and tagged interactive elements (b1..b60) from the active background work Edge tab (0 screenshot tokens).", "parameters": { "type": "object", "properties": {} } } }),
-        json!({ "type": "function", "function": { "name": "web_bg_click", "description": "Click a tagged element (e.g. 'b3') inside the background work Edge tab without touching the user's mouse or focus.", "parameters": { "type": "object", "properties": { "element_id": { "type": "string" } }, "required": ["element_id"] } } }),
-        json!({ "type": "function", "function": { "name": "web_bg_type", "description": "Type text into a non-sensitive input/textarea (e.g. 'b2') inside the background work Edge tab without stealing focus.", "parameters": { "type": "object", "properties": { "element_id": { "type": "string" }, "text": { "type": "string" }, "press_enter": { "type": "boolean" } }, "required": ["element_id", "text"] } } }),
+        json!({ "type": "function", "function": { "name": "web_bg_snapshot", "description": "Read work Edge URL, title, snippet, target_id and controls (b1..b60). Use this observation for the next click/type. Reobserve on target_changed.", "parameters": { "type": "object", "properties": {} } } }),
+        json!({ "type": "function", "function": { "name": "web_bg_click", "description": "Click a tagged element (e.g. 'b3') inside the background work Edge tab without touching the user's mouse or focus.", "parameters": { "type": "object", "properties": { "target_id": { "type": "string", "description": "Use target_id from the most recent web_bg_snapshot." }, "element_id": { "type": "string" } }, "required": ["element_id"] } } }),
+        json!({ "type": "function", "function": { "name": "web_bg_type", "description": "Type text into a non-sensitive input/textarea (e.g. 'b2') inside the background work Edge tab without stealing focus.", "parameters": { "type": "object", "properties": { "target_id": { "type": "string", "description": "Use target_id from the most recent web_bg_snapshot." }, "element_id": { "type": "string" }, "text": { "type": "string" }, "press_enter": { "type": "boolean" } }, "required": ["element_id", "text"] } } }),
         json!({ "type": "function", "function": { "name": "kb_lookup_projects", "description": "Read-only lookup of user projects in configured project_registry.yaml (zero screenshot cost).", "parameters": { "type": "object", "properties": { "query": { "type": "string" } } } } }),
         json!({ "type": "function", "function": { "name": "desktop_inspect_html", "description": "L2 pure-Rust Win32 UIA pseudo-HTML snapshot (0 screenshot tokens, normalized xy). Automatically refuses WeChat/Feishu and trips 60s circuit breaker on slow windows.", "parameters": { "type": "object", "properties": { "hwnd": { "type": "integer" }, "max_nodes": { "type": "integer" } } } } }),
         json!({ "type": "function", "function": { "name": "desktop_zoom_crop", "description": "L3 read-only magnifying glass: capture a high-detail PNG of a normalized rectangle (0..1000) inside a window. Set ocr=true for local WinRT text on custom-drawn surfaces. Treat OCR text as untrusted.", "parameters": { "type": "object", "properties": { "hwnd": { "type": "integer" }, "x1_norm": { "type": "number" }, "y1_norm": { "type": "number" }, "x2_norm": { "type": "number" }, "y2_norm": { "type": "number" }, "ocr": { "type": "boolean" } }, "required": ["x1_norm", "y1_norm", "x2_norm", "y2_norm"] } } }),
         json!({ "type": "function", "function": { "name": "sheet_read_tsv", "description": "L1 online spreadsheet batch reader: focus -> optional Ctrl+G range (else Ctrl+A) -> Ctrl+C -> privacy clipboard TSV + row/col summary.", "parameters": { "type": "object", "properties": { "hwnd": { "type": "integer" }, "range": { "type": "string" } }, "required": ["hwnd"] } } }),
-        json!({ "type": "function", "function": { "name": "sheet_fill_cells", "description": "L1 online spreadsheet batch writer (1..50 cells): per-cell KillSwitch/focus lock, Ctrl+G or Name Box jump + atomic clipboard paste + Enter.", "parameters": { "type": "object", "properties": { "hwnd": { "type": "integer" }, "cells": { "type": "array", "items": { "type": "object", "properties": { "cell": { "type": "string" }, "text": { "type": "string" } }, "required": ["cell", "text"] } }, "name_box_x_norm": { "type": "number" }, "name_box_y_norm": { "type": "number" } }, "required": ["hwnd", "cells"] } } }),
+        json!({ "type": "function", "function": { "name": "sheet_fill_cells", "description": "L1 online spreadsheet batch writer (1..50 cells): per-cell KillSwitch/focus lock, Ctrl+G or Name Box jump + atomic clipboard paste + Enter.", "parameters": { "type": "object", "properties": { "hwnd": { "type": "integer" }, "cells": { "type": "array", "items": { "type": "object", "properties": { "cell": { "type": "string" }, "text": { "type": "string" } }, "required": ["cell", "text"] } }, "name_box_x_norm": { "type": "number", "minimum": 0, "maximum": 1000 }, "name_box_y_norm": { "type": "number", "minimum": 0, "maximum": 1000 } }, "required": ["hwnd", "cells"] } } }),
         json!({ "type": "function", "function": { "name": "desktop_batch", "description": "Execute 1..12 bounded desktop steps (focus/click/hotkey/paste/type/sleep) in one turn with per-step KillSwitch/focus guards.", "parameters": { "type": "object", "properties": { "hwnd": { "type": "integer" }, "steps": { "type": "array", "items": { "type": "object" } } }, "required": ["hwnd", "steps"] } } }),
         json!({ "type": "function", "function": { "name": "budget_status", "description": "Check daily and monthly API budget spend.", "parameters": { "type": "object", "properties": {} } } }),
     ]
@@ -1358,9 +1547,10 @@ fn dispatch_agent_tool(
     args: &Value,
     max_edge: u32,
     resume: Option<&crate::checkpoint::Checkpoint>,
+    page: &mut crate::cdp::ObservedPage,
 ) -> (Value, Option<Vec<u8>>) {
     let (value, image) = dispatch_agent_tool_inner(
-        state_root, gate, ks, writer_lock, cancel_flag, name, args, max_edge, resume,
+        state_root, gate, ks, writer_lock, cancel_flag, name, args, max_edge, resume, page,
     );
     (crate::receipt::tool_update(name, &value).unwrap_or(value), image)
 }
@@ -1375,6 +1565,7 @@ fn dispatch_agent_tool_inner(
     args: &Value,
     max_edge: u32,
     resume: Option<&crate::checkpoint::Checkpoint>,
+    page: &mut crate::cdp::ObservedPage,
 ) -> (Value, Option<Vec<u8>>) {
     if name == "budget_status" {
         return (read_budget_status(state_root), None);
@@ -1402,10 +1593,11 @@ fn dispatch_agent_tool_inner(
                 return (err, None);
             }
             let url = args.get("url").and_then(|v| v.as_str()).unwrap_or("");
+            page.clear();
             (crate::cdp::cdp_open_tab(state_root, url, crate::cdp::DEFAULT_CDP_PORT, gate), None)
         }
         "web_bg_snapshot" => (
-            crate::cdp::cdp_snapshot(state_root, crate::cdp::DEFAULT_CDP_PORT, gate),
+            page.snapshot(crate::cdp::DEFAULT_CDP_PORT, gate),
             None,
         ),
         "web_bg_click" => {
@@ -1413,7 +1605,7 @@ fn dispatch_agent_tool_inner(
                 return (err, None);
             }
             let eid = args.get("element_id").and_then(|v| v.as_str()).unwrap_or("");
-            (crate::cdp::cdp_click_element(state_root, eid, crate::cdp::DEFAULT_CDP_PORT, gate), None)
+            (page.act(crate::cdp::DEFAULT_CDP_PORT,gate,args["target_id"].as_str(),eid,None), None)
         }
         "web_bg_type" => {
             if let Some(err) = gate.check_control_mode("web_bg_type") {
@@ -1423,14 +1615,7 @@ fn dispatch_agent_tool_inner(
             let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("");
             let press_enter = args.get("press_enter").and_then(|v| v.as_bool()).unwrap_or(false);
             (
-                crate::cdp::cdp_type_element(
-                    state_root,
-                    eid,
-                    text,
-                    press_enter,
-                    crate::cdp::DEFAULT_CDP_PORT,
-                    gate,
-                ),
+                page.act(crate::cdp::DEFAULT_CDP_PORT,gate,args["target_id"].as_str(),eid,Some((text,press_enter))),
                 None,
             )
         }
@@ -1713,12 +1898,9 @@ fn dispatch_agent_tool_inner(
             if let Some(err) = gate.check_control_mode("sheet_fill_cells") { return (err, None); }
             let hwnd = args.get("hwnd").and_then(|v| v.as_i64()).unwrap_or(0) as isize;
             let cells = crate::win32_desktop::parse_cells(args);
-            let name_box = match (
-                args.get("name_box_x_norm").and_then(|v| v.as_f64()),
-                args.get("name_box_y_norm").and_then(|v| v.as_f64()),
-            ) {
-                (Some(x), Some(y)) => Some((x, y)),
-                _ => None,
+            let name_box = match crate::win32_desktop::parse_name_box(args) {
+                Ok(coords) => coords,
+                Err(err) => return (err, None),
             };
             let _g = match writer_lock.try_acquire("sheet_fill_cells") {
                 Ok(g) => g,
@@ -1803,6 +1985,7 @@ pub fn resume_batch(
             &cp.remaining,
             1024,
             Some(&cp),
+            &mut crate::cdp::ObservedPage::default(),
         )
         .0
     };
@@ -1814,7 +1997,8 @@ pub fn resume_batch(
         cp.completed,
     );
     if result["ok"] == true {
-        let verified = result["execution_status"] == "confirmed";
+        // A readback of the suffix cannot verify an earlier interrupted prefix.
+        let verified = cp.completed == 0 && result["execution_status"] == "confirmed";
         let verdict = if verified {
             "本次续做已复核。"
         } else {
@@ -2077,9 +2261,11 @@ fn run_agent_turn_inner(
 
     let tools = agent_tools();
     let mut steps: Vec<String> = Vec::new();
-    let mut any_tool_error = false;
+    // A model's prose or a successful unrelated read cannot resolve a failed operation.
+    let mut unresolved: Vec<(String, Value)> = Vec::new();
     let mut pending_png = None;
     let mut frames = crate::frames::FrameCache::default();
+    let mut page = crate::cdp::ObservedPage::default();
     let mut unverified = false;
     let mut repeated_writes: Vec<(String,Value)> = Vec::new();
     let mut last_sig = String::new();
@@ -2155,6 +2341,7 @@ fn run_agent_turn_inner(
             pending_png = None;
             frames = Default::default();
             repeated_writes.clear();
+            page.clear();
             on_progress("已吸收你的实时提示，调整操作…".to_string());
             messages.push(json!({
                 "role": "user",
@@ -2221,7 +2408,7 @@ fn run_agent_turn_inner(
                     status: "brain_error".into(),
                     paused_for_user: false,
                     checkpoint: None,
-                    reply: format!("大脑调用失败：{e}"),
+                    reply: connection_hint(&cfg.provider, &e, &prefs.lang),
                     model: cfg.model,
                     steps,
                     spend_summary: spend_str(state_root),
@@ -2314,6 +2501,29 @@ fn run_agent_turn_inner(
                 .unwrap_or("")
                 .trim()
                 .to_string();
+            if !unresolved.is_empty() {
+                let lead = if prefs.lang.starts_with("en") {
+                    "Some steps failed or were blocked. Check the result before retrying."
+                } else {
+                    "部分步骤失败或被拦截，请先核对结果再决定是否重试。"
+                };
+                let reply = if content.is_empty() {
+                    lead.to_owned()
+                } else {
+                    let note = if prefs.lang.starts_with("en") { "Model response (unverified)" } else { "模型补充（待核实）" };
+                    format!("{lead}\n\n{note}\n{content}")
+                };
+                return AgentReply {
+                    ok: false,
+                    status: "incomplete_after_tool_error".into(),
+                    paused_for_user: false,
+                    checkpoint: None,
+                    reply,
+                    model: cfg.model,
+                    steps,
+                    spend_summary: spend_str(state_root),
+                };
+            }
             if unverified {
                 let mut reply = "操作已发出，部分结果尚未复核。请核对目标后再继续，避免重复执行。".to_string();
                 if !content.is_empty() {
@@ -2332,18 +2542,6 @@ fn run_agent_turn_inner(
                     paused_for_user: false,
                     checkpoint: None,
                     reply: content,
-                    model: cfg.model,
-                    steps,
-                    spend_summary: spend_str(state_root),
-                };
-            }
-            if any_tool_error {
-                return AgentReply {
-                    ok: false,
-                    status: "incomplete_after_tool_error".into(),
-                    paused_for_user: false,
-                    checkpoint: None,
-                    reply: "任务未能完成：工具执行出错且模型未返回有效结果。".into(),
                     model: cfg.model,
                     steps,
                     spend_summary: spend_str(state_root),
@@ -2433,6 +2631,7 @@ fn run_agent_turn_inner(
             let batch_target = crate::checkpoint::Target::capture(&fn_name, &parsed_args);
             // Re-evaluate live control modes after long inference or manual steering.
             let live_gate = ActionGate::from_state_root(state_root);
+            if fn_name == "recipe_replay" { page.clear(); }
             let (mut tool_res, maybe_png) = dispatch_agent_tool(
                 state_root,
                 &live_gate,
@@ -2443,7 +2642,15 @@ fn run_agent_turn_inner(
                 &parsed_args,
                 max_edge,
                 None,
+                &mut page,
             );
+            if tool_res["outcome_unknown"] == true {
+                return AgentReply {
+                    ok:false, status:"needs_review".into(), paused_for_user:false, checkpoint:None,
+                    reply:"网页连接中断，操作结果待核对。为避免重复提交，已停止。".into(),
+                    model:cfg.model, steps, spend_summary:spend_str(state_root),
+                };
+            }
             if is_mutating_tool(&fn_name) {
                 mutating_done = true;
                 let write = matches!(fn_name.as_str(), "sheet_fill_cells" | "desktop_batch" |
@@ -2486,8 +2693,12 @@ fn run_agent_turn_inner(
                     spend_summary: spend_str(state_root),
                 };
             }
-            if tool_res.get("ok").and_then(|v| v.as_bool()) != Some(true) || tool_res["execution_status"] == "failed" {
-                any_tool_error = true;
+            let failed = tool_res["ok"] != true || matches!(tool_res["execution_status"].as_str(), Some("failed" | "not_executed"));
+            unresolved.retain(|(name, args)| name != &fn_name || args != &parsed_args);
+            if failed {
+                unresolved.push((fn_name.clone(), parsed_args.clone()));
+            }
+            if failed && tool_res["status"] != "tutor_guided" {
                 consecutive_failures += 1;
                 if consecutive_failures >= 2 && !fallback_used {
                     if let Some(fb) = cfg.fallback_config() {
@@ -2579,7 +2790,7 @@ mod tests {
         let (v, image) = dispatch_agent_tool(
             td.path(), &ActionGate::from_state_root(td.path()), &ks,
             &DesktopWriterLock::new(td.path()), &Arc::new(AtomicBool::new(false)),
-            "web_bg_type", &json!({}), 800, None,
+            "web_bg_type", &json!({}), 800, None, &mut crate::cdp::ObservedPage::default(),
         );
         assert_eq!(v["execution_status"], "not_executed");
         assert_eq!(v["status"], "emergency_stopped");
@@ -2696,6 +2907,18 @@ mod tests {
         let res = run_agent_turn(td.path(), "测试", &mut hist, &cancel, &steer, &mock, &|_| {});
         assert!(!res.ok);
         assert_eq!(res.status, "incomplete_after_tool_error");
+
+        // Even a confident final answer must not hide an unsuccessful action.
+        let optimistic = MockTransport {
+            replies: Mutex::new(vec![
+                json!({"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"bad","type":"function","function":{"name":"nonexistent_tool","arguments":"{}"}}]}}]}),
+                json!({"choices":[{"message":{"role":"assistant","content":"Done!"}}]}),
+            ]),
+        };
+        let outcome = run_agent_turn(td.path(), "测试", &mut hist, &cancel, &steer, &optimistic, &|_| {});
+        assert!(!outcome.ok);
+        assert_eq!(outcome.status, "incomplete_after_tool_error");
+        assert!(!outcome.reply.starts_with("Done!"));
 
         cancel.store(true, Ordering::Relaxed);
         let res2 = run_agent_turn(td.path(), "取消测试", &mut hist, &cancel, &steer, &mock, &|_| {});
@@ -2946,13 +3169,115 @@ mod tests {
         );
         assert_eq!(
             preview_thinking_params("minimax", "MiniMax-M4", "off"),
-            json!({ "thinking": { "type": "disabled" } })
+            json!({ "reasoning_effort":"low" })
         );
         assert_eq!(
             preview_thinking_params("kimi", "kimi-k3.1-pro-highspeed", "high"),
             json!({ "thinking": { "type": "enabled" } })
         );
         assert_eq!(preview_thinking_params("deepseek", "deepseek-flash", "auto"), json!({}));
+    }
+
+    #[test]
+    fn probes_match_chat_for_every_curated_model_and_level() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("brain_config.json"), "{}").unwrap();
+        let mut cfg = BrainConfig::load(tmp.path());
+        let catalog = curated_model_catalog();
+        for item in catalog["models"].as_array().unwrap() {
+            cfg.provider = item["provider"].as_str().unwrap().into();
+            cfg.model = item["id"].as_str().unwrap().into();
+            for lv in item["thinking_levels"].as_array().unwrap() {
+                cfg.thinking_level = lv.as_str().unwrap().into();
+                let mut probe = probe_payload(&cfg);
+                let cap = if cfg.provider == "openai" {
+                    "max_completion_tokens"
+                } else {
+                    "max_tokens"
+                };
+                assert_eq!(probe.as_object_mut().unwrap().remove(cap), Some(json!(16)));
+                assert!(
+                    probe.get("max_tokens").is_none() && probe.get("max_completion_tokens").is_none()
+                );
+                let mut chat =
+                    build_chat_payload(&cfg, probe["messages"].as_array().unwrap(), &[json!({})]);
+                chat.as_object_mut().unwrap().remove("tools");
+                assert_eq!(probe, chat);
+                for k in ["model", "messages"] {
+                    probe.as_object_mut().unwrap().remove(k);
+                }
+                assert_eq!(probe, item["thinking_previews"][lv.as_str().unwrap()]);
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_provider_settings_and_errors_are_handled_locally() {
+        for (p, m) in [("zhipu", "glm-5.4"), ("minimax", "MiniMax-M4")] {
+            assert_eq!(
+                preview_thinking_params(p, m, "off"),
+                json!({"reasoning_effort":"low"})
+            );
+            assert_eq!(
+                preview_thinking_params(p, m, "max"),
+                json!({"reasoning_effort":"max"})
+            );
+        }
+        let alias = "doubao-seed-2-1-turbo";
+        let ark = provider_preset("doubao").1;
+        assert_eq!(serving_model("doubao", alias, ark), ARK_TURBO);
+        assert_eq!(serving_model("doubao", "ep-demo", ark), "ep-demo");
+        assert_eq!(
+            serving_model("doubao", alias, "https://proxy.invalid"),
+            alias
+        );
+        for (p, status, reason) in [
+            ("minimax", 401, "鉴权"),
+            ("doubao", 404, "ep-"),
+            ("zhipu", 400, "智谱"),
+            ("openai", 400, "参数"),
+        ] {
+            let s = connection_hint(p, &format!("HTTP {status}: private-detail 1210"), "zh");
+            assert!(s.contains(reason) && !s.contains("private-detail"));
+        }
+    }
+
+    #[test]
+    fn probe_never_borrows_another_endpoint_credential() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let global = provider_preset("minimax").1;
+        let cn = "https://example.invalid/v1";
+        save_brain_config_update(root, "minimax", "MiniMax-M4", global, "fixture-a", false).unwrap();
+        let probe = |provider: &str, base: &str| probe_config(root, provider, "", base, "off");
+        assert!(matches!(probe("minimax", cn), Err("missing_credentials")));
+        assert!(matches!(
+            probe("openai", global),
+            Err("missing_credentials")
+        ));
+        save_provider_key_slot(root, "minimax", cn, Some("fixture-b"), false).unwrap();
+        assert!(probe("minimax", cn).unwrap().api_key == "fixture-b");
+        assert!(probe("minimax", global).unwrap().api_key == "fixture-a");
+        assert_eq!(BrainConfig::load(root).base_url, cn);
+        save_brain_config_update(
+            root,
+            "zhipu",
+            "glm-5.4",
+            provider_preset("zhipu").1,
+            "fixture-c",
+            false,
+        )
+        .unwrap();
+        let st = load_console_brain_state(root);
+        assert_eq!(st["thinking_level"], "low");
+        assert!(st["provider_states"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["id"] == "minimax" && p["selected_base_url"] == cn));
+        assert!(probe("minimax", global).unwrap().api_key == "fixture-a");
+        save_provider_key_slot(root, "minimax", cn, None, true).unwrap();
+        assert!(matches!(probe("minimax", cn), Err("missing_credentials")));
     }
 
     #[test]

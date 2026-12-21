@@ -2,16 +2,16 @@
 $ErrorActionPreference = 'Stop'
 $manifest = Join-Path $PSScriptRoot '..\rust\Cargo.toml'
 $groups = [ordered]@{
-    '01-work-edge' = @('cdp::tests::doctor_recognizes_only_a_local_edge_browser_endpoint', 'cdp::tests::framed_cdp_response_ends_before_keepalive_and_rejects_short_data')
-    '02-settings' = @('console::tests::console_server_serves_auth_state_and_rejects_unauth', 'state::tests::prefs_patch_preserves_unknown_keys_and_clamps')
+    '01-work-edge' = @('cdp::unbound_actions_do_not_retarget_an_unrelated_tab', 'cdp::tests::doctor_recognizes_only_a_local_edge_browser_endpoint', 'cdp::tests::framed_cdp_response_ends_before_keepalive_and_rejects_short_data')
+    '02-settings' = @('brain::tests::probes_match_chat_for_every_curated_model_and_level','brain::tests::legacy_provider_settings_and_errors_are_handled_locally','brain::tests::probe_never_borrows_another_endpoint_credential', 'console::tests::console_server_serves_auth_state_and_rejects_unauth', 'state::tests::prefs_patch_preserves_unknown_keys_and_clamps')
     '03-wechat-feishu' = @('uia_html::tests::uia_hard_excludes_wechat_and_feishu', 'safety::tests::action_gate_enforces_wechat_modes_and_redlines')
     '04-permission' = @('mcp::tests::mcp_gates_have_receipts_before_any_input_or_cdp_connection', 'safety::tests::desktop_writer_lock_blocks_contender', 'uia_html::tests::password_is_geometry_only_even_with_a_provider_supplied_name')
-    '05-live-interruption' = @('brain::tests::loopback_sse_reports_progress_before_final_chunk','sse::tests::split_utf8_and_tool_arguments_only_dispatch_at_done','sse::tests::truncated_or_bad_tool_stream_is_never_actionable','brain::tests::live_steering_injects_user_hint_and_skips_stale_tool_calls','hud::tests::stale_voice_cannot_submit_or_cancel_a_new_turn')
+    '05-live-interruption' = @('voice::tests::silence_tap_cancel_and_normal_speech_are_distinct', 'voice::tests::friendly_voice_errors_hide_raw_responses', 'brain::tests::loopback_sse_reports_progress_before_final_chunk','sse::tests::split_utf8_and_tool_arguments_only_dispatch_at_done','sse::tests::truncated_or_bad_tool_stream_is_never_actionable','brain::tests::live_steering_injects_user_hint_and_skips_stale_tool_calls','hud::tests::stale_voice_cannot_submit_or_cancel_a_new_turn')
     '06-replay' = @('brain::tests::local_recipe_command_bypasses_model_and_history','recipe::tests::legacy_template_stays_on_origin_and_cannot_escape_the_store','recipe::tests::stop_between_recipe_steps_keeps_count_without_replay')
-    '07-sheet-copy' = @('win32_desktop::malformed_cell_does_not_shift_resume_indices','win32_desktop::tests::stale_or_racing_copy_never_returns_old_text','win32_desktop::tests::dense_and_sparse_readback_avoid_neighbour_disclosure')
+    '07-sheet-copy' = @('win32_desktop::document_and_clipboard_changes_invalidate_a_paste', 'win32_desktop::malformed_cell_does_not_shift_resume_indices','win32_desktop::tests::stale_or_racing_copy_never_returns_old_text','win32_desktop::tests::dense_and_sparse_readback_avoid_neighbour_disclosure')
     '08-batch-resume' = @('checkpoint::tests::two_pauses_consume_only_the_remaining_suffix','checkpoint::tests::nested_interrupts_never_replay_an_uncertain_step')
-    '09-hud-dpi' = @('hud::tests::native_edit_is_the_only_background_in_its_exact_rect','hud::tests::send_btn_circle_is_concentric_and_render_pill_smooth')
-    '10-visual-feedback' = @('ocr::synthetic_crop_has_bounded_local_result','frames::tests::unchanged_crop_and_window_switch','win32_desktop::tests::roi_diff_detects_local_mark_and_ignores_banner','receipt::tests::evidence_is_specific_to_the_action')
+    '09-hud-dpi' = @('hud::one_hud_per_state_directory_with_clean_reopen', 'hud::hud_negative_monitor_coordinates_and_dpi_changes', 'hud::tests::native_edit_is_the_only_background_in_its_exact_rect','hud::tests::send_btn_circle_is_concentric_and_render_pill_smooth')
+    '10-visual-feedback' = @('brain::tests::agent_turn_handles_tool_error_honestly_and_cancel', 'ocr::synthetic_crop_has_bounded_local_result','frames::tests::unchanged_crop_and_window_switch','win32_desktop::tests::roi_diff_detects_local_mark_and_ignores_banner','receipt::tests::evidence_is_specific_to_the_action')
 }
 $build = & cargo test --manifest-path $manifest --offline --no-run --message-format=json
 if ($LASTEXITCODE -ne 0) { throw 'Offline test compilation failed.' }

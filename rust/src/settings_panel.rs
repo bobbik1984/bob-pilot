@@ -25,8 +25,7 @@ pub struct PanelOpenSnapshot {
     pub orb_hwnd_raw: isize,
     pub anchor_x: i32,
     pub anchor_y: i32,
-    pub screen_w: i32,
-    pub screen_h: i32,
+    pub work_area: (i32, i32, i32, i32),
     pub scale: f32,
     pub dark_mode: bool,
     pub control_mode: String,
@@ -822,8 +821,9 @@ mod win32_menu {
         let model_label = format!("{model} · {tl}");
         let layout = compute_menu_layout(snap.scale, snap.paused_task_present);
 
-        let x = snap.anchor_x.min(snap.screen_w - layout.width - 8).max(8);
-        let y = snap.anchor_y.min(snap.screen_h - layout.height - 8).max(8);
+        let (left, top, right, bottom) = snap.work_area;
+        let x = snap.anchor_x.min(right - layout.width - 8).max(left + 8);
+        let y = snap.anchor_y.min(bottom - layout.height - 8).max(top + 8);
 
         unsafe {
             let cls = wide("BobPilotContextMenuRs");

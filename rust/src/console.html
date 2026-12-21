@@ -289,9 +289,9 @@ tr:hover td { background: var(--bg-secondary); }
     <div class="card">
       <div class="card-title"><span>思考深度与高级选项</span></div>
       <div class="field">
-        <label>思考深度（日常操作建议「关闭（最快）」）</label>
+        <label>思考深度</label>
         <div class="seg-row" id="thinkingSegs"></div>
-        <div style="margin-top:6px;font-size:12px;color:var(--text-tertiary)">高亮为当前模型直接支持的档位；不支持极低档的模型会自动切换为「轻度」。</div>
+        <div style="margin-top:6px;font-size:12px;color:var(--text-tertiary)"><span id="thinkingHelp"></span></div>
       </div>
       <details style="margin-top:12px">
         <summary style="cursor:pointer;font-size:12px;color:var(--text-secondary);user-select:none">查看接口原始参数（进阶）</summary>
@@ -427,8 +427,7 @@ tr:hover td { background: var(--bg-secondary); }
 const TOKEN = window.__BP_TOKEN__ || "";
 let STATE = null;
 let CUR_FILTER = "all";
-const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "auto"];
-const THINKING_LABELS = { off: "关闭（最快）", minimal: "极简", low: "轻度", medium: "适中", high: "深度", xhigh: "极致", auto: "自动" };
+const THINKING_LABELS = { off: "关闭（最快）", minimal: "极简", low: "轻度", medium: "适中", high: "深度", xhigh: "极致", max: "Max", auto: "自动" };
 
 function esc(s) { return String(s ?? "").replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function toast(msg) {
@@ -446,26 +445,20 @@ async function api(path, method = "GET", body = null) {
   return d;
 }
 
-function previewParams(prov, model, level) {
-  const p = (prov || "").toLowerCase(), m = (model || "").toLowerCase();
-  if (level === "auto") return {};
-  if (p === "qwen" || m.startsWith("qwen")) return { enable_thinking: level !== "off" };
-  if (p === "openai" || m.startsWith("gpt-")) {
-    const eff = (level === "off" || level === "minimal") ? (m.includes("astra") ? "low" : "none") : (level === "xhigh" ? "high" : level);
-    return { reasoning_effort: eff };
-  }
-  if (p === "gemini" || m.startsWith("gemini")) {
-    const minOk = m.includes("helium");
-    const eff = (level === "off" || level === "minimal") ? (minOk ? "minimal" : "low") : (level === "xhigh" ? "high" : level);
-    return { reasoning_effort: eff };
-  }
-  if (p === "deepseek" || m.includes("deepseek")) {
-    if (level === "off") return { thinking: { type: "disabled" } };
-    const o = { thinking: { type: "enabled" } };
-    if (m.includes("v4-pro")) o.reasoning_effort = level === "xhigh" ? "max" : level;
-    return o;
-  }
-  return { thinking: { type: level === "off" ? "disabled" : "enabled" } };
+const labels = {
+  zh: {levels:"只显示当前模型支持的档位。", region:"切换国内 / 国际端点", resave:"请选择与密钥匹配的端点并保存。", missing:"当前端点未配置密钥。",saved:"已保存端点和凭据设置。",custom:"自定义模型按服务端默认设置。"},
+  en: {levels:"Only supported levels are shown.", region:"Switch CN / global", resave:"Choose the endpoint for this key and save.", missing:"No key for this endpoint.",saved:"Endpoint and credential preferences saved.",custom:"Custom deployments use the service default."}
+};
+const uiText = key => labels[STATE?.prefs?.lang?.startsWith("en") ? "en" : "zh"][key];
+let probeSerial = 0;
+function clearProbe() {
+  probeSerial++;
+  document.getElementById("pingResult").textContent = "";
+  document.getElementById("pingBtn").disabled = false;
+}
+function chosenBase(id) {
+  const p = STATE.brain.provider_states.find(p => p.id === id);
+  return p?.selected_base_url || p?.default_base_url || "";
 }
 
 function findModelMeta(modelId) {
@@ -478,6 +471,7 @@ function renderAll() {
   document.documentElement.setAttribute("data-theme", theme);
   document.getElementById("verTag").textContent = "v" + (STATE.version || "0.2.0") + " · 高级设置";
 
+  clearProbe();
   const b = STATE.brain;
   document.getElementById("heroModel").textContent = b.model || "-";
   document.getElementById("heroProvider").textContent = b.provider || "-";
@@ -493,7 +487,7 @@ function renderAll() {
   const pGrid = document.getElementById("providerGrid");
   pGrid.innerHTML = (b.provider_states || []).map(p => {
     const envBtn = p.env_available ? `<button class="btn sm" data-bind-env="${esc(p.id)}" data-env="${esc(p.env_var)}" data-url="${esc(p.default_base_url)}">绑定 env:${esc(p.env_var)}</button>` : "";
-    const altBtn = p.alt_base_url ? `<button class="btn sm" data-alt-url="${esc(p.alt_base_url)}" data-for="${esc(p.id)}">切国内端点</button>` : "";
+    const altBtn = p.alt_base_url ? `<button class="btn sm" data-alt-url="${esc(p.alt_base_url)}" data-for="${esc(p.id)}">${uiText("region")}</button>` : "";
     return `<div class="provider-card ${p.has_key ? 'configured' : ''}" data-pcard="${esc(p.id)}">
       <div class="pc-head" data-toggle-p="${esc(p.id)}">
         <div class="pc-name"><span class="dot ${p.has_key ? 'on' : ''}"></span>${esc(p.name)}</div>
@@ -501,7 +495,7 @@ function renderAll() {
       </div>
       <div class="pc-hint">${p.has_key ? esc(p.key_hint) : '未配置 Key'}</div>
       <div class="pc-edit">
-        <input type="text" id="pu-${esc(p.id)}" value="${esc(p.default_base_url)}" placeholder="Base URL">
+        <input type="text" id="pu-${esc(p.id)}" value="${esc(chosenBase(p.id))}" placeholder="Base URL">
         <input type="password" id="pk-${esc(p.id)}" placeholder="${p.has_key ? '留空保持不变，或输入新 Key' : '输入 API Key 或 env:VAR'}">
         <div class="row-inline">
           <button class="btn primary sm" data-save-p="${esc(p.id)}">保存</button>
@@ -523,9 +517,9 @@ function renderAll() {
       const api_key = document.getElementById("pk-" + id).value.trim();
       try {
         await api("/api/provider-key", "POST", { provider: id, base_url, api_key });
-        toast(id + " Key 已保存");
+        toast(uiText("saved"));
         await refresh();
-      } catch (e) { toast("保存失败: " + e.message); }
+      } catch (e) { toast(e.message === "missing_credentials" ? uiText("missing") : "保存失败: " + e.message); }
     };
   });
   pGrid.querySelectorAll("[data-clear-p]").forEach(btn => {
@@ -542,7 +536,7 @@ function renderAll() {
   pGrid.querySelectorAll("[data-bind-env]").forEach(btn => {
     btn.onclick = async () => {
       try {
-        await api("/api/provider-key", "POST", { provider: btn.dataset.bindEnv, base_url: btn.dataset.url, api_key: "env:" + btn.dataset.env });
+        await api("/api/provider-key", "POST", { provider: btn.dataset.bindEnv, base_url: document.getElementById("pu-" + btn.dataset.bindEnv).value.trim(), api_key: "env:" + btn.dataset.env });
         toast("已绑定 env:" + btn.dataset.env);
         await refresh();
       } catch (e) { toast("绑定失败: " + e.message); }
@@ -550,11 +544,25 @@ function renderAll() {
   });
   pGrid.querySelectorAll("[data-alt-url]").forEach(btn => {
     btn.onclick = () => {
-      document.getElementById("pu-" + btn.dataset.for).value = btn.dataset.altUrl;
-      toast("已填入国内端点，点保存生效");
+      const input = document.getElementById("pu-" + btn.dataset.for);
+      const p = b.provider_states.find(item => item.id === btn.dataset.for);
+      input.value = input.value === btn.dataset.altUrl ? p.default_base_url : btn.dataset.altUrl;
+      input.dispatchEvent(new Event("input"));
+      toast(uiText("resave"));
     };
   });
 
+  pGrid.querySelectorAll("[data-pcard]").forEach(card => {
+    const id = card.dataset.pcard;
+    const input = document.getElementById("pu-" + id);
+    const hint = card.querySelector(".pc-hint");
+    const initial = hint.textContent;
+    input.oninput = () => {
+      hint.textContent = input.value.trim() === chosenBase(id) ? initial : uiText("resave");
+      document.getElementById("pk-" + id).value = "";
+      clearProbe();
+    };
+  });
   renderModelTable();
 
   // Form fields
@@ -615,20 +623,26 @@ function renderSegs(containerId, items, active, onPick) {
 
 function renderThinkingSegs(provider, model, activeLevel) {
   const meta = findModelMeta(model);
-  const supported = meta?.thinking_levels || THINKING_LEVELS;
+  const known = meta && meta.provider === provider;
+  const supported = known ? meta.thinking_levels : ["auto"];
+  if (!supported.includes(activeLevel)) activeLevel = supported[0];
+  STATE.brain.thinking_level = activeLevel;
+  document.getElementById("thinkingHelp").textContent = uiText(known ? "levels" : "custom");
   const el = document.getElementById("thinkingSegs");
-  el.innerHTML = THINKING_LEVELS.map(lv => {
-    const isSup = supported.includes(lv);
-    return `<button class="seg ${lv === activeLevel ? 'active' : ''} ${isSup ? '' : 'dim'}" data-lv="${lv}">${THINKING_LABELS[lv] || lv}</button>`;
-  }).join("");
-  el.querySelectorAll(".seg").forEach(btn => {
+  el.replaceChildren();
+  for (const lv of supported) {
+    const btn = document.createElement("button");
+    btn.className = "seg" + (lv === activeLevel ? " active" : "");
+    btn.textContent = THINKING_LABELS[lv] || lv;
+    btn.dataset.lv = lv;
     btn.onclick = () => {
-      STATE.brain.thinking_level = btn.dataset.lv;
-      renderThinkingSegs(provider, model, btn.dataset.lv);
+      clearProbe();
+      renderThinkingSegs(provider, model, lv);
     };
-  });
-  const pv = previewParams(provider, model, activeLevel);
-  document.getElementById("payloadPreview").textContent = Object.keys(pv).length ? JSON.stringify(pv, null, 2) : "// auto: 不附加思考参数，使用服务端默认";
+    el.appendChild(btn);
+  }
+  const pv = known ? meta.thinking_previews[activeLevel] : {};
+  document.getElementById("payloadPreview").textContent = JSON.stringify(pv, null, 2);
   const warn = document.getElementById("visionWarn");
   warn.style.display = (meta && !meta.vision) ? "block" : "none";
 }
@@ -660,8 +674,8 @@ function renderModelTable() {
       <td class="mono" style="font-size:12px">${esc(price)}</td>
       <td>
         <div class="row-inline" style="gap:5px">
-          <button class="btn sm ${isPrimary ? 'primary' : ''}" data-set-main="${esc(m.id)}" data-prov="${esc(m.provider)}" data-url="${esc(p.default_base_url || '')}" data-vis="${m.vision ? '1' : '0'}">${isPrimary ? '主力' : '设主力'}</button>
-          <button class="btn sm" data-set-fb="${esc(m.id)}" data-prov="${esc(m.provider)}" data-url="${esc(p.default_base_url || '')}">备用</button>
+          <button class="btn sm ${isPrimary ? 'primary' : ''}" data-set-main="${esc(m.id)}" data-prov="${esc(m.provider)}" data-url="${esc(chosenBase(m.provider))}" data-vis="${m.vision ? '1' : '0'}">${isPrimary ? '主力' : '设主力'}</button>
+          <button class="btn sm" data-set-fb="${esc(m.id)}" data-prov="${esc(m.provider)}" data-url="${esc(chosenBase(m.provider))}">备用</button>
         </div>
       </td>
     </tr>`;
@@ -737,7 +751,8 @@ document.getElementById("themeToggleBtn").onclick = async () => {
 
 document.getElementById("saveBrainBtn").onclick = async () => {
   const fbProv = document.getElementById("cfgFbProvider").value;
-  const fbMeta = (STATE.catalog?.providers || []).find(p => p.id === fbProv);
+  const fbUrl = fbProv === STATE.brain.fallback_provider && STATE.brain.fallback_base_url
+    ? STATE.brain.fallback_base_url : chosenBase(fbProv);
   try {
     await api("/api/brain", "POST", {
       provider: STATE.brain.provider,
@@ -752,14 +767,21 @@ document.getElementById("saveBrainBtn").onclick = async () => {
       allow_fallback: document.getElementById("cfgAllowFb").checked,
       fallback_provider: fbProv,
       fallback_model: document.getElementById("cfgFbModel").value.trim(),
-      fallback_base_url: fbMeta?.default_base_url || "",
+      fallback_base_url: fbUrl,
     });
     toast("推理配置已保存并生效");
     await refresh();
-  } catch (e) { toast("保存失败: " + e.message); }
+  } catch (e) { toast(e.message === "missing_credentials" ? uiText("missing") : "保存失败: " + e.message); }
 };
 
+document.getElementById("cfgModel").oninput = event => {
+  clearProbe();
+  renderThinkingSegs(STATE.brain.provider, event.target.value.trim(), STATE.brain.thinking_level);
+};
+document.getElementById("cfgBaseUrl").oninput = clearProbe;
 document.getElementById("pingBtn").onclick = async () => {
+  const serial = ++probeSerial;
+  document.getElementById("pingBtn").disabled = true;
   const out = document.getElementById("pingResult");
   out.textContent = "探测中…";
   try {
@@ -769,11 +791,15 @@ document.getElementById("pingBtn").onclick = async () => {
       base_url: document.getElementById("cfgBaseUrl").value.trim() || STATE.brain.base_url,
       thinking_level: STATE.brain.thinking_level,
     });
+    if (serial !== probeSerial) return;
     out.textContent = r.ok ? `✓ ${r.duration_ms}ms · ${r.reported_model}` : `✗ ${r.message}`;
     out.style.color = r.ok ? "var(--color-success)" : "var(--color-error)";
   } catch (e) {
+    if (serial !== probeSerial) return;
     out.textContent = "✗ " + e.message;
     out.style.color = "var(--color-error)";
+  } finally {
+    if (serial === probeSerial) document.getElementById("pingBtn").disabled = false;
   }
 };
 

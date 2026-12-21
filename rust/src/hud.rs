@@ -823,8 +823,151 @@ pub fn render_orb_frame(
     }
 }
 
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct HudDisplay {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+    dpi: u32,
+}
+
+impl HudDisplay {
+    fn scale(self) -> f32 {
+        self.dpi.max(96) as f32 / 96.0
+    }
+    fn clamp(self, x: i32, y: i32, w: i32, h: i32, margin: i32) -> (i32, i32) {
+        let left = self.left + margin;
+        let top = self.top + margin;
+        (
+            x.clamp(left, (self.right - w - margin).max(left)),
+            y.clamp(top, (self.bottom - h - margin).max(top)),
+        )
+    }
+}
+
+fn dimensions(scale: f32) -> (u32, u32, u32, i32, i32) {
+    let orb = (84.0 * scale).round().clamp(72.0, 160.0) as u32;
+    let side = (22.0 * scale).round() as u32;
+    let top = (8.0 * scale).round() as u32;
+    let w = (350.0 * scale).round() as i32;
+    let h = ((42.0 * scale).round() as i32 + 1) & !1;
+    (orb, orb + 2 * side, orb + top, w, h)
+}
+
+#[cfg(windows)]
+fn nearest_display(x: i32, y: i32, fallback: HudDisplay) -> HudDisplay {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    unsafe {
+        let monitor = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+        let mut data: MONITORINFO = std::mem::zeroed();
+        data.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if monitor.is_null() || GetMonitorInfoW(monitor, &mut data) == 0 {
+            return fallback;
+        }
+        let mut dpi = 0;
+        let mut dy = 0;
+        if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dy) < 0 || dpi == 0 {
+            dpi = fallback.dpi;
+        }
+        let w = data.rcWork;
+        HudDisplay {
+            left: w.left,
+            top: w.top,
+            right: w.right,
+            bottom: w.bottom,
+            dpi,
+        }
+    }
+}
+
+#[test]
+fn hud_negative_monitor_coordinates_and_dpi_changes() {
+    let left = HudDisplay {
+        left: -1920,
+        top: -100,
+        right: 0,
+        bottom: 940,
+        dpi: 96,
+    };
+    let primary = HudDisplay {
+        left: 0,
+        top: 0,
+        right: 2560,
+        bottom: 1400,
+        dpi: 144,
+    };
+    for (d, expected) in [(left, (350, 42)), (primary, (525, 64))] {
+        let (_, _, _, w, h) = dimensions(d.scale());
+        assert_eq!((w, h), expected);
+        let (x, y) = d.clamp(-5000, 5000, w, h, 12);
+        assert_eq!((x, y), (d.left + 12, d.bottom - h - 12));
+        let (ex, ey, ew, eh) = edit_rect(w, h, d.scale());
+        assert!(x + ex >= d.left && x + ex + ew <= d.right && y + ey + eh <= d.bottom);
+    }
+}
+
+// A process-lifetime class icon derived from the same premultiplied BGRA
+// orb as the HUD. No icon file or external resource compiler is required.
+#[cfg(windows)]
+pub(crate) fn window_icon() -> windows_sys::Win32::UI::WindowsAndMessaging::HICON {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateIcon, HICON};
+    static ICON: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
+    *ICON.get_or_init(|| {
+        let mut pixels = [0u8; 32 * 32 * 4];
+        render_orb_frame(&mut pixels, 32, 32, 32, 0.48, 0.4, OrbState::Nap, 0.0, true, CloseBtnRender::default());
+        let mask = [0u8; 32 * 4];
+        unsafe { CreateIcon(std::ptr::null_mut(), 32, 32, 1, 32, mask.as_ptr(), pixels.as_ptr()) as isize }
+    }) as HICON
+}
+
+// The stable install and the dist copy can otherwise both own a settings
+// window and compete for global hotkeys. Windows releases this handle on exit.
+#[cfg(windows)]
+fn acquire_hud(root: &std::path::Path) -> std::io::Result<Option<std::fs::File>> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+    std::fs::create_dir_all(root)?;
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .share_mode(0)
+        .open(root.join("hud.lock"))
+    {
+        Ok(file) => Ok(Some(file)),
+        Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn one_hud_per_state_directory_with_clean_reopen() {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let lock = acquire_hud(a.path()).unwrap().unwrap();
+    assert!(acquire_hud(a.path()).unwrap().is_none());
+    assert!(acquire_hud(b.path()).unwrap().is_some());
+    drop(lock);
+    assert!(acquire_hud(a.path()).unwrap().is_some());
+}
+
 #[cfg(windows)]
 pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Result<(), String> {
+    let _instance = if smoke_exit_ms.is_none() {
+        match acquire_hud(&state_root).map_err(|e| format!("HUD instance lock: {e}"))? {
+            Some(lock) => Some(lock),
+            None => return Ok(()),
+        }
+    } else {
+        None
+    };
     use crate::brain::{run_agent_turn, AgentReply, WinHttpTransport};
     use crate::safety::KillSwitch;
     use crate::settings_panel::{
@@ -887,6 +1030,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
     enum HudUiEvent {
         Progress { seq: u64, text: String },
         Finished { seq: u64, reply: AgentReply, updated_hist: Vec<(String, String)> },
+        VoiceLevel { session: Arc<AtomicBool>, level: u8, heard: bool },
         VoiceTranscribing { session: Arc<AtomicBool> },
         VoiceTranscript { session: Arc<AtomicBool>, text: String },
         VoiceError { session: Arc<AtomicBool>, message: String },
@@ -896,8 +1040,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         state_root: std::path::PathBuf,
         ks: KillSwitch,
         scale: f32,
-        screen_w: i32,
-        screen_h: i32,
+        display: HudDisplay,
         orb_hwnd: HWND,
         input_hwnd: HWND,
         edit_host_hwnd: HWND,
@@ -928,6 +1071,9 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         input_active: bool,
         send_hovered: bool,
         mic_hovered: bool,
+        lang: String,
+        voice_level: u8,
+        voice_heard: bool,
         is_recording: bool,
         is_transcribing: bool,
         voice_stop_flag: Option<Arc<AtomicBool>>,
@@ -1005,18 +1151,129 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         reply_h: i32,
     }
 
+
+    unsafe fn hud_font(px: f32, scale: f32) -> HFONT {
+        CreateFontW(
+            -((px * scale).round() as i32),
+            0,
+            0,
+            0,
+            400,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            CLEARTYPE_QUALITY as u32,
+            0,
+            wide("Microsoft YaHei UI").as_ptr(),
+        )
+    }
+
+    // Re-query the work area at the pointer while dragging, and at the orb
+    // when the monitor configuration changes. Never assume a zero origin.
+    unsafe fn place_orb(drag: Option<POINT>) {
+        let update = HUD_STATE.with(|cell| {
+            let mut b = cell.try_borrow_mut().ok()?;
+            let st = b.as_mut()?;
+            let (px, py, x, y) = if let Some(cur) = drag {
+                if !st.dragging {
+                    return None;
+                }
+                let dx = cur.x - st.drag_down_pt.x;
+                let dy = cur.y - st.drag_down_pt.y;
+                st.drag_moved |= dx.abs() + dy.abs() > 4;
+                if !st.drag_moved {
+                    return None;
+                }
+                (cur.x, cur.y, st.drag_win_pt.x + dx, st.drag_win_pt.y + dy)
+            } else {
+                if st.dragging {
+                    return None;
+                }
+                (
+                    st.orb_x + st.stage_w as i32 / 2,
+                    st.orb_y + st.stage_h as i32 / 2,
+                    st.orb_x,
+                    st.orb_y,
+                )
+            };
+            let area = nearest_display(px, py, st.display);
+            if drag.is_none() && st.display == area {
+                return None;
+            }
+            let scale = area.scale();
+            let mut fonts = None;
+            if st.scale != scale {
+                let ui = hud_font(15.0, scale);
+                let small = hud_font(12.0, scale);
+                if ui.is_null() || small.is_null() {
+                    if !ui.is_null() {
+                        DeleteObject(ui);
+                    }
+                    if !small.is_null() {
+                        DeleteObject(small);
+                    }
+                    return None;
+                }
+                fonts = Some((st.font_ui, st.font_small, ui, st.edit_hwnd));
+                st.font_ui = ui;
+                st.font_small = small;
+                st.scale = scale;
+                (st.orb_size, st.stage_w, st.stage_h, st.input_w, st.input_h) = dimensions(scale);
+                st.pixel_buf
+                    .resize((st.stage_w * st.stage_h * 4) as usize, 0);
+                (st.edit_left, st.edit_top, st.edit_w, st.edit_h) =
+                    edit_rect(st.input_w, st.input_h, scale);
+                st.reply_w = st.input_w;
+                (st.reply_content_h, st.reply_h) =
+                    measure_reply_metrics(st.reply_hwnd, ui, &st.last_reply_text, st.reply_w, scale);
+                st.reply_scroll_y = 0;
+            }
+            st.display = area;
+            (st.orb_x, st.orb_y) = area.clamp(
+                x,
+                y,
+                st.stage_w as i32,
+                st.stage_h as i32 + st.input_h + (6.0 * scale).round() as i32,
+                0,
+            );
+            Some((compute_layout(st), fonts))
+        });
+        if let Some((layout, fonts)) = update {
+            apply_layout(layout);
+            if let Some((old_ui, old_small, ui, edit)) = fonts {
+                SetWindowPos(
+                    edit,
+                    std::ptr::null_mut(),
+                    0,
+                    0,
+                    layout.edit_w,
+                    layout.edit_h,
+                    SWP_NOACTIVATE,
+                );
+                SendMessageW(edit, WM_SETFONT, ui as usize, 1);
+                DeleteObject(old_ui);
+                DeleteObject(old_small);
+                InvalidateRect(layout.reply_hwnd, std::ptr::null(), 1);
+                HUD_STATE.with(|cell| {
+                    if let Some(st) = cell.borrow_mut().as_mut() {
+                        paint_orb(st);
+                        paint_input_pill_layered(st);
+                    }
+                });
+            }
+        }
+    }
+
     fn compute_layout(st: &HudState) -> LayoutSnapshot {
         let gap = (6.0 * st.scale).round() as i32;
         let orb_cx = st.orb_x + (st.stage_w as i32) / 2;
-        let in_x = (orb_cx - st.input_w / 2).clamp(12, (st.screen_w - st.input_w - 12).max(12));
-        let in_y = (st.orb_y + st.stage_h as i32 + gap).clamp(12, (st.screen_h - st.input_h - 12).max(12));
-        let rp_x = (orb_cx - st.reply_w / 2).clamp(12, (st.screen_w - st.reply_w - 12).max(12));
-        let below_y = in_y + st.input_h + gap;
-        let rp_y = if below_y + st.reply_h <= st.screen_h - 16 {
-            below_y
-        } else {
-            (st.orb_y - st.reply_h - gap).max(12)
-        };
+        let (in_x,in_y) = st.display.clamp(orb_cx-st.input_w/2, st.orb_y+st.stage_h as i32+gap, st.input_w,st.input_h,12);
+        let below = in_y + st.input_h + gap;
+        let reply_y = if below + st.reply_h <= st.display.bottom - 12 {below} else {st.orb_y - st.reply_h - gap};
+        let (rp_x,rp_y)=st.display.clamp(orb_cx-st.reply_w/2,reply_y,st.reply_w,st.reply_h,12);
         LayoutSnapshot {
             orb_hwnd: st.orb_hwnd,
             input_hwnd: st.input_hwnd,
@@ -1236,6 +1493,28 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
 
     unsafe fn apply_reply_region(_reply_hwnd: HWND, _reply_w: i32, _reply_h: i32, _scale: f32) {}
 
+    fn cancel_voice(st: &mut HudState) {
+        if let Some(vc) = st.voice_cancel_flag.take() {
+            vc.store(true, Ordering::Release);
+        }
+        st.voice_level = 0;
+        st.voice_heard = false;
+        st.is_recording = false;
+        st.is_transcribing = false;
+        st.voice_stop_flag = None;
+    }
+
+    unsafe fn repaint_voice() {
+        HUD_STATE.with(|cell| {
+            if let Ok(b) = cell.try_borrow() {
+                if let Some(st) = b.as_ref() {
+                    InvalidateRect(st.edit_hwnd, std::ptr::null(), 1);
+                    paint_input_pill_layered(st);
+                }
+            }
+        });
+    }
+
     unsafe fn submit_prompt(prompt: String) {
         start_turn(prompt, false);
     }
@@ -1264,12 +1543,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             let mut b = cell.borrow_mut();
             let st = b.as_mut()?;
             // A typed correction or explicit resume supersedes an earlier voice request.
-            if let Some(old_voice) = st.voice_cancel_flag.take() {
-                old_voice.store(true, Ordering::Release);
-                st.voice_stop_flag = None;
-                st.is_recording = false;
-                st.is_transcribing = false;
-            }
+            cancel_voice(st);
             // Live mid-task steering: if a task is already running, feed the user's hint
             // directly into the active turn without cancelling or losing context.
             if st.is_working && st.cancel_flag.is_some() {
@@ -1462,10 +1736,12 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         HUD_STATE.with(|cell| {
             let Ok(b) = cell.try_borrow() else { return; };
             let Some(st) = b.as_ref() else { return; };
-            let cue = if st.is_recording {
-                "正在聆听… 说完停顿或再点麦克风发送"
-            } else if st.is_transcribing {
-                "正在识别语音…"
+            let voice_hint;
+            let cue = if st.is_recording || st.is_transcribing {
+                let level = ["·", "▂", "▂▄", "▂▄▆", "▂▄▆█"][st.voice_level.min(4) as usize];
+                let hint = crate::voice::cue(&st.lang, st.is_transcribing, st.voice_heard);
+                voice_hint = if st.is_recording { format!("{level} {hint}") } else { hint.into() };
+                voice_hint.as_str()
             } else if st.is_working {
                 if st.working_text.is_empty() {
                     "运行中 · 直接输入可随时纠偏…"
@@ -1532,12 +1808,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                         if let Ok(mut b) = cell.try_borrow_mut() {
                             if let Some(st) = b.as_mut() {
                                 if st.is_recording || st.is_transcribing {
-                                    if let Some(vc) = st.voice_cancel_flag.take() {
-                                        vc.store(true, Ordering::Relaxed);
-                                    }
-                                    st.is_recording = false;
-                                    st.is_transcribing = false;
-                                    st.voice_stop_flag = None;
+                                    cancel_voice(st);
                                     InvalidateRect(st.edit_hwnd, std::ptr::null(), 1);
                                 } else if st.is_working {
                                     if let Some(c) = &st.cancel_flag {
@@ -1551,6 +1822,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                         }
                         hide
                     });
+                    repaint_voice();
                     if let Some(rp) = hide_reply {
                         ShowWindow(rp, SW_HIDE);
                     }
@@ -1664,6 +1936,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     Submit(String),
                     CancelWork(Arc<AtomicBool>),
                     StopVoice(Arc<AtomicBool>),
+                    CancelVoice,
                     StartVoice { root: std::path::PathBuf, orb_raw: isize, q: Arc<Mutex<VecDeque<HudUiEvent>>>, edit_h: HWND, input_h: HWND },
                     None,
                 }
@@ -1673,16 +1946,19 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     let bc = send_btn_circle(st.input_w, st.input_h, st.scale);
                     let mc = mic_btn_circle(st.input_w, st.input_h, st.scale);
                     if pt_in_circle(x as f32, y as f32, mc) {
-                        if st.is_recording {
-                            if let Some(sf) = &st.voice_stop_flag {
+                        use crate::voice::MicAction;
+                        match crate::voice::mic_action(st.is_recording, st.voice_heard, st.is_transcribing) {
+                            MicAction::Cancel => {
+                                cancel_voice(st);
+                                return Some(InputClick::CancelVoice);
+                            }
+                            MicAction::Finish => {
+                                let sf = st.voice_stop_flag.clone()?;
                                 st.is_recording = false;
                                 st.is_transcribing = true;
-                                return Some(InputClick::StopVoice(sf.clone()));
+                                return Some(InputClick::StopVoice(sf));
                             }
-                            return Some(InputClick::None);
-                        }
-                        if st.is_transcribing {
-                            return Some(InputClick::None);
+                            MicAction::Start => {}
                         }
                         return Some(InputClick::StartVoice {
                             root: st.state_root.clone(),
@@ -1721,13 +1997,10 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                         }
                         InputClick::Submit(txt) => submit_prompt(txt),
                         InputClick::CancelWork(c) => c.store(true, Ordering::Relaxed),
+                        InputClick::CancelVoice => repaint_voice(),
                         InputClick::StopVoice(sf) => {
-                            sf.store(true, Ordering::Relaxed);
-                            let inv = HUD_STATE.with(|c| c.try_borrow().ok().and_then(|b| b.as_ref().map(|s| (s.edit_hwnd, s.input_hwnd))));
-                            if let Some((eh, ih)) = inv {
-                                InvalidateRect(eh, std::ptr::null(), 1);
-                                InvalidateRect(ih, std::ptr::null(), 0);
-                            }
+                            sf.store(true, Ordering::Release);
+                            repaint_voice();
                         }
                         InputClick::StartVoice { root, orb_raw, q, edit_h, input_h } => {
                             let host = windows_sys::Win32::UI::WindowsAndMessaging::GetParent(edit_h);
@@ -1751,6 +2024,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                     HUD_STATE.with(|c| {
                                         if let Ok(mut b) = c.try_borrow_mut() {
                                             if let Some(st) = b.as_mut() {
+                                                st.voice_level = 0;
+                                                st.voice_heard = false;
                                                 st.is_recording = true;
                                                 st.is_transcribing = false;
                                                 st.voice_stop_flag = Some(sf.clone());
@@ -1758,10 +2033,15 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                             }
                                         }
                                     });
-                                    InvalidateRect(edit_h, std::ptr::null(), 1);
-                                    InvalidateRect(input_h, std::ptr::null(), 0);
+                                    repaint_voice();
                                     std::thread::spawn(move || {
-                                        let ev = match crate::voice::record_voice_wav(&sf, &cf, 25) {
+                                        let report = |level, heard| {
+                                            if let Ok(mut guard) = q.lock() {
+                                                guard.push_back(HudUiEvent::VoiceLevel { session: cf.clone(), level, heard });
+                                            }
+                                            PostMessageW(orb_raw as HWND, WM_HUD_EVENT, 0, 0);
+                                        };
+                                        let ev = match crate::voice::record_voice_wav(&sf, &cf, 25, report) {
                                             Ok(_) if cf.load(Ordering::Acquire) => return,
                                             Ok(wav) => {
                                                 if let Ok(mut guard) = q.lock() {
@@ -2053,6 +2333,13 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     if let Some(st) = cell.borrow_mut().as_mut() {
                         for ev in events {
                             match ev {
+                                HudUiEvent::VoiceLevel { session, level, heard } => {
+                                    if st.is_recording && voice_session_current(st.voice_cancel_flag.as_ref(), &session) {
+                                        st.voice_level = level;
+                                        st.voice_heard = heard;
+                                        inv_input = Some((st.edit_hwnd, st.input_hwnd));
+                                    }
+                                }
                                 HudUiEvent::VoiceTranscribing { session } => {
                                     if !voice_session_current(st.voice_cancel_flag.as_ref(), &session) { continue; }
                                     st.is_recording = false;
@@ -2085,6 +2372,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                     st.voice_cancel_flag = None;
                                     inv_input = Some((st.edit_hwnd, st.input_hwnd));
                                     if message != "cancelled" {
+                                        let message = crate::voice::user_error(&st.lang, &message);
                                         st.last_reply_text = message.clone();
                                         st.reply_scroll_y = 0;
                                         st.reply_chrome_alpha = 0.0;
@@ -2152,10 +2440,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 if let Some((root, h)) = save_hist {
                     save_recent_chat(&root, &h);
                 }
-                if let Some((eh, ih)) = inv_input {
-                    InvalidateRect(eh, std::ptr::null(), 1);
-                    InvalidateRect(ih, std::ptr::null(), 0);
-                }
+                if inv_input.is_some() { repaint_voice(); }
                 if let Some(f) = finished {
                     let b_stat = read_budget_status(&f.state_root);
                     let spend = b_stat.get("monthly_spend_usd").and_then(|v| v.as_f64()).unwrap_or(0.0);
@@ -2190,6 +2475,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     PostQuitMessage(0);
                     return 0;
                 }
+                if wparam == TIMER_SYNC { place_orb(None); }
                 let mut topmost_handles: Vec<HWND> = Vec::new();
                 let mut show_input_pair: Option<(HWND, HWND)> = None;
                 let mut hide_input_pair: Option<(HWND, HWND)> = None;
@@ -2209,6 +2495,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                             let b_stat = read_budget_status(&st.state_root);
                             st.quota_spend_usd = b_stat.get("monthly_spend_usd").and_then(|v| v.as_f64()).unwrap_or(st.quota_spend_usd);
                             st.quota_cap_usd = b_stat.get("monthly_hard_stop_usd").and_then(|v| v.as_f64()).unwrap_or(st.quota_cap_usd);
+                            st.lang.clone_from(&p.lang);
                             let next_dark = p.theme != "light";
                             if next_dark != st.dark_mode {
                                 st.dark_mode = next_dark;
@@ -2537,26 +2824,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             WM_MOUSEMOVE => {
                 let mut cur = POINT { x: 0, y: 0 };
                 GetCursorPos(&mut cur);
-                let snap = HUD_STATE.with(|cell| {
-                    let mut b = cell.borrow_mut();
-                    let st = b.as_mut()?;
-                    if st.dragging {
-                        let dx = cur.x - st.drag_down_pt.x;
-                        let dy = cur.y - st.drag_down_pt.y;
-                        if dx.abs() + dy.abs() > 4 {
-                            st.drag_moved = true;
-                        }
-                        if st.drag_moved {
-                            st.orb_x = (st.drag_win_pt.x + dx).clamp(0, (st.screen_w - st.stage_w as i32).max(0));
-                            st.orb_y = (st.drag_win_pt.y + dy).clamp(0, (st.screen_h - st.stage_h as i32).max(0));
-                            return Some(compute_layout(st));
-                        }
-                    }
-                    None
-                });
-                if let Some(s) = snap {
-                    apply_layout(s);
-                }
+                place_orb(Some(cur));
                 0
             }
             WM_LBUTTONUP => {
@@ -2646,8 +2914,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                             orb_hwnd_raw: st.orb_hwnd as isize,
                             anchor_x: pt.x,
                             anchor_y: pt.y,
-                            screen_w: st.screen_w,
-                            screen_h: st.screen_h,
+                            work_area: (st.display.left,st.display.top,st.display.right,st.display.bottom),
                             scale: st.scale,
                             dark_mode: st.dark_mode,
                             control_mode: st.control_mode.clone(),
@@ -2723,8 +2990,9 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                         }
                         PanelCommand::OpenAdvancedConsole => {
                             let rt = root.clone();
+                            let owner = hwnd as isize;
                             std::thread::spawn(move || {
-                                let _ = crate::console::open_advanced_console(&rt);
+                                let _ = crate::console::open_console_for_owner(&rt, owner);
                             });
                         }
                         PanelCommand::SetWechatMode(m) => {
@@ -2778,6 +3046,9 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                             });
                             if let Some((oh, ih, eh, rh, aff)) = aff_targets {
                                 set_capture_policy([oh, ih, eh, rh], aff);
+                                let mut patch = Map::new();
+                                patch.insert("capture_stealth".into(), json!(aff != WDA_NONE));
+                                let _ = save_prefs_patch(&root, &patch);
                             }
                         }
                         PanelCommand::ToggleTheme => {
@@ -2894,25 +3165,18 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
 
     ensure_dpi_aware();
     let metrics = get_screen_metrics();
-    let scale = metrics.scale.max(1.0);
-    let orb_size = (84.0 * scale).round().clamp(72.0, 160.0) as u32;
-    let side_pad = (22.0 * scale).round() as u32;
-    let top_pad = (8.0 * scale).round() as u32;
-    let stage_w = orb_size + side_pad * 2;
-    let stage_h = orb_size + top_pad;
-    let input_w = (350.0 * scale).round() as i32;
-    let mut input_h = (42.0 * scale).round() as i32;
-    if input_h % 2 != 0 {
-        input_h += 1;
-    }
-    let reply_w = (350.0 * scale).round() as i32;
-    let reply_h = (250.0 * scale).round() as i32;
-
     let prefs = load_prefs(&state_root);
-    let default_x = (metrics.primary_width - stage_w as i32 - 120).max(20);
-    let default_y = (metrics.primary_height - stage_h as i32 - 140).max(20);
-    let orb_x = prefs.x.unwrap_or(default_x).clamp(16, (metrics.primary_width - stage_w as i32 - 16).max(16));
-    let orb_y = prefs.y.unwrap_or(default_y).clamp(16, (metrics.primary_height - stage_h as i32 - 16).max(16));
+    let primary = HudDisplay {left:0,top:0,right:metrics.primary_width,bottom:metrics.primary_height,
+        dpi:(metrics.scale.max(1.0)*96.0).round() as u32};
+    let display = nearest_display(prefs.x.unwrap_or(0),prefs.y.unwrap_or(0),primary);
+    let scale = display.scale();
+    let (orb_size,stage_w,stage_h,input_w,input_h) = dimensions(scale);
+    let reply_w = input_w;
+    let reply_h = (250.0 * scale).round() as i32;
+    let (orb_x,orb_y) = display.clamp(
+        prefs.x.unwrap_or(metrics.primary_width-stage_w as i32-120),
+        prefs.y.unwrap_or(metrics.primary_height-stage_h as i32-140),
+        stage_w as i32,stage_h as i32+input_h+(6.0*scale).round() as i32,0);
     let dark_mode = prefs.theme != "light";
     let ks = KillSwitch::new(&state_root);
 
@@ -2928,7 +3192,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             cbClsExtra: 0,
             cbWndExtra: 0,
             hInstance: hinst,
-            hIcon: std::ptr::null_mut(),
+            hIcon: window_icon(),
             hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
             hbrBackground: std::ptr::null_mut(),
             lpszMenuName: std::ptr::null(),
@@ -2940,7 +3204,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             cbClsExtra: 0,
             cbWndExtra: 0,
             hInstance: hinst,
-            hIcon: std::ptr::null_mut(),
+            hIcon: window_icon(),
             hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
             hbrBackground: std::ptr::null_mut(),
             lpszMenuName: std::ptr::null(),
@@ -2952,7 +3216,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             cbClsExtra: 0,
             cbWndExtra: 0,
             hInstance: hinst,
-            hIcon: std::ptr::null_mut(),
+            hIcon: window_icon(),
             hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
             hbrBackground: std::ptr::null_mut(),
             lpszMenuName: std::ptr::null(),
@@ -2986,7 +3250,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             cbClsExtra: 0,
             cbWndExtra: 0,
             hInstance: hinst,
-            hIcon: std::ptr::null_mut(),
+            hIcon: window_icon(),
             hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
             hbrBackground: std::ptr::null_mut(),
             lpszMenuName: std::ptr::null(),
@@ -3023,16 +3287,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         );
         SetLayeredWindowAttributes(reply_hwnd, 0, 240, LWA_ALPHA);
 
-        let font_ui = CreateFontW(
-            -((15.0 * scale).round() as i32),
-            0, 0, 0, 400, 0, 0, 0, 1, 0, 0, CLEARTYPE_QUALITY as u32, 0,
-            wide("Microsoft YaHei UI").as_ptr(),
-        );
-        let font_small = CreateFontW(
-            -((12.0 * scale).round() as i32),
-            0, 0, 0, 400, 0, 0, 0, 1, 0, 0, CLEARTYPE_QUALITY as u32, 0,
-            wide("Microsoft YaHei UI").as_ptr(),
-        );
+        let font_ui = hud_font(15.0, scale);
+        let font_small = hud_font(12.0, scale);
 
         let (edit_left, edit_top, edit_w, edit_h) = edit_rect(input_w, input_h, scale);
         let edit_host_hwnd = CreateWindowExW(
@@ -3082,8 +3338,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             is_stopped: ks.is_triggered(),
             ks,
             scale,
-            screen_w: metrics.primary_width,
-            screen_h: metrics.primary_height,
+            display,
             orb_hwnd,
             input_hwnd,
             edit_host_hwnd,
@@ -3114,6 +3369,9 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             input_active: false,
             send_hovered: false,
             mic_hovered: false,
+            lang: prefs.lang.clone(),
+            voice_level: 0,
+            voice_heard: false,
             is_recording: false,
             is_transcribing: false,
             voice_stop_flag: None,
@@ -3134,7 +3392,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             last_sim_t: 0.0,
             last_frame: Instant::now(),
             dark_mode,
-            stealth: true,
+            stealth: prefs.capture_stealth,
             pin_input,
             input_visible: pin_input,
             input_idle_since: None,
@@ -3173,8 +3431,10 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             paint_orb(st);
             Some(compute_layout(st))
         });
-        // Layout, enable default self-stealth (WDA_EXCLUDEFROMCAPTURE) & show input only if pinned.
-        set_capture_policy([orb_hwnd, input_hwnd, edit_host_hwnd, reply_hwnd], WDA_EXCLUDEFROMCAPTURE);
+        // The EDIT fills a transparent hole in the capsule. Capture the whole
+        // pair by default. Window exclusion is a local, explicit user choice.
+        let policy = if prefs.capture_stealth { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
+        set_capture_policy([orb_hwnd, input_hwnd, edit_host_hwnd, reply_hwnd], policy);
         if let Some(snap) = init_layout {
             apply_layout(snap);
         }

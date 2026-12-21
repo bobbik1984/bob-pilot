@@ -18,6 +18,8 @@ fn blocked(v: &Value) -> bool {
             | "paused_user_busy"
             | "human_takeover"
             | "focus_lost"
+            | "target_changed"
+            | "clipboard_changed"
             | "elevated_window_uipi"
             | "uia_forbidden_process"
             | "uia_slow_blacklisted"

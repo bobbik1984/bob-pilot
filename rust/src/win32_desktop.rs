@@ -1703,6 +1703,18 @@ pub fn type_unicode_text(
     ks: &KillSwitch,
     cancel: Option<&AtomicBool>,
 ) -> Value {
+    type_unicode_text_inner(text, target_hwnd, press_enter, ks, cancel, None)
+}
+
+#[cfg(windows)]
+fn type_unicode_text_inner(
+    text: &str,
+    target_hwnd: Option<isize>,
+    press_enter: bool,
+    ks: &KillSwitch,
+    cancel: Option<&AtomicBool>,
+    document: Option<&WindowInfo>,
+) -> Value {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
     };
@@ -1735,6 +1747,8 @@ pub fn type_unicode_text(
             "cancelled"
         } else if target_hwnd.is_some_and(|h| h != 0 && unsafe { GetForegroundWindow() } as isize != h) {
             "focus_lost"
+        } else if document.is_some_and(|target| !document_current(target)) {
+            "target_changed"
         } else {
             return None;
         };
@@ -1801,6 +1815,17 @@ pub fn press_hotkey(
     ks: &KillSwitch,
     cancel: Option<&AtomicBool>,
 ) -> Value {
+    press_hotkey_inner(keys, target_hwnd, ks, cancel, None)
+}
+
+#[cfg(windows)]
+fn press_hotkey_inner(
+    keys: &[String],
+    target_hwnd: Option<isize>,
+    ks: &KillSwitch,
+    cancel: Option<&AtomicBool>,
+    guard: Option<(&WindowInfo, Option<u32>)>,
+) -> Value {
     use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
     let norm = match normalize_hotkey_combo(keys) {
@@ -1843,6 +1868,12 @@ pub fn press_hotkey(
             Some("cancelled")
         } else if target_hwnd.is_some_and(|h| h != 0 && unsafe { GetForegroundWindow() } as isize != h) {
             Some("focus_lost")
+        } else if guard.is_some_and(|(target,_)| !document_current(target)) {
+            Some("target_changed")
+        } else if guard.and_then(|(_,seq)| seq).is_some_and(|seq| {
+            !same_clipboard(seq, unsafe { windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber() })
+        }) {
+            Some("clipboard_changed")
         } else {
             None
         };
@@ -1970,15 +2001,51 @@ pub fn read_clipboard_text(gate: &ActionGate, max_chars: usize) -> Result<Value,
 
 #[cfg(windows)]
 pub fn stage_draft_to_clipboard(text: &str) -> Result<Value, String> {
-    use windows_sys::Win32::Foundation::HANDLE;
-    use windows_sys::Win32::System::DataExchange::{
-        CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
-    };
-    use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
-    use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
+    stage_clipboard(text).map(|(receipt, _)| receipt)
+}
 
-    if text.trim().is_empty() {
-        return Err("Draft text cannot be empty".to_string());
+#[cfg(windows)]
+fn stage_clipboard(text: &str) -> Result<(Value, u32), String> {
+    use windows_sys::Win32::Foundation::GlobalFree;
+    use windows_sys::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, GetClipboardSequenceNumber, OpenClipboard,
+        RegisterClipboardFormatW, SetClipboardData,
+    };
+    use windows_sys::Win32::System::Memory::{
+        GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE,
+    };
+    use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, HWND_MESSAGE,
+    };
+
+    if text.trim().is_empty() || text.contains('\0') {
+        return Err("Draft text empty or contains NUL".into());
+    }
+
+    fn put(format: u32, data: &[u16]) -> Result<(), String> {
+        if format == 0 {
+            return Err("RegisterClipboardFormat failed".into());
+        }
+        unsafe {
+            let handle = GlobalAlloc(GMEM_MOVEABLE, std::mem::size_of_val(data));
+            if handle.is_null() {
+                return Err("GlobalAlloc failed".into());
+            }
+            let dest = GlobalLock(handle).cast::<u16>();
+            if dest.is_null() {
+                GlobalFree(handle);
+                return Err("GlobalLock failed".into());
+            }
+            std::ptr::copy_nonoverlapping(data.as_ptr(), dest, data.len());
+            GlobalUnlock(handle);
+            if SetClipboardData(format, handle).is_null() {
+                GlobalFree(handle);
+                return Err("SetClipboardData failed".into());
+            }
+            // The system owns the handle after a successful SetClipboardData.
+            Ok(())
+        }
     }
     let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     let flags = [
@@ -1986,45 +2053,59 @@ pub fn stage_draft_to_clipboard(text: &str) -> Result<Value, String> {
         "CanIncludeInClipboardHistory",
         "CanUploadClipboardDataToCloud",
     ];
-    unsafe {
-        if OpenClipboard(std::ptr::null_mut()) == 0 {
-            return Err("OpenClipboard failed".to_string());
+    let seq = unsafe {
+        // Supply a real owner when emptying the clipboard, without taking focus.
+        let class = [83u16, 84, 65, 84, 73, 67, 0]; // STATIC
+        let owner = CreateWindowExW(
+            0,
+            class.as_ptr(),
+            std::ptr::null(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        );
+        if owner.is_null() {
+            return Err("Clipboard owner unavailable".into());
         }
-        EmptyClipboard();
-        let byte_len = wide.len() * 2;
-        let hmem = GlobalAlloc(GMEM_MOVEABLE, byte_len);
-        if !hmem.is_null() {
-            let ptr = GlobalLock(hmem) as *mut u16;
-            if !ptr.is_null() {
-                std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
-                GlobalUnlock(hmem);
+        if OpenClipboard(owner) == 0 {
+            DestroyWindow(owner);
+            return Err("OpenClipboard failed".into());
+        }
+        let staged = (|| -> Result<u32, String> {
+            if EmptyClipboard() == 0 {
+                return Err("EmptyClipboard failed".into());
             }
-            SetClipboardData(CF_UNICODETEXT as u32, hmem as HANDLE);
-        }
-        for name in flags {
-            let fmt_w: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
-            let fmt_id = RegisterClipboardFormatW(fmt_w.as_ptr());
-            if fmt_id != 0 {
-                let dmem = GlobalAlloc(GMEM_MOVEABLE, 4);
-                if !dmem.is_null() {
-                    let dptr = GlobalLock(dmem) as *mut u32;
-                    if !dptr.is_null() {
-                        *dptr = 0;
-                        GlobalUnlock(dmem);
-                    }
-                    SetClipboardData(fmt_id, dmem as HANDLE);
-                }
+            for name in flags {
+                let format: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+                put(RegisterClipboardFormatW(format.as_ptr()), &[0, 0])?;
             }
+            put(CF_UNICODETEXT as u32, &wide)?;
+            // Record the generation while other writers are still excluded.
+            Ok(GetClipboardSequenceNumber())
+        })();
+        let closed = CloseClipboard();
+        DestroyWindow(owner);
+        if closed == 0 {
+            return Err("CloseClipboard failed".into());
         }
-        CloseClipboard();
-    }
-    Ok(json!({
-        "ok": true,
-        "message": "draft_staged_to_clipboard",
-        "char_count": text.chars().count(),
-        "privacy_flags_set": flags,
-        "user_action_required": "请切换至目标聊天输入框，手动按 Ctrl+V 粘贴并自行确认后发送。",
-    }))
+        staged?
+    };
+    Ok((
+        json!({
+            "ok": true,
+            "message": "draft_staged_to_clipboard",
+            "char_count": text.chars().count(),
+            "privacy_flags_set": flags,
+            "user_action_required": "请切换至目标聊天输入框，手动按 Ctrl+V 粘贴并自行确认后发送。",
+        }),
+        seq,
+    ))
 }
 
 /// Validates an Excel/KDocs cell reference or range (`A1`, `D12`, `A1:H50`, `AA10:ZZ200`).
@@ -2125,9 +2206,79 @@ pub fn summarize_tsv_table(tsv: &str, max_preview_rows: usize) -> Value {
     })
 }
 
+pub fn parse_name_box(args: &Value) -> Result<Option<(f64, f64)>, Value> {
+    if args.get("name_box_x_norm").is_none() && args.get("name_box_y_norm").is_none() {
+        return Ok(None);
+    }
+    let coordinate = |k: &str| args[k].as_f64().filter(|n| (0.0..=1000.0).contains(n));
+    coordinate("name_box_x_norm").zip(coordinate("name_box_y_norm")).map(Some)
+        .ok_or_else(|| json!({"ok":false,"status":"invalid_args","message":"name_box_x_norm and name_box_y_norm must both be in 0..1000"}))
+}
+
+fn same_document(expected: &WindowInfo, current: &WindowInfo) -> bool {
+    expected.hwnd != 0
+        && expected.pid != 0
+        && current.is_foreground
+        && current.hwnd == expected.hwnd
+        && current.pid == expected.pid
+        && current.process_name == expected.process_name
+        && current.title == expected.title
+}
+
+#[cfg(windows)]
+fn document_current(target: &WindowInfo) -> bool {
+    get_window_info(Some(target.hwnd)).is_some_and(|w| same_document(target, &w))
+}
+
+fn same_clipboard(staged: u32, current: u32) -> bool {
+    staged != 0 && staged == current
+}
+
+#[test]
+fn document_and_clipboard_changes_invalidate_a_paste() {
+    let original = WindowInfo {
+        hwnd: 10,
+        pid: 3,
+        process_name: "example".into(),
+        title: "sheet A".into(),
+        left: 0,
+        top: 0,
+        right: 10,
+        bottom: 10,
+        is_minimized: false,
+        is_foreground: true,
+        is_elevated: false,
+    };
+    let mut now = original.clone();
+    assert!(same_document(&original, &now));
+    now.title = "sheet B".into();
+    assert!(!same_document(&original, &now));
+    now.title = original.title.clone();
+    now.is_foreground = false;
+    assert!(!same_document(&original, &now));
+    assert!(same_clipboard(3, 3));
+    assert!(!same_clipboard(3, 4));
+    assert!(!same_clipboard(0, 0));
+    assert_eq!(parse_name_box(&json!({})).unwrap(), None);
+    assert_eq!(
+        parse_name_box(&json!({"name_box_x_norm":0,"name_box_y_norm":1000})).unwrap(),
+        Some((0., 1000.))
+    );
+    for invalid in [
+        json!({"name_box_x_norm":10}),
+        json!({"name_box_x_norm":-1,"name_box_y_norm":0}),
+        json!({"name_box_x_norm":"3","name_box_y_norm":1}),
+    ] {
+        assert_eq!(
+            parse_name_box(&invalid).unwrap_err()["status"],
+            "invalid_args"
+        );
+    }
+}
+
 #[cfg(windows)]
 fn paste_text_atomic(
-    hwnd: isize,
+    target: &WindowInfo,
     text: &str,
     press_enter: bool,
     ks: &KillSwitch,
@@ -2135,6 +2286,7 @@ fn paste_text_atomic(
 ) -> Value {
     use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
+    let hwnd = target.hwnd;
     if let Err(status) = wait_for_user_idle(ks, cancel, 6000) {
         return json!({"ok":false,"status":status});
     }
@@ -2153,19 +2305,36 @@ fn paste_text_atomic(
         }
     }
     if !text.trim().is_empty() {
-        if let Err(e) = stage_draft_to_clipboard(text) {
-            return json!({ "ok": false, "status": "clipboard_error", "message": e });
+        if !document_current(target) {
+            return json!({"ok":false,"status":"target_changed"});
         }
-        let hk = press_hotkey(&["ctrl".into(), "v".into()], Some(hwnd), ks, cancel);
-        if hk["ok"] != true { return hk; }
+        let seq = match stage_clipboard(text) {
+            Ok((_, seq)) => seq,
+            Err(e) => return json!({ "ok": false, "status": "clipboard_error", "message": e }),
+        };
+        let hk = press_hotkey_inner(
+            &["ctrl".into(), "v".into()],
+            Some(hwnd),
+            ks,
+            cancel,
+            Some((target, Some(seq))),
+        );
+        if hk["ok"] != true {
+            return hk;
+        }
         mark_agent_input_now();
         std::thread::sleep(std::time::Duration::from_millis(45));
     }
     if press_enter {
         // Switching windows after Ctrl+V must never deliver Enter to a new target.
         if let Err(mut err) = guarded_focus(hwnd, ks, cancel, true) {
-            if !text.trim().is_empty() { err["completed_inputs"] = json!(4); }
+            if !text.trim().is_empty() {
+                err["completed_inputs"] = json!(4);
+            }
             return err;
+        }
+        if !document_current(target) {
+            return json!({"ok":false,"status":"target_changed","completed_inputs":if text.trim().is_empty() { 0 } else { 4 }});
         }
         if let Err(err) = tap_vk(0x0D, 18, if text.trim().is_empty() { 0 } else { 4 }) {
             return err;
@@ -2178,7 +2347,6 @@ fn paste_text_atomic(
         "press_enter": press_enter,
     })
 }
-
 
 /// Reject the entire request if any cell is malformed. Filtering would shift
 /// continuation indices and could turn a bad request into a partial write.
@@ -2357,24 +2525,25 @@ fn sheet_read_tsv_inner(
     }
     if let Err(error) = guarded_focus(hwnd, ks, cancel, verify) { return error; }
     std::thread::sleep(std::time::Duration::from_millis(80));
+    if !document_current(&info) { return json!({"ok":false,"status":"target_changed"}); }
     if let Some(r) = range.map(str::trim).filter(|s| !s.is_empty()) {
         let key = if let Some((x,y)) = name_box {
             let click = move_and_click(hwnd, info.bbox(), x, y, "left", false, ks, cancel);
             if click["ok"] != true { return click; }
             "a"
         } else { "g" };
-        let hk_g = press_hotkey(&["ctrl".into(), key.into()], Some(hwnd), ks, cancel);
+        let hk_g = press_hotkey_inner(&["ctrl".into(), key.into()], Some(hwnd), ks, cancel, Some((&info, None)));
         if hk_g.get("ok").and_then(|v| v.as_bool()) != Some(true) {
             return hk_g;
         }
         std::thread::sleep(std::time::Duration::from_millis(120));
-        let p = type_unicode_text(r, Some(hwnd), true, ks, cancel);
+        let p = type_unicode_text_inner(r, Some(hwnd), true, ks, cancel, Some(&info));
         if p.get("ok").and_then(|v| v.as_bool()) != Some(true) {
             return p;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     } else {
-        let hk_a = press_hotkey(&["ctrl".into(), "a".into()], Some(hwnd), ks, cancel);
+        let hk_a = press_hotkey_inner(&["ctrl".into(), "a".into()], Some(hwnd), ks, cancel, Some((&info, None)));
         if hk_a.get("ok").and_then(|v| v.as_bool()) != Some(true) {
             return hk_a;
         }
@@ -2382,7 +2551,7 @@ fn sheet_read_tsv_inner(
     }
     use windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber;
     let before_copy = unsafe { GetClipboardSequenceNumber() };
-    let hk_c = press_hotkey(&["ctrl".into(), "c".into()], Some(hwnd), ks, cancel);
+    let hk_c = press_hotkey_inner(&["ctrl".into(), "c".into()], Some(hwnd), ks, cancel, Some((&info, None)));
     if hk_c.get("ok").and_then(|v| v.as_bool()) != Some(true) {
         return hk_c;
     }
@@ -2404,6 +2573,7 @@ fn sheet_read_tsv_inner(
     };
     match read_clipboard_text(gate, 40_000) {
         Ok(raw) => {
+            if !document_current(&info) { return json!({"ok":false,"status":"target_changed"}); }
             let mut clip = fresh_copy(before_copy, after_copy, unsafe { GetClipboardSequenceNumber() }, raw);
             if clip["ok"] != true { return clip; }
             let summary = summarize_tsv_table(clip["text"].as_str().unwrap_or(""), 40);
@@ -2435,13 +2605,22 @@ pub fn sheet_fill_cells(
     cancel: Option<&AtomicBool>,
 ) -> Value {
     let start = std::time::Instant::now();
-    let mut result = sheet_fill_cells_inner(hwnd, cells, name_box_xy_norm, gate, ks, cancel);
+    let target = get_window_info(Some(hwnd));
+    let mut result = sheet_fill_cells_inner(hwnd, cells, name_box_xy_norm, gate, ks, cancel, target.as_ref());
     if result["ok"] == true {
         let plan = readback_plan(cells);
         let mut verified = 0;
         let mut reason = "unverified";
         for (range, expected) in &plan {
+            if !target.as_ref().is_some_and(document_current) {
+                reason = "target_changed";
+                break;
+            }
             let clip = sheet_read_tsv_inner(hwnd, Some(range), gate, ks, cancel, true, name_box_xy_norm);
+            if !target.as_ref().is_some_and(document_current) || clip["status"] == "target_changed" {
+                reason = "target_changed";
+                break;
+            }
             if !matches_readback(&clip, expected) {
                 reason = if clip["ok"] == true { "mismatch" } else { "readback_unavailable" };
                 result["verification_status"] = clip["status"].clone();
@@ -2466,6 +2645,7 @@ fn sheet_fill_cells_inner(
     gate: &ActionGate,
     ks: &KillSwitch,
     cancel: Option<&AtomicBool>,
+    target: Option<&WindowInfo>,
 ) -> Value {
     use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
@@ -2479,7 +2659,7 @@ fn sheet_fill_cells_inner(
     }
     let mut seen = std::collections::HashSet::new();
     for (cell_ref, text) in cells {
-        if !seen.insert(cell_ref.trim().to_ascii_uppercase()) || text.contains(['\t','\r','\n']) || text.trim().is_empty() {
+        if !seen.insert(cell_ref.trim().to_ascii_uppercase()) || text.contains(['\t','\r','\n','\0']) || text.trim().is_empty() {
             return json!({"ok":false,"status":"invalid_args","message":"每个地址仅可写一次，值须为非空单行文本"});
         }
         if cell_xy(cell_ref).is_none() {
@@ -2490,7 +2670,7 @@ fn sheet_fill_cells_inner(
             });
         }
     }
-    let info = match get_window_info(Some(hwnd)) {
+    let info = match target.cloned() {
         Some(i) => i,
         None => return json!({ "ok": false, "status": "window_not_found", "message": "找不到目标窗口" }),
     };
@@ -2536,7 +2716,7 @@ fn sheet_fill_cells_inner(
                 });
             }
         }
-        let Some(current) = get_window_info(Some(hwnd)).filter(|w| w.pid == info.pid) else {
+        let Some(current) = get_window_info(Some(hwnd)).filter(|w| same_document(&info,w)) else {
             return json!({"ok":false,"status":"target_changed","filled_count":filled_cells.len(),"total":cells.len()});
         };
         if gate.is_privacy_blacklisted(&current.process_name, &current.title).is_some() {
@@ -2558,7 +2738,7 @@ fn sheet_fill_cells_inner(
             }
         }
         let key = if name_box_xy_norm.is_some() { "a" } else { "g" };
-        let select = press_hotkey(&["ctrl".into(), key.into()], Some(hwnd), ks, cancel);
+        let select = press_hotkey_inner(&["ctrl".into(), key.into()], Some(hwnd), ks, cancel, Some((&info, None)));
         if select.get("ok").and_then(|v| v.as_bool()) != Some(true) {
             return json!({
                 "ok": false,
@@ -2573,12 +2753,12 @@ fn sheet_fill_cells_inner(
         if name_box_xy_norm.is_none() {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
-        let nav = type_unicode_text(cell_ref.trim(), Some(hwnd), true, ks, cancel);
+        let nav = type_unicode_text_inner(cell_ref.trim(), Some(hwnd), true, ks, cancel, Some(&info));
         if nav.get("ok").and_then(|v| v.as_bool()) != Some(true) {
             return json!({
                 "ok": false,
                 "status": nav.get("status").and_then(|v| v.as_str()).unwrap_or("nav_failed"),
-                "completed_inputs": nav["completed_inputs"].as_u64().unwrap_or(0),
+                "completed_inputs": nav["completed_inputs"].as_u64().or_else(|| nav["completed_utf16_units"].as_u64()).unwrap_or(0),
                 "completed_utf16_units": nav["completed_utf16_units"].as_u64().unwrap_or(0),
                 "total": cells.len(),
                 "filled_count": filled_cells.len(),
@@ -2587,7 +2767,7 @@ fn sheet_fill_cells_inner(
             });
         }
         std::thread::sleep(std::time::Duration::from_millis(60));
-        let pasted = paste_text_atomic(hwnd, text, true, ks, cancel);
+        let pasted = paste_text_atomic(&info, text, true, ks, cancel);
         if pasted.get("ok").and_then(|v| v.as_bool()) != Some(true) {
             return json!({
                 "ok": false,
@@ -2728,7 +2908,7 @@ fn desktop_batch_inner(
             "paste" => {
                 let text = step.get("text").and_then(|v| v.as_str()).unwrap_or("");
                 let enter = step.get("press_enter").and_then(|v| v.as_bool()).unwrap_or(false);
-                paste_text_atomic(hwnd, text, enter, ks, cancel)
+                paste_text_atomic(&info, text, enter, ks, cancel)
             }
             "type" => {
                 let text = step.get("text").and_then(|v| v.as_str()).unwrap_or("");

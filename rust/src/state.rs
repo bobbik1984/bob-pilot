@@ -77,6 +77,8 @@ pub struct HudPrefs {
     pub browser_mode: String,
     pub wechat_mode: String,
     pub pin_input: bool,
+    #[serde(default)]
+    pub capture_stealth: bool,
     pub knowledge_registry: String,
 }
 
@@ -94,6 +96,7 @@ impl Default for HudPrefs {
             browser_mode: "auto".to_string(),
             wechat_mode: "readonly".to_string(),
             pin_input: false,
+            capture_stealth: false,
             knowledge_registry: String::new(),
         }
     }
@@ -158,6 +161,9 @@ impl HudPrefs {
         }
         if let Some(v) = map.get("pin_input").and_then(|v| v.as_bool()) {
             p.pin_input = v;
+        }
+        if let Some(v) = map.get("capture_stealth").and_then(|v| v.as_bool()) {
+            p.capture_stealth = v;
         }
         if let Some(v) = map.get("knowledge_registry").and_then(|v| v.as_str()) {
             p.knowledge_registry = v.trim().to_string();
@@ -585,6 +591,12 @@ mod tests {
         let saved: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(saved.get("custom_key").and_then(|v| v.as_str()), Some("keep_me"));
         assert!(!prefs.pin_input);
+        assert!(!prefs.capture_stealth);
+        for mode in [true,false] {
+            patch.insert("capture_stealth".into(),json!(mode));
+            save_prefs_patch(td.path(),&patch).unwrap();
+            assert_eq!(load_prefs(td.path()).capture_stealth,mode);
+        }
     }
 
     #[test]

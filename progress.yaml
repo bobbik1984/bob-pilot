@@ -97,6 +97,11 @@ milestones: &milestones
       - id: P9-Local
         title: "按次语音打断、实时纠偏、内存差分和 CDP 提速"
         status: done
+      - id: P9-HUD
+        title: "桌宠截屏和语音、设置窗口、模型参数与执行复核"
+        status: done
+        decision: BP-D-020
+        evidence: docs/evidence/2026-12-21-p9-hud-and-provider-checks.md
       - id: P9-Acceptance
         title: "跨屏、真实工作簿、外部流式模型及语音联调"
         status: pending

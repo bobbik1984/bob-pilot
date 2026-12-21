@@ -594,156 +594,230 @@ pub fn cdp_open_tab(state_root: &Path, url: &str, port: u16, gate: &ActionGate) 
     }))
 }
 
-pub fn cdp_snapshot(_state_root: &Path, port: u16, gate: &ActionGate) -> Value {
-    let (ws, _target) = match pick_latest_page_target(port, gate) {
-        Ok(v) => v,
-        Err(e) => return json!({
-            "ok": false,
-            "status": "cdp_unavailable",
-            "message": e,
-            "hint": "Call pilot_browser_open(url=...) first to launch or attach the persistent work Edge tab.",
-        }),
-    };
-    let mut client = match CdpWsClient::connect(&ws) {
-        Ok(c) => c,
-        Err(e) => return json!({ "ok": false, "status": "cdp_ws_error", "message": e }),
-    };
-    let js = r#"(() => {
-        const els = Array.from(document.querySelectorAll('a,button,input,textarea,select,[role="button"],[role="link"]'));
-        document.querySelectorAll('[data-bob-id]').forEach(el => el.removeAttribute('data-bob-id'));
-        const items = [];
-        let idx = 1;
-        for (const el of els) {
-            if (idx > 60) break;
-            const r = el.getBoundingClientRect();
-            if (r.width <= 0 || r.height <= 0) continue;
-            const bid = 'b' + idx;
-            el.setAttribute('data-bob-id', bid);
-            const secret = el.type === 'password' || /password|passwd|otp|cvv|card|pin|one-time-code/i.test([el.id,el.name,el.autocomplete].join(' '));
-            const rawText = secret ? '' : (el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('placeholder') || '').replace(/\s+/g, ' ').trim();
-            items.push({
-                id: bid,
-                tag: el.tagName.toLowerCase(),
-                type: (el.getAttribute('type') || '').toLowerCase(),
-                text: rawText.slice(0, 80),
-                href: el.tagName.toLowerCase() === 'a' ? (el.href || '').slice(0, 140) : ''
-            });
-            idx++;
-        }
-        const bodyText = (document.body ? (document.body.innerText || '') : '').replace(/\s+/g, ' ').trim().slice(0, 2500);
-        return { url: location.href, title: document.title, text_snippet: bodyText, elements: items };
-    })()"#;
-    match client.eval_value(js) {
-        Ok(val) => {
-            let mut out = val;
-            if let Some(obj) = out.as_object_mut() {
-                obj.insert("ok".into(), json!(true));
-                obj.insert("status".into(), json!("ok"));
-                obj.insert("background".into(), json!(true));
-            }
-            out
-        }
-        Err(e) => json!({ "ok": false, "status": "cdp_eval_error", "message": e }),
-    }
-}
+/// One observation per stdio connection or independent HUD turn. Keep the actual
+/// tab socket and remote node references. Never look up b1 in the current tab.
+#[derive(Default)]
+pub struct ObservedPage(Option<BoundView>);
 
-pub fn cdp_click_element(_state_root: &Path, element_id: &str, port: u16, gate: &ActionGate) -> Value {
-    let bid = element_id.trim();
-    if !is_valid_element_id(bid) {
-        return crate::receipt::action(json!({ "ok": false, "status": "invalid_element_id", "message": "element_id must look like b1..b60" }));
-    }
-    let (ws, _target) = match pick_latest_page_target(port, gate) {
-        Ok(v) => v,
-        Err(e) => return crate::receipt::action(json!({ "ok": false, "status": "cdp_unavailable", "message": e })),
-    };
-    let mut client = match CdpWsClient::connect(&ws) {
-        Ok(c) => c,
-        Err(e) => return crate::receipt::action(json!({ "ok": false, "status": "cdp_ws_error", "message": e })),
-    };
-    let id_json = serde_json::to_string(bid).unwrap_or_else(|_| "\"b1\"".into());
-    let js = format!(
-        r#"(() => {{
-            const el = document.querySelector('[data-bob-id=' + {id_json} + ']');
-            if (!el) return {{ ok: false, status: 'element_not_found', message: 'Element not found' }};
-            if (/password|passwd|otp|cvv|card|pin|one-time-code|file|hidden/i.test([el.type,el.id,el.name,el.autocomplete].join(' '))) return {{ok:false,status:'denied_sensitive_input'}};
-            const label = (el.innerText || el.getAttribute('aria-label') || el.getAttribute('title') || (['button','submit'].includes(el.type) && el.value) || '').replace(/\s+/g, ' ').trim();
-            const low = label.toLowerCase();
-            const risky = ['支付','付款','提交订单','确认支付','删除','发送','send','delete','pay','checkout'];
-            const riskText = [low,el.getAttribute('aria-label'),el.title,el.type === 'submit' ? el.value : ''].join(' ').toLowerCase();
-            if (risky.some(k => riskText.includes(k))) {{
-                return {{ ok: false, status: 'requires_human_confirm', message: 'High-risk action blocked: ' + label.slice(0, 60) }};
-            }}
-            el.scrollIntoView({{ block: 'center', inline: 'nearest' }});
-            const state = () => [el.checked, el.getAttribute('aria-checked'), el.getAttribute('aria-pressed'), el.getAttribute('aria-expanded')].join('|');
-            const before = state();
-            el.click();
-            const changed = el.isConnected && before !== state();
-            return {{ ok: true, readback_verified: changed, status: 'ok', clicked_id: {id_json}, text: label.slice(0, 80), background: true }};
-        }})()"#
-    );
-    match client.eval_value(&js) {
-        Ok(val) => crate::receipt::action(val),
-        Err(e) => crate::receipt::action(json!({ "ok": false, "status": "cdp_eval_error", "message": e })),
-    }
-}
-
-pub fn cdp_type_element(
-    _state_root: &Path,
-    element_id: &str,
-    text: &str,
-    press_enter: bool,
+struct BoundView {
+    client: CdpWsClient,
+    object: String,
+    target: String,
     port: u16,
-    gate: &ActionGate,
-) -> Value {
-    let bid = element_id.trim();
-    if !is_valid_element_id(bid) {
-        return crate::receipt::action(json!({ "ok": false, "status": "invalid_element_id", "message": "element_id must look like b1..b60" }));
+    url: String,
+}
+
+fn need_snapshot() -> Value {
+    crate::receipt::action(json!({"ok":false,"status":"target_changed",
+        "hint":"Observe the intended tab again before acting."}))
+}
+
+impl ObservedPage {
+    pub fn clear(&mut self) {
+        self.0 = None;
     }
-    let (ws, _target) = match pick_latest_page_target(port, gate) {
-        Ok(v) => v,
-        Err(e) => return crate::receipt::action(json!({ "ok": false, "status": "cdp_unavailable", "message": e })),
-    };
-    let mut client = match CdpWsClient::connect(&ws) {
-        Ok(c) => c,
-        Err(e) => return crate::receipt::action(json!({ "ok": false, "status": "cdp_ws_error", "message": e })),
-    };
-    let clean_text: String = text.chars().take(1000).collect();
-    let id_json = serde_json::to_string(bid).unwrap_or_else(|_| "\"b1\"".into());
-    let text_json = serde_json::to_string(&clean_text).unwrap_or_else(|_| "\"\"".into());
-    let enter_js = if press_enter { "true" } else { "false" };
-    let js = format!(
-        r#"(async () => {{
-            const el = document.querySelector('[data-bob-id=' + {id_json} + ']');
-            if (!el) return {{ ok: false, status: 'element_not_found', message: 'Element not found' }};
-            const t = (el.getAttribute('type') || '').toLowerCase();
-            const meta = ((el.getAttribute('name') || '') + ' ' + (el.getAttribute('id') || '') + ' ' + (el.getAttribute('autocomplete') || '')).toLowerCase();
-            if (['password','file','hidden'].includes(t) || /(password|passwd|otp|cvv|card|pin|one-time-code)/.test(meta)) {{
-                return {{ ok: false, status: 'denied_sensitive_input', message: 'Sensitive credential/payment input is blocked' }};
-            }}
-            if (!['INPUT','TEXTAREA'].includes(el.tagName) || el.disabled || el.readOnly ||
-                !['text','textarea','search','email','url','tel'].includes(el.type))
-                return {{ok:false,status:'denied'}};
-            const val = {text_json};
-            const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-            const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-            if (setter) setter.call(el, val); else el.value = val;
-            el.dispatchEvent(new Event('input', {{ bubbles: true }}));
-            el.dispatchEvent(new Event('change', {{ bubbles: true }}));
-            if ({enter_js}) {{
-                el.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }}));
-                el.dispatchEvent(new KeyboardEvent('keyup', {{ key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }}));
-            }}
-            await new Promise(resolve => setTimeout(resolve, 60));
-            const matched = !{enter_js} && el.isConnected && el.value === val;
-            return {{ ok: true, status: 'ok', element_id: {id_json}, char_count: val.length, press_enter: {enter_js}, readback_verified: matched, background: true }};
-        }})()"#
-    );
-    match client.eval_value(&js) {
-        Ok(val) => crate::receipt::action(val),
-        Err(e) => crate::receipt::action(json!({ "ok": false, "status": "cdp_eval_error", "message": e })),
+
+    pub fn snapshot(&mut self, port: u16, gate: &ActionGate) -> Value {
+        self.clear();
+        let (ws, target) = match pick_latest_page_target(port, gate) {
+            Ok(v) => v,
+            Err(e) => {
+                return json!({"ok":false,"status":"cdp_unavailable","message":e,
+                "hint":"Open the work Edge tab before observing."})
+            }
+        };
+        let Some(id) = target["id"].as_str().filter(|id| !id.is_empty()) else {
+            return need_snapshot();
+        };
+        if !parse_loopback_ws_url(&ws)
+            .is_ok_and(|(_, p, path)| p == port && path == format!("/devtools/page/{id}"))
+        {
+            return need_snapshot();
+        }
+        let Ok(mut client) = CdpWsClient::connect(&ws) else {
+            return json!({"ok":false,"status":"cdp_ws_error"});
+        };
+        // Build a view and a private list together. Do not add attributes to
+        // the document or return the remote object ID to an MCP caller.
+        let snapshot = r#"(() => {
+            const nodes=[], items=[];
+            const identity=e=>[e.tagName,e.id,e.type,e.name,e.href,e.placeholder,e.getAttribute('aria-label'),
+                e.getAttribute('role'),e.matches('button,a,[role=button],[role=link]')?e.innerText:''].join('\n');
+            for(const el of document.querySelectorAll('a,button,input,textarea,select,[role="button"],[role="link"]')){
+                if(items.length>=60)break;
+                const r=el.getBoundingClientRect();
+                if(!r.width || !r.height || getComputedStyle(el).visibility!=='visible')continue;
+                const id='b'+(items.length+1);
+                const secret=el.type==='password'||/password|passwd|otp|cvv|card|pin|one-time-code/i.test([el.id,el.name,el.autocomplete].join(' '));
+                const text=secret?'':(el.innerText||el.value||el.getAttribute('aria-label')||el.placeholder||'').replace(/\s+/g,' ').trim();
+                items.push({id,tag:el.tagName.toLowerCase(),type:(el.getAttribute('type')||'').toLowerCase(),
+                    text:text.slice(0,80),href:el.tagName==='A'?(el.href||'').slice(0,140):''});
+                nodes.push({el,key:identity(el)});
+            }
+            const view={url:location.href,title:document.title,elements:items,
+                text_snippet:(document.body?.innerText||'').replace(/\s+/g,' ').trim().slice(0,2500)};
+            return {nodes,identity,view};
+        })()"#;
+        let result = client.send_command(
+            "Runtime.evaluate",
+            json!({"expression":snapshot,"returnByValue":false}),
+        );
+        let Some(object) = result
+            .ok()
+            .and_then(|v| v["result"]["objectId"].as_str().map(str::to_owned))
+        else {
+            return json!({"ok":false,"status":"cdp_eval_error"});
+        };
+        let result = client.send_command(
+            "Runtime.callFunctionOn",
+            json!({"objectId":object,
+            "functionDeclaration":"function(){return this.view}","returnByValue":true}),
+        );
+        let Ok(mut response) = result else {
+            return need_snapshot();
+        };
+        let mut view = response["result"]["value"].take();
+        let Some(url) = view["url"].as_str().map(str::to_owned) else {
+            return need_snapshot();
+        };
+        if gate.is_privacy_blacklisted("msedge.exe", &url).is_some()
+            || gate
+                .is_privacy_blacklisted("msedge.exe", view["title"].as_str().unwrap_or(""))
+                .is_some()
+        {
+            return json!({"ok":false,"status":"privacy_blacklist"});
+        }
+        view["ok"] = json!(true);
+        view["status"] = json!("ok");
+        view["background"] = json!(true);
+        view["target_id"] = json!(id);
+        self.0 = Some(BoundView {
+            client,
+            object,
+            target: id.to_owned(),
+            port,
+            url,
+        });
+        view
+    }
+
+    pub fn act(
+        &mut self,
+        port: u16,
+        gate: &ActionGate,
+        target: Option<&str>,
+        element_id: &str,
+        input: Option<(&str, bool)>,
+    ) -> Value {
+        let bid = element_id.trim();
+        if !is_valid_element_id(bid) || input.is_some_and(|(s, _)| s.chars().count() > 1000) {
+            return crate::receipt::action(
+                json!({"ok":false,"status":if !is_valid_element_id(bid){"invalid_element_id"}else{"invalid_args"}}),
+            );
+        }
+        let Some(bound) = self.0.as_mut() else {
+            return need_snapshot();
+        };
+        if port != bound.port || target.is_some_and(|id| id != bound.target) {
+            return need_snapshot();
+        }
+        let Ok(meta) = bound
+            .client
+            .eval_value("({url:location.href,title:document.title})")
+        else {
+            self.clear();
+            return need_snapshot();
+        };
+        if meta["url"] != bound.url {
+            self.clear();
+            return need_snapshot();
+        }
+        if gate
+            .is_privacy_blacklisted("msedge.exe", &bound.url)
+            .is_some()
+            || gate
+                .is_privacy_blacklisted("msedge.exe", meta["title"].as_str().unwrap_or(""))
+                .is_some()
+        {
+            self.clear();
+            return crate::receipt::action(json!({"ok":false,"status":"privacy_blacklist"}));
+        }
+        let action = r#"async function(id,title,input){
+            const node=this.nodes[Number(id.slice(1))-1];
+            if(!node)return {ok:false,status:'element_not_found'};
+            const el=node.el;
+            const current=()=>location.href===this.view.url && document.title===title &&
+                el.ownerDocument===document && el.isConnected && this.identity(el)===node.key &&
+                el.getClientRects().length>0 && getComputedStyle(el).visibility==='visible';
+            if(!current())return {ok:false,status:'target_changed'};
+            if(el.disabled||el.getAttribute('aria-disabled')==='true')return {ok:false,status:'denied'};
+            if(/password|passwd|otp|cvv|card|pin|one-time-code|file|hidden/i.test([el.type,el.id,el.name,el.autocomplete].join(' ')))
+                return {ok:false,status:'denied_sensitive_input'};
+            if(input){
+                if(!['INPUT','TEXTAREA'].includes(el.tagName)||el.readOnly||
+                   !['text','textarea','search','email','url','tel'].includes(el.type)) return {ok:false,status:'denied'};
+                const [val,enter]=input;
+                const proto=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;
+                Object.getOwnPropertyDescriptor(proto,'value').set.call(el,val);
+                for (const type of ['input','change'])el.dispatchEvent(new Event(type,{bubbles:true}));
+                if(enter && current()){
+                    for(const type of ['keydown','keyup'])el.dispatchEvent(new KeyboardEvent(type,{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true}));
+                }
+                await new Promise(resolve=>setTimeout(resolve,60));
+                return {ok:true,readback_verified:!enter&&current()&&el.value===val,status:'ok',element_id:id,
+                    char_count:val.length,press_enter:enter,background:true};
+            }
+            const label=(el.innerText||el.getAttribute('aria-label')||el.title||(['button','submit'].includes(el.type)&&el.value)||'').replace(/\s+/g,' ').trim();
+            const risk=[label,el.getAttribute('aria-label'),el.title,el.type==='submit'?el.value:''].join(' ');
+            if(/支付|付款|提交订单|确认支付|删除|发送|send|delete|pay|checkout/i.test(risk))
+                return {ok:false,status:'requires_human_confirm'};
+            el.scrollIntoView({block:'center',inline:'nearest'});
+            if(!current())return {ok:false,status:'target_changed'};
+            const state=()=>[el.checked,el.getAttribute('aria-checked'),el.getAttribute('aria-pressed'),el.getAttribute('aria-expanded')].join('|');
+            const before=state();
+            el.click();
+            return {ok:true,readback_verified:el.isConnected&&before!==state(),status:'ok',clicked_id:id,text:label.slice(0,80),background:true};
+        }"#;
+        let result=bound.client.send_command("Runtime.callFunctionOn",json!({
+            "objectId":bound.object,"functionDeclaration":action,"returnByValue":true,"awaitPromise":true,
+            "arguments":[{"value":bid},{"value":meta["title"]},{"value":input}]
+        }));
+        match result {
+            Ok(mut v) if v["result"]["value"].is_object() => {
+                let mut value = v["result"]["value"].take();
+                value["target_id"] = json!(bound.target);
+                if value["status"] == "target_changed" {
+                    self.clear();
+                }
+                crate::receipt::action(value)
+            }
+            Err(e)
+                if e.starts_with("CDP error:")
+                    && (e.contains("context") || e.contains("object")) =>
+            {
+                self.clear();
+                need_snapshot()
+            }
+            _ => {
+                // The connection may have dropped after dispatch. Never silently retry.
+                self.clear();
+                crate::receipt::action(
+                    json!({"ok":false,"status":"cdp_eval_error","outcome_unknown":true}),
+                )
+            }
+        }
     }
 }
 
+#[test]
+fn unbound_actions_do_not_retarget_an_unrelated_tab() {
+    let mut page = ObservedPage::default();
+    for input in [None, Some(("sample", false))] {
+        let v = page.act(DEFAULT_CDP_PORT, &ActionGate::new(), None, "b1", input);
+        assert_eq!(v["execution_status"], "not_executed");
+        assert_eq!(v["status"], "target_changed");
+    }
+}
 
 /// One socket for one replay. Never silently switch to another tab between steps.
 #[derive(Default)]

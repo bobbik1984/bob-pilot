@@ -64,6 +64,119 @@ pub fn build_multipart_wav(boundary: &str, model: &str, wav_bytes: &[u8]) -> Vec
     body
 }
 
+/// Input level and endpoint detection for the existing 100 ms WinMM buffers.
+/// A tap or a single spike is not evidence that the user dictated anything.
+#[derive(Default)]
+struct SpeechGate {
+    loud: u8,
+    quiet: u8,
+    heard: bool,
+}
+
+impl SpeechGate {
+    fn observe(&mut self, rms: f32) -> u8 {
+        if rms >= 380.0 {
+            self.loud = self.loud.saturating_add(1);
+            self.heard |= self.loud >= 2;
+        } else {
+            self.loud = 0;
+        }
+        self.quiet = if self.heard && rms < 220.0 {
+            self.quiet.saturating_add(1)
+        } else {
+            0
+        };
+        match rms as u32 {
+            0..=219 => 0,
+            220..=379 => 1,
+            380..=899 => 2,
+            900..=1799 => 3,
+            _ => 4,
+        }
+    }
+    fn endpoint(&self, elapsed_secs: u64) -> bool {
+        (!self.heard && elapsed_secs >= 5) || self.quiet >= 14
+    }
+    fn should_transcribe(&self, samples: usize, cancelled: bool) -> bool {
+        !cancelled && self.heard && samples >= 4000
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MicAction {
+    Start,
+    Cancel,
+    Finish,
+}
+
+pub fn mic_action(recording: bool, heard: bool, transcribing: bool) -> MicAction {
+    if transcribing || recording && !heard {
+        MicAction::Cancel
+    } else if recording {
+        MicAction::Finish
+    } else {
+        MicAction::Start
+    }
+}
+
+pub fn cue(lang: &str, transcribing: bool, heard: bool) -> &'static str {
+    match (lang.starts_with("en"), transcribing, heard) {
+        (true, true, _) => "Transcribing · click to cancel",
+        (true, false, true) => "Pause to send · Esc cancels",
+        (true, false, false) => "Listening · click to cancel",
+        (_, true, _) => "正在识别 · 再点取消",
+        (_, false, true) => "停顿或再点发送 · Esc 取消",
+        (_, false, false) => "正在聆听 · 再点取消",
+    }
+}
+
+/// Keep raw service errors and possible transcript fragments off the HUD.
+pub fn user_error(lang: &str, error: &str) -> String {
+    let code = error
+        .strip_prefix("WinHTTP request failed (code ")
+        .and_then(|e| e.strip_suffix(')'))
+        .and_then(|s| s.parse::<u32>().ok());
+    let (cn, en) = match code {
+        Some(12002) => (
+            "语音识别超时，请稍后重试。",
+            "Transcription timed out. Try again later.",
+        ),
+        Some(12007 | 12029 | 12030) => (
+            "无法连接语音服务，请检查网络。",
+            "Check your connection to the voice service.",
+        ),
+        Some(_) => (
+            "语音服务连接失败，请检查网络。",
+            "Could not connect to the voice service.",
+        ),
+        None if error.contains("HTTP 401") || error.contains("HTTP 403") => (
+            "语音服务未授权，请检查模型设置。",
+            "Check voice service access in settings.",
+        ),
+        None if error.contains("HTTP 429") => (
+            "语音服务繁忙或额度不足，请稍后重试。",
+            "Voice service is busy or out of quota.",
+        ),
+        None if error.contains("winmm") || error.contains("麦克风") => (
+            "麦克风不可用，请检查设备和权限。",
+            "Check your microphone and permissions.",
+        ),
+        None if error.contains("未识别出文字") => (
+            "没听清，请再说一次。",
+            "No speech recognized. Please try again.",
+        ),
+        None => (
+            "语音识别失败，请稍后重试。",
+            "Transcription failed. Please try again.",
+        ),
+    };
+    let text = if lang.starts_with("en") { en } else { cn };
+    match code {
+        Some(n) => format!("{text} ({n})"),
+        None => text.into(),
+    }
+}
+
 #[cfg(windows)]
 mod winmm_rec {
     use super::*;
@@ -124,6 +237,7 @@ mod winmm_rec {
         stop_flag: &Arc<AtomicBool>,
         cancel_flag: &Arc<AtomicBool>,
         max_secs: u64,
+        mut on_level: impl FnMut(u8, bool),
     ) -> Result<Vec<u8>, String> {
         let sample_rate = 16_000u32;
         let chunk_samples = 1_600usize; // 100ms per chunk
@@ -183,17 +297,15 @@ mod winmm_rec {
         let started = Instant::now();
         let max_dur = Duration::from_secs(max_secs.clamp(3, 60));
         let mut recorded: Vec<i16> = Vec::with_capacity(sample_rate as usize * 8);
-        let mut heard_speech = false;
-        let mut silent_chunks = 0usize;
-        let mut cancelled = false;
+        let mut gate = SpeechGate::default();
+        let mut last_level = (0, false);
         let mut next_idx = 0usize;
 
         while started.elapsed() < max_dur {
             if cancel_flag.load(Ordering::Relaxed) {
-                cancelled = true;
                 break;
             }
-            if stop_flag.load(Ordering::Relaxed) {
+            if stop_flag.load(Ordering::Acquire) || gate.endpoint(started.elapsed().as_secs()) {
                 break;
             }
 
@@ -207,12 +319,10 @@ mod winmm_rec {
                     for pair in slice.chunks_exact(2) {
                         chunk.push(i16::from_le_bytes([pair[0], pair[1]]));
                     }
-                    let rms = compute_pcm16_rms(&chunk);
-                    if rms >= 380.0 {
-                        heard_speech = true;
-                        silent_chunks = 0;
-                    } else if heard_speech && rms < 220.0 {
-                        silent_chunks += 1;
+                    let level = gate.observe(compute_pcm16_rms(&chunk));
+                    if last_level != (level, gate.heard) {
+                        last_level = (level, gate.heard);
+                        on_level(level, gate.heard);
                     }
                     recorded.extend_from_slice(&chunk);
                 }
@@ -223,10 +333,6 @@ mod winmm_rec {
                     waveInAddBuffer(hwi, hdrs[next_idx].as_mut(), hdr_size);
                 }
                 next_idx = (next_idx + 1) % num_bufs;
-
-                if heard_speech && silent_chunks >= 14 {
-                    break;
-                }
             } else {
                 std::thread::sleep(Duration::from_millis(20));
             }
@@ -241,12 +347,8 @@ mod winmm_rec {
             waveInClose(hwi);
         }
 
-        if cancelled {
-            return Err("cancelled".to_string());
-        }
-        // Require at least 0.25s of audio to avoid accidental empty clicks.
-        if recorded.len() < 4_000 {
-            return Err("未检测到有效语音，请靠近麦克风重试。".to_string());
+        if !gate.should_transcribe(recorded.len(), cancel_flag.load(Ordering::Acquire)) {
+            return Err("cancelled".into());
         }
         Ok(encode_wav_pcm16_mono(&recorded, sample_rate))
     }
@@ -260,6 +362,7 @@ pub fn record_voice_wav(
     _stop_flag: &Arc<AtomicBool>,
     _cancel_flag: &Arc<AtomicBool>,
     _max_secs: u64,
+    _on_level: impl FnMut(u8, bool),
 ) -> Result<Vec<u8>, String> {
     Err("Native voice capture is Windows-only".to_string())
 }
@@ -277,14 +380,24 @@ pub fn transcribe_wav(state_root: &Path, wav_bytes: &[u8]) -> Result<String, Str
                 let snippet: String = sanitize_text(&raw).chars().take(180).collect();
                 return Err(format!("语音识别失败 (HTTP {status}): {snippet}"));
             }
-            let val: Value = serde_json::from_str(&raw).map_err(|e| format!("解析转写结果失败: {e}"))?;
-            let text = val.get("text").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            let val: Value =
+                serde_json::from_str(&raw).map_err(|e| format!("解析转写结果失败: {e}"))?;
+            let text = val
+                .get("text")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
             if text.is_empty() {
                 return Err("未识别出文字内容。".to_string());
             }
             Ok(text)
         }
-        VoiceBackend::Gemini { base_url, model, api_key } => {
+        VoiceBackend::Gemini {
+            base_url,
+            model,
+            api_key,
+        } => {
             let endpoint = format!("{}/chat/completions", base_url.trim_end_matches('/'));
             let b64 = BASE64.encode(wav_bytes);
             let payload = json!({
@@ -302,7 +415,8 @@ pub fn transcribe_wav(state_root: &Path, wav_bytes: &[u8]) -> Result<String, Str
                 let snippet: String = sanitize_text(&raw).chars().take(180).collect();
                 return Err(format!("Gemini 语音识别失败 (HTTP {status}): {snippet}"));
             }
-            let val: Value = serde_json::from_str(&raw).map_err(|e| format!("解析转写结果失败: {e}"))?;
+            let val: Value =
+                serde_json::from_str(&raw).map_err(|e| format!("解析转写结果失败: {e}"))?;
             let text = val
                 .pointer("/choices/0/message/content")
                 .and_then(|v| v.as_str())
@@ -323,6 +437,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn silence_tap_cancel_and_normal_speech_are_distinct() {
+        let mut detector = SpeechGate::default();
+        assert_eq!(mic_action(false, false, false), MicAction::Start);
+        for _ in 0..50 {
+            detector.observe(0.0);
+        }
+        assert!(detector.endpoint(5));
+        assert!(!detector.should_transcribe(80_000, false));
+        detector.observe(1500.0);
+        detector.observe(0.0);
+        assert_eq!(mic_action(true, detector.heard, false), MicAction::Cancel);
+        assert!(!detector.should_transcribe(48_000, false));
+        for _ in 0..3 {
+            detector.observe(1300.0);
+        }
+        assert_eq!(mic_action(true, detector.heard, false), MicAction::Finish);
+        assert!(!detector.endpoint(6));
+        for _ in 0..14 {
+            detector.observe(0.0);
+        }
+        assert!(detector.endpoint(7));
+        assert!(detector.should_transcribe(48_000, false));
+        assert!(!detector.should_transcribe(48_000, true));
+        assert_eq!(mic_action(false, true, true), MicAction::Cancel);
+    }
+
+    #[test]
+    fn friendly_voice_errors_hide_raw_responses() {
+        let msg = user_error("zh", "WinHTTP request failed (code 12002)");
+        assert!(msg.contains("超时") && msg.contains("12002"));
+        assert!(!user_error("zh", "WinHTTP request failed (code 10002)").contains("超时"));
+        assert!(!user_error("en", "HTTP 401 private sample").contains("private"));
+    }
+
+    #[test]
     fn wav_encoder_writes_valid_riff_header_and_size() {
         let samples = vec![0i16, 1000, -1000, 2000];
         let wav = encode_wav_pcm16_mono(&samples, 16_000);
@@ -330,7 +479,10 @@ mod tests {
         assert_eq!(&wav[0..4], b"RIFF");
         assert_eq!(&wav[8..12], b"WAVE");
         assert_eq!(&wav[36..40], b"data");
-        assert_eq!(u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]), 16_000);
+        assert_eq!(
+            u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]),
+            16_000
+        );
     }
 
     #[test]

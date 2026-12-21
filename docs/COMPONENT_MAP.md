@@ -9,8 +9,8 @@
 | `rust/src/main.rs` | 单二进制 CLI 入口（`hud` / `console` / `mcp` / `init` / `install` / `connect` / `doctor` / `daemon` / `recipe` / `ask` / `status`） | `implemented` |
 | `rust/src/hud.rs` | 原生 Win32 旋转斐波那契原子球桌宠、亚像素抗锯齿胶囊与原生输入区分开绘制、Win11 DWM 圆角回复卡、纯黑白灰配色、实时纠偏与语音入口 | `implemented` |
 | `rust/src/settings_panel.rs` | `256px` 宽纯黑白灰极简右键菜单（双缓冲 SDF 渲染、中文思考档位、直达原生高级设置窗口） | `implemented` |
-| `rust/src/console.rs` + `rust/src/console.html` | 无边框 DPI 自适应 `960×840` 原生 Win32 + 内嵌 WebView2「高级设置」窗口（隔离 `console_webview_data`、回环 `127.0.0.1` + `Host` 校验 + 128-bit Token、纯黑白灰白领友好中文文案） | `implemented` |
-| `rust/src/brain.rs` | 纯 WinHTTP BYOK 客户端、8 家服务商 21 模型 SSOT 视觉/思考矩阵、思考档位精准映射、缓存友好分段摘要、单任务限额、用户触发连通性探测 | `implemented` |
+| `rust/src/console.rs` + `rust/src/console.html` | 无边框 DPI 自适应 `960×840` 原生 Win32 + 内嵌 WebView2「高级设置」窗口（桌宠所属或独立启动、隔离 `console_webview_data`、回环 `127.0.0.1` + `Host` 校验 + 128-bit Token、纯黑白灰白领友好中文文案） | `implemented` |
+| `rust/src/brain.rs` | 纯 WinHTTP BYOK 客户端、8 家服务商 21 模型 SSOT 视觉/思考矩阵、思考档位精准映射、缓存友好分段摘要、单任务限额、按供应商和来源隔离的手动连通性探测 | `implemented` |
 | `rust/src/mcp.rs` | **28 工具**原生 stdio JSON-RPC 2.0 MCP Server（含 `initialize.instructions`、`connect --json`、`mcp --self-test`、`pilot_doctor` 能力矩阵、`SKILL.md` 生成与 `duration_ms` 遥测） | `implemented` |
 | `rust/src/checkpoint.rs` | HUD 批任务剩余步骤、累计进度与窗口身份校验，仅驻内存 | `implemented` |
 | `rust/src/frames.rs` | 同一轮视觉去重和带原图偏移的局部变化图 | `implemented` |
@@ -21,8 +21,8 @@
 | `rust/src/receipt.rs` | 独立版与 MCP 共用的五档 `execution_status`、批动作计数和嵌套文本脱敏 | `implemented` |
 | `rust/src/win32_desktop.rs` | DPIv2 桌面捕获、ROI 差分、贝塞尔光标与 `Bob` AI 悬浮光标、礼让等待、UIPI 检测、**L1 线上表格批读批填（`sheet_read_tsv`/`sheet_fill_cells`）**、`desktop_batch`、**L3 `desktop_zoom_crop`**、隐私剪贴板、无自动化标记浏览器启动 | `implemented` |
 | `rust/src/uia_html.rs` | **L2 纯 Rust Win32 UIA 伪 HTML**（`windows 0.61.3` `CacheRequest`、`CachedIsPassword` 硬隐藏、500ms 硬超时、60s 慢窗口断路器、微信/飞书硬排除） | `implemented` |
-| `rust/src/cdp.rs` | 零新 crate 回环 `127.0.0.1` RFC 6455 WebSocket + SHA-1 后台 CDP 网页桥（零抢鼠标、零抢焦点） | `implemented` |
-| `rust/src/voice.rs` | 零新 crate `winmm.dll` 16kHz PCM16 录音 + RMS 静音断句 + OpenAI Whisper / Gemini / `Win+H` 转写 | `implemented` |
+| `rust/src/cdp.rs` | 零新 crate 回环 `127.0.0.1` RFC 6455 WebSocket + SHA-1 后台 CDP 网页桥（会话内绑定标签与控件、零抢鼠标、零抢焦点） | `implemented` |
+| `rust/src/voice.rs` | 零新 crate `winmm.dll` 16kHz PCM16 录音 + RMS 静音取消与断句 + OpenAI Whisper / Gemini / `Win+H` 转写 | `implemented` |
 | `rust/src/safety.rs` | `KillSwitch`（跨进程同步、MCP 禁 reset）、`DesktopWriterLock`、`ActionGate`（模式门禁、微信三档红线、隐私黑名单、快捷键拦截） | `implemented` |
 | `rust/src/state.rs` | 状态目录、`HudPrefs`、`AuditLogger` 脱敏 JSONL、白名单环境变量引用（禁读 `.env`）、`AGENTS.md`、近期脱敏对话、`kb_lookup_projects` | `implemented` |
 | `rust/src/ipc.rs` | SID 锁定 Windows Named Pipe 单实例守护进程（`runtime.lock`） | `implemented` |
