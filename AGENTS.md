@@ -18,7 +18,7 @@
 | 任务类型 | 必读入口 |
 |---|---|
 | 每次任务（L0） | 本文件 → [docs/CURRENT_STAGE.md](docs/CURRENT_STAGE.md) |
-| 新功能设计与评审 | 先回答 [Agent First 三问](docs/PROJECT_VISION.md#agent-first)，再按 [BP-D-024](docs/DECISIONS.md#bp-d-024) 区分宿主职责、本机强制规则与用户偏好。 |
+| 新功能设计与评审 | 先回答 [Agent First 与 Human Second 四问](docs/PROJECT_VISION.md#agent-first)，再按 [BP-D-024](docs/DECISIONS.md#bp-d-024) 区分宿主职责、本机强制规则与用户偏好。 |
 | 产品定位与非目标 | [docs/PROJECT_VISION.md](docs/PROJECT_VISION.md) |
 | 系统边界、感知/执行栈、安全不变量 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
 | 可观察功能与验收标准 | [docs/FEATURES.md](docs/FEATURES.md) |

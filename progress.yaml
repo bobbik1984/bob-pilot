@@ -1,9 +1,9 @@
 project_id: &project_id bob_pilot
 name: &project_name bob-pilot
 stage: dev
-current_phase: P13
-current_candidate: P13b
-release_baseline: Catalog
+current_phase: P20
+current_candidate: null
+release_baseline: P20b
 overall_percent: 99
 updated_at: "2026-12-22"
 
@@ -161,7 +161,7 @@ milestones: &milestones
         title: "内嵌宪章、检索指南与增量撤销候选验证"
         status: done
       - id: AF-01-Acceptance
-        title: "用户验收与正式分发确认"
+        title: "主机接入与个人目录实机复核"
         status: pending
 
   - id: P12
@@ -177,11 +177,20 @@ milestones: &milestones
         title: "指向和框选提问候选与离线回归"
         status: done
       - id: P12-Acceptance
-        title: "实机终验与用户确认"
+        title: "可见菜单、鼠标撤销、语音切换与单步代点实机终验"
         status: pending
-      - id: P12-Followup
-        title: "自动推进与深层菜单检索"
-        status: pending
+      - id: P12.3
+        title: "多步向导、菜单路径与教学和协作切换候选"
+        status: done
+        evidence: docs/evidence/2026-12-22-p12c.md
+      - id: P12d
+        title: "鼠标浮签、单步授权与取消回归"
+        status: done
+        evidence: docs/evidence/2026-12-22-p12d.md
+      - id: P12e
+        title: "窗口控件超时与同窗视觉回退候选回归"
+        status: done
+        evidence: docs/evidence/2026-12-22-p12e.md
 
   - id: P13
     title: "实时语音与任务纠偏"
@@ -204,6 +213,43 @@ milestones: &milestones
         evidence: docs/evidence/2026-12-22-p13b.md
       - id: P13-Acceptance
         title: "终稿超时与握手失败复查、实机终验、跨网络对照与用户确认"
+        status: pending
+
+  - id: P14
+    title: "通用窗口感知与操作回退"
+    decision: BP-D-027
+    status: in_progress
+    evidence: docs/evidence/2026-12-22-p14.md
+    tasks:
+      - id: P14-candidate
+        title: "P14.1–P14.5 候选代码与离线回归"
+        status: done
+      - id: P14-shell-live
+        title: "真实任务栏激活、分组选择、同名拒绝与一次性交还"
+        status: done
+        evidence: docs/evidence/2026-12-22-p14.md
+      - id: P14c
+        title: "八点浅弧箭头图标、单屏分组复测与独立版跨窗口自动交还"
+        status: done
+        evidence: docs/evidence/2026-12-22-p14.md
+      - id: P14-acceptance
+        title: "跨应用、自动隐藏与多屏终验"
+        status: pending
+
+  - id: P20
+    title: "P14d 与 P15–P20 办公任务可靠性"
+    status: in_progress
+    evidence: docs/evidence/2026-12-22-office-reliability.md
+    tasks:
+      - id: P20-preview
+        title: "单 EXE 候选、窗口资源对照、通用列表、批任务统计、协作及语音回归"
+        status: done
+      - id: P20b-release
+        title: "慢速指针与八点点击反馈正式分发，热同步与离线包验证"
+        status: done
+        evidence: docs/evidence/2026-12-22-office-reliability.md
+      - id: P20-acceptance
+        title: "实机业务任务、多屏与真人语音复核"
         status: pending
 
 # 复用现有字段，供 project_aligner 和通用看板读取。

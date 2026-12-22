@@ -108,7 +108,15 @@ pub fn parse_loopback_ws_url(ws_url: &str) -> Result<(String, u16, String), Stri
     if port == 0 {
         return Err("Port 0 is invalid".to_string());
     }
-    Ok((host.to_string(), port, if path.is_empty() { "/".to_string() } else { path.to_string() }))
+    Ok((
+        host.to_string(),
+        port,
+        if path.is_empty() {
+            "/".to_string()
+        } else {
+            path.to_string()
+        },
+    ))
 }
 
 pub fn is_valid_element_id(element_id: &str) -> bool {
@@ -240,14 +248,22 @@ fn edge_ready_at(port: u16) -> bool {
 }
 
 fn is_edge_endpoint(body: &str, port: u16) -> bool {
-    let Ok(info) = serde_json::from_str::<Value>(body) else { return false };
+    let Ok(info) = serde_json::from_str::<Value>(body) else {
+        return false;
+    };
     let browser = info["Browser"].as_str().unwrap_or("");
     let ws = info["webSocketDebuggerUrl"].as_str().unwrap_or("");
     (browser.starts_with("Edg/") || browser.starts_with("Microsoft Edge/"))
-        && parse_loopback_ws_url(ws).is_ok_and(|(_, p, path)| p == port && path.starts_with("/devtools/browser/"))
+        && parse_loopback_ws_url(ws)
+            .is_ok_and(|(_, p, path)| p == port && path.starts_with("/devtools/browser/"))
 }
 
-fn http_loopback_timed(port: u16, method: &str, path: &str, timeout: Duration) -> Result<(u16, String), String> {
+fn http_loopback_timed(
+    port: u16,
+    method: &str,
+    path: &str,
+    timeout: Duration,
+) -> Result<(u16, String), String> {
     let mut stream = connect_loopback(port, timeout)?;
     let req = format!(
         "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
@@ -375,7 +391,10 @@ impl CdpWsClient {
         }
         let hdr_text = String::from_utf8_lossy(&hdr_buf);
         if !hdr_text.starts_with("HTTP/1.1 101") && !hdr_text.starts_with("HTTP/1.0 101") {
-            return Err(format!("WS upgrade rejected: {}", hdr_text.lines().next().unwrap_or("")));
+            return Err(format!(
+                "WS upgrade rejected: {}",
+                hdr_text.lines().next().unwrap_or("")
+            ));
         }
         let got_accept = hdr_text
             .lines()
@@ -467,13 +486,15 @@ fn list_page_targets(port: u16) -> Result<Vec<Value>, String> {
     if status != 200 {
         return Err(format!("CDP /json/list returned HTTP {status}"));
     }
-    let arr: Vec<Value> = serde_json::from_str(&body)
-        .map_err(|e| format!("CDP /json/list parse error: {e}"))?;
+    let arr: Vec<Value> =
+        serde_json::from_str(&body).map_err(|e| format!("CDP /json/list parse error: {e}"))?;
     Ok(arr
         .into_iter()
         .filter(|t| {
             t.get("type").and_then(|v| v.as_str()) == Some("page")
-                && t.get("webSocketDebuggerUrl").and_then(|v| v.as_str()).is_some()
+                && t.get("webSocketDebuggerUrl")
+                    .and_then(|v| v.as_str())
+                    .is_some()
                 && !t
                     .get("url")
                     .and_then(|v| v.as_str())
@@ -546,7 +567,12 @@ fn read_frame(client: &mut CdpWsClient) -> Option<(crate::hitl::Frame, Value)> {
     Some((f, data["keys"].clone()))
 }
 
-pub fn handoff_frame(port: u16, id: &str, gate: &ActionGate, status_only:bool) -> Option<crate::hitl::Frame> {
+pub fn handoff_frame(
+    port: u16,
+    id: &str,
+    gate: &ActionGate,
+    status_only: bool,
+) -> Option<crate::hitl::Frame> {
     let target = list_page_targets(port)
         .ok()?
         .into_iter()
@@ -566,14 +592,16 @@ pub fn handoff_frame(port: u16, id: &str, gate: &ActionGate, status_only:bool) -
     if p != port || path != format!("/devtools/page/{id}") {
         return None;
     }
-    let mut client=CdpWsClient::connect(ws).ok()?;
+    let mut client = CdpWsClient::connect(ws).ok()?;
     if status_only {
-        let status=client.eval_value(&HANDOFF_JS.replace("statusOnly=false","statusOnly=true")).ok()?;
+        let status = client
+            .eval_value(&HANDOFF_JS.replace("statusOnly=false", "statusOnly=true"))
+            .ok()?;
         return Some(crate::hitl::Frame {
-            blocked:status["blocked"].as_bool()?,
-            origin:crate::hitl::hash(status["origin"].as_str()?),
+            blocked: status["blocked"].as_bool()?,
+            origin: crate::hitl::hash(status["origin"].as_str()?),
             ..Default::default()
-        })
+        });
     }
     read_frame(&mut client).map(|x| x.0)
 }
@@ -642,40 +670,61 @@ fn pick_latest_page_target(port: u16, gate: &ActionGate) -> Result<(String, Valu
 pub fn cdp_open_tab(state_root: &Path, url: &str, port: u16, gate: &ActionGate) -> Value {
     let clean_url = match validate_http_url_for_browser(url) {
         Ok(u) => u,
-        Err(e) => return crate::receipt::action(json!({ "ok": false, "status": "invalid_url", "message": e })),
+        Err(e) => {
+            return crate::receipt::action(
+                json!({ "ok": false, "status": "invalid_url", "message": e }),
+            )
+        }
     };
     if let Some(reason) = gate.is_privacy_blacklisted("msedge.exe", &clean_url) {
-        return crate::receipt::action(json!({ "ok": false, "status": "denied", "message": format!("privacy_blacklist: {reason}") }));
+        return crate::receipt::action(
+            json!({ "ok": false, "status": "denied", "message": format!("privacy_blacklist: {reason}") }),
+        );
     }
     let existing = match ensure_cdp_ready(state_root, &clean_url, port) {
         Ok(t) => t,
-        Err(e) => return crate::receipt::action(json!({ "ok": false, "status": "cdp_unavailable", "message": e })),
+        Err(e) => {
+            return crate::receipt::action(
+                json!({ "ok": false, "status": "cdp_unavailable", "message": e }),
+            )
+        }
     };
 
     // Open a new background tab (or fall back to Page.navigate on the first existing page).
     let ws_url = {
         let new_path = format!("/json/new?{}", percent_encode_query(&clean_url));
         match http_loopback(port, "PUT", &new_path) {
-            Ok((200, body)) => serde_json::from_str::<Value>(&body)
-                .ok()
-                .and_then(|v| v.get("webSocketDebuggerUrl").and_then(|u| u.as_str()).map(str::to_string)),
+            Ok((200, body)) => serde_json::from_str::<Value>(&body).ok().and_then(|v| {
+                v.get("webSocketDebuggerUrl")
+                    .and_then(|u| u.as_str())
+                    .map(str::to_string)
+            }),
             _ => None,
         }
         .or_else(|| {
-            existing
-                .first()
-                .and_then(|t| t.get("webSocketDebuggerUrl").and_then(|u| u.as_str()).map(str::to_string))
+            existing.first().and_then(|t| {
+                t.get("webSocketDebuggerUrl")
+                    .and_then(|u| u.as_str())
+                    .map(str::to_string)
+            })
         })
     };
 
     let Some(ws) = ws_url else {
-        return crate::receipt::action(json!({ "ok": false, "status": "cdp_no_tab", "message": "无法在工作 Edge 中打开后台标签页。" }));
+        return crate::receipt::action(
+            json!({ "ok": false, "status": "cdp_no_tab", "message": "无法在工作 Edge 中打开后台标签页。" }),
+        );
     };
     let mut client = match CdpWsClient::connect(&ws) {
         Ok(c) => c,
-        Err(e) => return crate::receipt::action(json!({ "ok": false, "status": "cdp_ws_error", "message": e })),
+        Err(e) => {
+            return crate::receipt::action(
+                json!({ "ok": false, "status": "cdp_ws_error", "message": e }),
+            )
+        }
     };
-    let navigation_failed = match client.send_command("Page.navigate", json!({ "url": clean_url })) {
+    let navigation_failed = match client.send_command("Page.navigate", json!({ "url": clean_url }))
+    {
         Ok(reply) => reply.get("errorText").is_some(),
         Err(_) => true,
     };
@@ -685,7 +734,9 @@ pub fn cdp_open_tab(state_root: &Path, url: &str, port: u16, gate: &ActionGate) 
     let mut meta = json!({ "url": clean_url, "title": "" });
     while Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(250));
-        if let Ok(v) = client.eval_value("({ready: document.readyState, url: location.href, title: document.title})") {
+        if let Ok(v) = client
+            .eval_value("({ready: document.readyState, url: location.href, title: document.title})")
+        {
             meta = v.clone();
             if v["ready"] == "complete" && v["url"].as_str() == Some(clean_url.as_str()) {
                 navigation_confirmed = !navigation_failed;
@@ -712,7 +763,11 @@ pub fn cdp_open_tab(state_root: &Path, url: &str, port: u16, gate: &ActionGate) 
 /// One observation per stdio connection or independent HUD turn. Keep the actual
 /// tab socket and remote node references. Never look up b1 in the current tab.
 #[derive(Default)]
-pub struct ObservedPage(Option<BoundView>);
+pub struct ObservedPage(
+    Option<BoundView>,
+    pub(crate) crate::traversal::Scan,
+    std::collections::HashSet<u64>,
+);
 
 struct BoundView {
     client: CdpWsClient,
@@ -743,12 +798,12 @@ fn masked_field_is_not_evidence_of_empty_input() {
     let mut v = json!({"elements":[{"tag":"input","text":"fixture"},
         {"tag":"textarea","text":""},{"tag":"button","text":"ok"}]});
     mask_values(&mut v, false);
-    assert_eq!(v["value_redacted"],false);
+    assert_eq!(v["value_redacted"], false);
     mask_values(&mut v, true);
-    assert_eq!(v["elements"][0]["text"],"");
-    assert_eq!(v["elements"][1]["value_redacted"],true);
-    assert_eq!(v["elements"][2]["text"],"ok");
-    assert_eq!(v["value_redacted"],true);
+    assert_eq!(v["elements"][0]["text"], "");
+    assert_eq!(v["elements"][1]["value_redacted"], true);
+    assert_eq!(v["elements"][2]["text"], "ok");
+    assert_eq!(v["value_redacted"], true);
 }
 
 fn need_snapshot() -> Value {
@@ -761,7 +816,94 @@ impl ObservedPage {
         self.0 = None;
     }
 
-    pub fn snapshot(&mut self, port: u16, gate: &ActionGate) -> Value {
+    pub fn observe(&mut self, port: u16, gate: &ActionGate, args: &Value) -> Value {
+        use crate::hitl::hash;
+        let mut view = self.snapshot(port, gate);
+        let Some(mode) = args["scan"].as_str() else {
+            return view;
+        };
+        let Some(bound) = self.0.as_mut() else {
+            return view;
+        };
+        let data=bound.client.send_command("Runtime.callFunctionOn",json!({
+            "objectId":bound.object,"functionDeclaration":include_str!("cdp_list.js"),
+            "arguments":[{"value":args["container_id"].as_str().unwrap_or("")}],"returnByValue":true
+        }));
+        let v = data
+            .ok()
+            .map(|mut d| d["result"]["value"].take())
+            .unwrap_or_default();
+        let Some(items) = v["rows"].as_array() else {
+            self.clear();
+            self.1 = Default::default();
+            let reason = match v["reason"].as_str() {
+                Some("loading") => "loading",
+                Some("ambiguous_identity") => "ambiguous_identity",
+                _ => "select_one_list",
+            };
+            view["scan"] = json!({"complete":false,"can_advance":false,"reason":reason});
+            view["task_summary"] = json!({"next":"relocate","complete":false});
+            return view;
+        };
+        let scope = hash((port, &bound.target, &bound.url, v["scope"].to_string()));
+        let ids = v["inventory"]
+            .as_array()
+            .map(|a| a.iter().map(|s| hash(s.as_str().unwrap_or(""))).collect());
+        let rows = items
+            .iter()
+            .map(|item| {
+                let id = item["key"].as_str().unwrap_or("");
+                crate::traversal::Row {
+                    key: hash(id),
+                    strong: !id.is_empty(),
+                    control: item["control"].clone(),
+                }
+            })
+            .collect();
+        view["scan"] = self.1.observe(mode, scope, ids, rows, v["end"] == true);
+        view["task_summary"] = if self.1.summary.is_null() {
+            json!({"next":"relocate","complete":false})
+        } else {
+            self.1.summary.clone()
+        };
+        if matches!(
+            view["scan"]["reason"].as_str(),
+            Some("ambiguous_identity" | "rescan_required")
+        ) {
+            self.clear()
+        }
+        view
+    }
+    pub fn advance(&mut self, port: u16, gate: &ActionGate, target: Option<&str>) -> Value {
+        if let Some(err) = gate
+            .check_control_mode("web_bg_click")
+            .or_else(|| gate.check_browser_mode("web_bg_click"))
+        {
+            return crate::receipt::action(err);
+        }
+        if !self.1.active() || self.1.summary["can_advance"] != true {
+            return need_snapshot();
+        }
+        let Some(mut b) = self.0.take() else {
+            return need_snapshot();
+        };
+        if b.port != port || target != Some(b.target.as_str()) {
+            return need_snapshot();
+        }
+        if let Some(v) = watch_page(&mut b.client, port, &b.target, None) {
+            return v;
+        }
+        let result=b.client.send_command("Runtime.callFunctionOn",json!({
+            "objectId":b.object,"functionDeclaration":"function(){return this.advance?.()}","returnByValue":true
+        }));
+        match result {
+            Ok(mut v) if v["result"]["value"].is_object() => {
+                crate::receipt::action(v["result"]["value"].take())
+            }
+            _ => need_snapshot(),
+        }
+    }
+    fn snapshot(&mut self, port: u16, gate: &ActionGate) -> Value {
         self.clear();
         let (ws, target) = match pick_latest_page_target(port, gate) {
             Ok(v) => v,
@@ -788,7 +930,8 @@ impl ObservedPage {
         // the document or return the remote object ID to an MCP caller.
         let snapshot = r#"(() => {
             const nodes=[], items=[];
-            const identity=e=>[e.tagName,e.id,e.type,e.name,e.href,e.placeholder,e.getAttribute('aria-label'),
+            const rowId=e=>{const r=e.closest('[role=listitem],[role=option],[role=row],li,tr');return r?.dataset.id||r?.dataset.key||r?.id||''};
+            const identity=e=>[rowId(e),e.tagName,e.id,e.type,e.name,e.href,e.placeholder,e.getAttribute('aria-label'),
                 e.getAttribute('role'),e.matches('button,a,[role=button],[role=link]')?e.innerText:''].join('\n');
             for(const el of document.querySelectorAll('a,button,input,textarea,select,[role="button"],[role="link"]')){
                 if(items.length>=60)break;
@@ -799,7 +942,7 @@ impl ObservedPage {
                 const text=secret?'':(el.innerText||el.value||el.getAttribute('aria-label')||el.placeholder||'').replace(/\s+/g,' ').trim();
                 items.push({id,value_redacted:secret,tag:el.tagName.toLowerCase(),type:(el.getAttribute('type')||'').toLowerCase(),
                     text:text.slice(0,80),href:el.tagName==='A'?(el.href||'').slice(0,140):''});
-                nodes.push({el,key:identity(el)});
+                nodes.push({el,key:identity(el),submit:el.type==='submit'&&!!el.form});
             }
             const view={url:location.href,title:document.title,elements:items,
                 text_snippet:(document.body?.innerText||'').replace(/\s+/g,' ').trim().slice(0,2500)};
@@ -905,6 +1048,37 @@ impl ObservedPage {
         {
             return crate::hitl::reject("replay_blocked");
         }
+        // A transport loss can happen after a form accepted the request.
+        // Reserve a native submit/Enter before dispatch, never after its reply.
+        let probe=bound.client.send_command("Runtime.callFunctionOn", json!({
+            "objectId":bound.object,"functionDeclaration":"function(id){const n=this.nodes[Number(id.slice(1))-1];if(!n)return null;const f=n.el.form;return [n.submit,n.key,f?[f.id,f.name,f.action,Array.from(document.forms).indexOf(f)].join('|'):null]}",
+            "arguments":[{"value":bid}],"returnByValue":true
+        }));
+        let Some(signature) = probe
+            .ok()
+            .map(|mut p| p["result"]["value"].take())
+            .filter(Value::is_array)
+        else {
+            return need_snapshot();
+        };
+        let submit = input.map_or(signature[0] == true, |(_, enter)| enter);
+        // Enter and a native submit button on the same form are one destination,
+        // even if the visible button label changes between observations.
+        let identity = if submit {
+            signature[2].as_str().or_else(|| signature[1].as_str())
+        } else {
+            signature[1].as_str()
+        };
+        let key = crate::hitl::hash((port, &bound.target, &bound.url, identity));
+        if self.2.contains(&key)
+            || self.2.len() >= 512
+            || submit && crate::hitl::current().is_some_and(|t| t.no_submit())
+        {
+            return crate::hitl::reject("replay_blocked");
+        }
+        if submit {
+            self.2.insert(key);
+        }
         let action = r#"async function(id,title,input){
             const node=this.nodes[Number(id.slice(1))-1];
             if(!node)return {ok:false,status:'element_not_found'};
@@ -951,6 +1125,13 @@ impl ObservedPage {
         match result {
             Ok(mut v) if v["result"]["value"].is_object() => {
                 let mut value = v["result"]["value"].take();
+                if value["ok"] == false {
+                    self.2.remove(&key);
+                }
+                if submit && value["ok"] == true {
+                    value["submission_verified"] = json!(false);
+                    value["next"] = json!("check_result_only");
+                }
                 value["target_id"] = json!(bound.target);
                 if value["ok"] == true {
                     if let Some(task) = crate::hitl::current() {
@@ -976,6 +1157,7 @@ impl ObservedPage {
             }
             _ => {
                 // The connection may have dropped after dispatch. Never silently retry.
+                self.2.insert(key);
                 self.clear();
                 crate::receipt::action(
                     json!({"ok":false,"status":"cdp_eval_error","outcome_unknown":true}),
@@ -1139,10 +1321,11 @@ mod tests {
 
     #[test]
     fn framed_cdp_response_ends_before_keepalive_and_rejects_short_data() {
-        let fixed=b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]trailing";
-        assert_eq!(read_cdp_response(&fixed[..]).unwrap(),(200,"[]".into()));
-        let chunk=b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\n[\r\n1\r\n]\r\n0\r\n\r\n";
-        assert_eq!(read_cdp_response(&chunk[..]).unwrap().1,"[]");
+        let fixed = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]trailing";
+        assert_eq!(read_cdp_response(&fixed[..]).unwrap(), (200, "[]".into()));
+        let chunk =
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\n[\r\n1\r\n]\r\n0\r\n\r\n";
+        assert_eq!(read_cdp_response(&chunk[..]).unwrap().1, "[]");
         assert!(read_cdp_response(&b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n["[..]).is_err());
     }
 
@@ -1152,7 +1335,10 @@ mod tests {
         let body = info.to_string();
         assert!(is_edge_endpoint(&body, 9222));
         assert!(!is_edge_endpoint(&body, 9223));
-        assert!(!is_edge_endpoint(&body.replace("localhost", "external.invalid"), 9222));
+        assert!(!is_edge_endpoint(
+            &body.replace("localhost", "external.invalid"),
+            9222
+        ));
         assert!(!is_edge_endpoint(&body.replace("Edg/", "Chrome/"), 9222));
         assert!(!is_edge_endpoint("{}", 9222));
     }
@@ -1169,7 +1355,10 @@ mod tests {
     #[test]
     fn parse_loopback_ws_url_accepts_only_local_loopback() {
         let (h, p, path) = parse_loopback_ws_url("ws://127.0.0.1:9222/devtools/page/ABC").unwrap();
-        assert_eq!((h.as_str(), p, path.as_str()), ("127.0.0.1", 9222, "/devtools/page/ABC"));
+        assert_eq!(
+            (h.as_str(), p, path.as_str()),
+            ("127.0.0.1", 9222, "/devtools/page/ABC")
+        );
         assert!(parse_loopback_ws_url("ws://localhost:9222/devtools/browser/1").is_ok());
         assert!(parse_loopback_ws_url("ws://example.com:9222/devtools/page/1").is_err());
         assert!(parse_loopback_ws_url("ws://192.168.1.5:9222/devtools/page/1").is_err());

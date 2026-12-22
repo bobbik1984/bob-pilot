@@ -921,18 +921,20 @@ fn hud_negative_monitor_coordinates_and_dpi_changes() {
     }
 }
 
-// A process-lifetime class icon derived from the same premultiplied BGRA
-// orb as the HUD. No icon file or external resource compiler is required.
+// LR_SHARED gives the window classes and WM_SETICON process-lifetime handles.
 #[cfg(windows)]
 pub(crate) fn window_icon() -> windows_sys::Win32::UI::WindowsAndMessaging::HICON {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateIcon, HICON};
-    static ICON: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
-    *ICON.get_or_init(|| {
-        let mut pixels = [0u8; 32 * 32 * 4];
-        render_orb_frame(&mut pixels, 32, 32, 32, 0.48, 0.4, OrbState::Nap, 0.0, true, CloseBtnRender::default());
-        let mask = [0u8; 32 * 4];
-        unsafe { CreateIcon(std::ptr::null_mut(), 32, 32, 1, 32, mask.as_ptr(), pixels.as_ptr()) as isize }
-    }) as HICON
+    app_icon(32)
+}
+
+#[cfg(windows)]
+pub(crate) fn app_icon(px: i32) -> windows_sys::Win32::UI::WindowsAndMessaging::HICON {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    unsafe {
+        let h = LoadImageW(GetModuleHandleW(std::ptr::null()), 1usize as _, IMAGE_ICON, px, px, LR_SHARED);
+        if h.is_null() { LoadIconW(std::ptr::null_mut(), IDI_APPLICATION) } else { h }
+    }
 }
 
 // The stable install and the dist copy can otherwise both own a settings
@@ -1372,7 +1374,15 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
 
     // A click or hotkey may reopen the capsule halfway through a fade.
     // Commit both surfaces before revealing either window.
+    thread_local! {
+        static BEFORE_EDIT: RefCell<Option<(isize,crate::win32_desktop::WindowInfo)>> = const {RefCell::new(None)};
+    }
     unsafe fn show_focused_input(pill: HWND, host: HWND, edit: HWND) {
+        if let Some(w) = crate::win32_desktop::get_window_info(None) {
+            if w.pid != std::process::id() {
+                BEFORE_EDIT.with(|slot| slot.replace(Some((host as isize,w))));
+            }
+        }
         HUD_STATE.with(|cell| {
             let Ok(mut state) = cell.try_borrow_mut() else {
                 return;
@@ -1963,6 +1973,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             if is_stop_phrase(&cmd) {
                 stop_task(st);
                 handled = true;
+            } else if !st.is_working && st.pending_question.is_none() && crate::guidance::local_command(&cmd) {
+                handled = true;
             } else if matches!(cmd.as_str(), "暂停" | "等一下" | "稍等" | "pause") {
                 pause_task(st);
                 handled = true;
@@ -2049,9 +2061,12 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     }
                 }
             } else {
+                crate::guidance::dismiss();
                 st.session.stop();
                 st.session = Default::default();
             }
+            // A typed replacement or manual resume invalidates in-flight audio.
+            if st.is_recording||st.is_transcribing {cancel_voice(st);}
             st.request_seq += 1;
             let seq = st.request_seq;
             let cancel = Arc::new(AtomicBool::new(false));
@@ -2102,7 +2117,9 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 SetWindowTextW(edit_hwnd, wide("").as_ptr());
                 InvalidateRect(edit_hwnd, std::ptr::null(), 1);
                 InvalidateRect(input_hwnd, std::ptr::null(), 0);
+                let origin = BEFORE_EDIT.with(|slot| slot.take());
                 std::thread::spawn(move || {
+                    crate::win32_desktop::navigation::bind_hud_origin(origin);
                     let transport = WinHttpTransport;
                     let q_prog = q_arc.clone();
                     let progress_cb = move |txt: String| {
@@ -2285,6 +2302,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             let Ok(b) = cell.try_borrow() else { return; };
             let Some(st) = b.as_ref() else { return; };
             let voice_hint;
+            let progress=if st.close_btn_alpha>0.15&&(st.is_working||st.paused_task_prompt.is_some()){st.session.cue(&st.lang)}else{String::new()};
             let cue = if st.is_recording || st.is_transcribing {
                 let level = ["·", "▂", "▂▄", "▂▄▆", "▂▄▆█"][st.voice_level.min(4) as usize];
                 let hint = crate::voice::cue(&st.lang, st.is_transcribing, st.voice_heard);
@@ -2302,6 +2320,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 else if st.selecting.is_some() { if en { "Checking region…" } else { "正在检查选区…" } }
                 else if st.pending_question.as_ref().is_some_and(|q|q.expired()) { if en { "Expired · Esc to clear" } else { "选区过期 · Esc 清除" } }
                 else if en { "Ask about crop · Esc cancels" } else { "局部提问 · Esc 取消" }
+            } else if !progress.is_empty() {
+                progress.as_str()
             } else if st.is_working {
                 if st.working_text.is_empty() {
                     "运行中 · 直接输入可随时纠偏…"
@@ -2449,6 +2469,10 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
 
     unsafe extern "system" fn edit_host_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         match msg {
+            windows_sys::Win32::UI::WindowsAndMessaging::WM_ACTIVATE if wparam & 0xffff == 0 => {
+                BEFORE_EDIT.with(|slot| slot.take());
+                DefWindowProcW(hwnd,msg,wparam,lparam)
+            }
             WM_ERASEBKGND => 1,
             WM_CTLCOLOREDIT => {
                 let hdc = wparam as HDC;
@@ -2858,6 +2882,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                         // A missed or cancelled crop must never become a general task.
                                         if st.pending_question.is_some(){voice_submit=Some(text)}
                                         else if st.selecting.is_some(){st.deferred_question=Some(text)}
+                                    } else if !st.is_working && crate::guidance::local_command(&text) {
+                                        // Only the local guide button can authorize one click.
                                     } else if crate::speech::ambiguous(&text) {
                                         if st.is_working {pause_task(st)}
                                         voice_draft=Some((st.edit_hwnd,text));

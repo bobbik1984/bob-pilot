@@ -143,7 +143,7 @@ pub(crate) fn freeze(
     verify(&f, gate)?;
     Ok(f)
 }
-fn private(nodes: &[crate::uia_html::RawUiaNode], a: Area) -> bool {
+pub(super) fn private(nodes: &[crate::uia_html::RawUiaNode], a: Area) -> bool {
     nodes.iter().any(|n| {
         !n.is_offscreen
             && (n.is_password || sensitive(&n.name))
@@ -251,6 +251,40 @@ unsafe fn overlay(area: Area, pass: bool) -> Option<Overlay> {
     SetWindowDisplayAffinity(win, 0x11);
     Some(overlay)
 }
+unsafe fn draw_text(dc: HDC, a: Area, label: &str, color: SYS_COLOR_INDEX, padding: i32) {
+    let face: Vec<_> = "Segoe UI".encode_utf16().chain([0]).collect();
+    let font = CreateFontW(
+        -a.h() / 2,
+        0,
+        0,
+        0,
+        600,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        face.as_ptr(),
+    );
+    let old = SelectObject(dc, font);
+    SetBkMode(dc, TRANSPARENT as i32);
+    SetTextColor(dc, GetSysColor(color));
+    let mut text: Vec<_> = label.encode_utf16().collect();
+    let mut r = rect(a);
+    InflateRect(&mut r, -padding, 0);
+    DrawTextW(
+        dc,
+        text.as_mut_ptr(),
+        text.len() as i32,
+        &mut r,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+    );
+    SelectObject(dc, old);
+    DeleteObject(font);
+}
 unsafe fn paint(
     win: HWND,
     bounds: Area,
@@ -283,38 +317,7 @@ unsafe fn paint(
     }
     if let Some((a, label)) = tag {
         fill(a, COLOR_HIGHLIGHT);
-        let face: Vec<_> = "Segoe UI".encode_utf16().chain([0]).collect();
-        let font = CreateFontW(
-            -a.h() / 2,
-            0,
-            0,
-            0,
-            600,
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            0,
-            0,
-            face.as_ptr(),
-        );
-        let old = SelectObject(dc, font);
-        SetBkMode(dc, TRANSPARENT as i32);
-        SetTextColor(dc, GetSysColor(COLOR_HIGHLIGHTTEXT));
-        let mut text: Vec<_> = label.encode_utf16().collect();
-        let mut r = rect(local(a));
-        InflateRect(&mut r, -a.h() / 4, 0);
-        DrawTextW(
-            dc,
-            text.as_mut_ptr(),
-            text.len() as i32,
-            &mut r,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
-        );
-        SelectObject(dc, old);
-        DeleteObject(font);
+        draw_text(dc, local(a), label, COLOR_HIGHLIGHTTEXT, a.h() / 4);
     }
     ReleaseDC(win, dc);
     ValidateRect(win, std::ptr::null());
@@ -401,6 +404,85 @@ pub(crate) fn pick(
     }
 }
 
+mod buttons;
+mod walk;
+use buttons::{Action, Buttons, State as ButtonState};
+
+unsafe fn draw(
+    view: &mut Option<Overlay>,
+    last: &mut Option<(Area, Area)>,
+    h: isize,
+    p: POINT,
+    frame: Area,
+    label: &str,
+    buttons: &mut Buttons,
+    state: ButtonState,
+    english: bool,
+) -> Option<bool> {
+    let mut mi: MONITORINFO = std::mem::zeroed();
+    mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    if GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTONULL), &mut mi) == 0 {
+        return None;
+    }
+    let work = from_rect(mi.rcWork);
+    let Some(r) = frame.clip(work) else {
+        return None;
+    };
+    let width = label
+        .chars()
+        .map(|c| if c.is_ascii() { 9 } else { 16 })
+        .sum::<i32>()
+        + 28;
+    let height = scale(h, 32);
+    let extra = state.width(height);
+    if work.w() < extra + height {
+        return None;
+    }
+    let Some(full) = r.tag(
+        work,
+        (scale(h, width.clamp(90, 360)) + extra).min(work.w()),
+        height,
+        scale(h, 7),
+    ) else {
+        return None;
+    };
+    let tag = Area(full.0, full.1, full.2 - extra, full.3);
+    let strip = Area(tag.2, full.1, full.2, full.3);
+    let box_ = Area(
+        r.0.min(tag.0),
+        r.1.min(tag.1),
+        r.2.max(tag.2),
+        r.3.max(tag.3),
+    );
+    let first = view.is_none();
+    if first {
+        *view = overlay(box_, true)
+    }
+    let win = view.as_ref()?;
+    let dirty = *last != Some((r, tag));
+
+    if dirty {
+        if !show(win.0, box_)
+            || !paint(
+                win.0,
+                box_,
+                r,
+                Some((tag, label)),
+                if state == ButtonState::Waiting {
+                    0
+                } else {
+                    scale(h, 3)
+                },
+            )
+        {
+            return None;
+        }
+        *last = Some((r, tag));
+    }
+    buttons.render(strip, state, english, dirty)?;
+    Some(first)
+}
+
 // The HUD edit can still have focus when the answer arrives. Never activate the target.
 fn front(w: &desk::WindowInfo) -> bool {
     if w.is_foreground {
@@ -421,6 +503,9 @@ pub(crate) fn guide(
     ks: &KillSwitch,
     english: bool,
 ) -> Value {
+    if args.get("guide_path").is_some() {
+        return walk::start(args, hwnd, gate, ks, english);
+    }
     if ["x_norm", "y_norm"].iter().any(|key| {
         !args[*key]
             .as_f64()
@@ -465,6 +550,7 @@ pub(crate) fn guide(
         let start = Instant::now();
         let dpi = GetDpiForWindow(h as HWND);
         let mut view: Option<Overlay> = None;
+        let mut buttons = Buttons::default();
         let mut last = None;
         while EPOCH.load(Ordering::Acquire) == epoch
             && start.elapsed() < Duration::from_secs(120)
@@ -493,47 +579,27 @@ pub(crate) fn guide(
                 x: pt.0 + dx,
                 y: pt.1 + dy,
             };
-            let mut mi: MONITORINFO = std::mem::zeroed();
-            mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-            if GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTONULL), &mut mi) == 0 {
+            pump(|m| {
+                if m.message == WM_PAINT {
+                    last = None
+                }
+            });
+            if buttons.take() == Some(Action::Close) {
                 break;
             }
-            let work = from_rect(mi.rcWork);
-            let Some(r) = frame.shifted(dx, dy).clip(work) else {
-                break;
-            };
-            let width = label
-                .chars()
-                .map(|c| if c.is_ascii() { 9 } else { 16 })
-                .sum::<i32>()
-                + 28;
-            let Some(tag) = r.tag(
-                work,
-                scale(h, width.clamp(120, 420)).min(work.w()),
-                scale(h, 32),
-                scale(h, 7),
+            let Some(first) = draw(
+                &mut view,
+                &mut last,
+                h,
+                p,
+                frame.shifted(dx, dy),
+                &label,
+                &mut buttons,
+                ButtonState::Manual,
+                english,
             ) else {
                 break;
             };
-            let box_ = Area(
-                r.0.min(tag.0),
-                r.1.min(tag.1),
-                r.2.max(tag.2),
-                r.3.max(tag.3),
-            );
-            let first = view.is_none();
-            if first {
-                view = overlay(box_, true)
-            }
-            let Some(win) = view.as_ref() else { break };
-            let mut dirty = last != Some((r, tag));
-            pump(|m| dirty |= m.message == WM_PAINT);
-            if dirty {
-                if !show(win.0, box_) || !paint(win.0, box_, r, Some((tag, &label)), scale(h, 3)) {
-                    break;
-                }
-                last = Some((r, tag));
-            }
             if first && tx.send(()).is_err() {
                 break;
             }

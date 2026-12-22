@@ -2,7 +2,8 @@ param(
     [switch]$Offline,
     [switch]$SkipBuild,
     [switch]$CandidateOnly,
-    [ValidateSet("catalog","thinking","vision","af01","af01b","af01c","p12","p13","p13b")][string]$CandidateTag = "catalog",
+    [switch]$DebugCandidate,
+    [ValidateSet("catalog","thinking","vision","af01","af01b","af01c","p12","p13","p13b","p12c","p12d","p12e","p14","p14b","p14c","p14d","p20","p20a","p20b","p20b-slow","p20b-dots")][string]$CandidateTag = "catalog",
     [switch]$KillHud
 )
 
@@ -48,6 +49,10 @@ function Sync-ExeSafe {
 }
 
 # Never kill live `bob-pilot.exe mcp` sessions; optionally stop only non-MCP HUD processes.
+if ($DebugCandidate -and -not $CandidateOnly) {
+    throw "DebugCandidate requires CandidateOnly."
+}
+$ProfileDir = if ($DebugCandidate) { "debug" } else { "release" }
 if ($CandidateOnly -and ($SkipBuild -or $KillHud)) {
     throw "CandidateOnly requires a fresh build and cannot stop a HUD."
 }
@@ -64,7 +69,8 @@ if ($KillHud) {
 }
 
 if (-not $SkipBuild) {
-    $CargoArgs = @("build", "--release", "--manifest-path", $ManifestPath)
+    $CargoArgs = @("build", "--manifest-path", $ManifestPath)
+    if (-not $DebugCandidate) { $CargoArgs += "--release" }
     if ($Offline) {
         $CargoArgs += "--offline"
     }
@@ -82,7 +88,7 @@ $MetaJson = & cargo metadata --format-version 1 --no-deps --manifest-path $Manif
 if ($LASTEXITCODE -eq 0 -and $MetaJson) {
     $Meta = $MetaJson | ConvertFrom-Json
     if ($Meta.target_directory) {
-        $Candidate = Join-Path $Meta.target_directory "release\bob-pilot.exe"
+        $Candidate = Join-Path $Meta.target_directory "$ProfileDir\bob-pilot.exe"
         if (Test-Path -LiteralPath $Candidate) {
             $SourceExe = $Candidate
         }
@@ -90,7 +96,7 @@ if ($LASTEXITCODE -eq 0 -and $MetaJson) {
 }
 
 if (-not $SourceExe) {
-    $Fallback = Join-Path $RepoRoot "rust\target\release\bob-pilot.exe"
+    $Fallback = Join-Path $RepoRoot "rust\target\$ProfileDir\bob-pilot.exe"
     if (Test-Path -LiteralPath $Fallback) {
         $SourceExe = $Fallback
     }
@@ -106,7 +112,8 @@ if (-not (Test-Path -LiteralPath $DistDir)) {
 }
 
 if ($CandidateOnly) {
-    $Preview = Join-Path $DistDir "bob-pilot-$CandidateTag-preview.exe"
+    $Suffix = if ($DebugCandidate) { "-debug" } else { "" }
+    $Preview = Join-Path $DistDir "bob-pilot-$CandidateTag$Suffix-preview.exe"
     Copy-Item -LiteralPath $SourceExe -Destination $Preview -Force
     Write-Host "Candidate only: $Preview"
     return

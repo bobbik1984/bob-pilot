@@ -389,7 +389,10 @@ mod win32_native {
             }
             use windows_sys::Win32::UI::WindowsAndMessaging::{WM_SETICON, ICON_SMALL, ICON_BIG};
             for size in [ICON_SMALL, ICON_BIG] {
-                SendMessageW(hwnd, WM_SETICON, size as usize, crate::hud::window_icon() as isize);
+                let dpi = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd).max(96);
+                let px = if size == ICON_SMALL { 16 } else { 32 };
+                let icon = crate::hud::app_icon((px * dpi / 96) as i32);
+                SendMessageW(hwnd, WM_SETICON, size as usize, icon as isize);
             }
             CONSOLE_HWND.store(hwnd as isize, Ordering::Relaxed);
 

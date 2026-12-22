@@ -21,6 +21,10 @@ impl KillSwitch {
         }
     }
 
+    pub(crate) fn writer(&self) -> DesktopWriterLock {
+        DesktopWriterLock::new(self.state_path.parent().unwrap_or(Path::new(".")))
+    }
+
     pub(crate) fn input_gate(&self) -> ActionGate {
         ActionGate::from_state_root(self.state_path.parent().unwrap_or(Path::new(".")))
     }

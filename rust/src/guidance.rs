@@ -4,7 +4,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(windows)]
 mod native;
 #[cfg(windows)]
+mod route;
+#[cfg(windows)]
 pub(crate) use native::{freeze, guide, pick, pointer, prepare};
+#[cfg(windows)]
+pub(crate) use route::{local_command, status};
 static EPOCH: AtomicU64 = AtomicU64::new(0);
 pub(crate) fn dismiss() {
     EPOCH.fetch_add(1, Ordering::AcqRel);
@@ -98,8 +102,22 @@ pub(crate) fn sensitive(s: &str) -> bool {
         || s.split(|c: char| !c.is_ascii_digit())
             .any(|x| matches!(x.len(), 6 | 8 | 12..=19))
 }
+pub(crate) fn valid_click(args: &Value, name: &str) -> bool {
+    if args.get("guide_action").is_some() {
+        return false;
+    }
+    if args.get("guide_path").is_some() {
+        return name.strip_prefix("pilot_").unwrap_or(name) == "desktop_click"
+            && args["hwnd"].as_i64().is_some_and(|h| h > 0);
+    }
+    ["x_norm", "y_norm"].iter().all(|k| {
+        args[*k]
+            .as_f64()
+            .is_some_and(|v| (0.0..=1000.0).contains(&v))
+    })
+}
 pub(crate) fn has_guide(args: &Value) -> bool {
-    ["label", "step", "total", "target_rect"]
+    ["label", "step", "total", "target_rect", "guide_path"]
         .iter()
         .any(|k| args.get(*k).is_some())
 }

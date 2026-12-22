@@ -263,6 +263,9 @@ impl Stream {
                         if connection.stale(&e) {
                             continue;
                         }
+                        if stats.samples == 0 && carries_transcript(&e) {
+                            return Err("voice_early_end".into());
+                        }
                         if e.get("goAway").is_some() {
                             return Err("voice_expired".into());
                         }
@@ -293,12 +296,21 @@ impl Stream {
                         thread::sleep(Duration::from_millis(8));
                         continue;
                     }
+                    if stopping() {
+                        return Err("cancelled".into());
+                    }
                     match rx.recv_timeout(Duration::from_millis(10)) {
                         Ok(Input::Audio(chunk)) => {
+                            if stopping() {
+                                return Err("cancelled".into());
+                            }
                             ws.send(route.frame(&chunk))?;
                             stats.samples += chunk.len()
                         }
                         Ok(Input::Finish) => {
+                            if stopping() || stats.samples == 0 {
+                                return Err("cancelled".into());
+                            }
                             ws.send(route.end())?;
                             committed = Some(Instant::now())
                         }
@@ -413,6 +425,17 @@ pub(crate) fn listen(
     result
 }
 
+fn carries_transcript(e: &Value) -> bool {
+    let s = &e["serverContent"];
+    s.get("inputTranscription").is_some()
+        || s.get("interimInputTranscription").is_some()
+        || s["turnComplete"] == true
+        || s["generationComplete"] == true
+        || e["type"].as_str().is_some_and(|ty| {
+            ty.starts_with("conversation.item.input_audio_transcription.")
+                || ty == "input_audio_buffer.committed"
+        })
+}
 pub(crate) fn release_sends(key: bool, millis: u128) -> bool {
     key || millis >= 350
 }
@@ -443,6 +466,8 @@ pub(crate) fn intent(text: &str) -> Intent {
             | "停下"
             | "停止任务"
             | "取消任务"
+            | "取消"
+            | "算了"
             | "stop"
             | "cancel"
             | "别发送"
@@ -482,7 +507,9 @@ pub(crate) fn intent(text: &str) -> Intent {
             | "先停一下"
             | "pause"
             | "wait"
-    ) || s.starts_with("等一下")
+    ) || s.starts_with("换目标")
+        || s.starts_with("改成另一个")
+        || s.starts_with("等一下")
         || s.starts_with("先暂停")
         || s.starts_with("不要发送")
         || s.starts_with("别发送")
@@ -683,4 +710,18 @@ mod tests {
         }
         assert_eq!(intent("继续。"), Intent::Resume);
     }
+}
+
+#[test]
+fn control_and_late_frames() {
+    assert_eq!(intent("取消。"), Intent::Stop);
+    assert_eq!(intent("换目标，查看另一项"), Intent::Pause);
+    assert_eq!(intent("停一下"), Intent::Pause);
+    assert!(carries_transcript(
+        &json!({"serverContent":{"inputTranscription":{"text":"fixture"}}})
+    ));
+    assert!(carries_transcript(
+        &json!({"type":"conversation.item.input_audio_transcription.completed"})
+    ));
+    assert!(!carries_transcript(&json!({"type":"rate_limits.updated"})));
 }

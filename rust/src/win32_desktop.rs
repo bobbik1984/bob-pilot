@@ -603,30 +603,10 @@ pub fn list_windows(gate: &ActionGate, max_windows: usize) -> Vec<WindowInfo> {
 }
 
 #[cfg(windows)]
-pub fn focus_window(hwnd: isize) -> Result<bool, String> {
-    use windows_sys::Win32::Foundation::HWND;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetForegroundWindow, IsIconic, IsWindow, SetForegroundWindow, ShowWindow,
-        SwitchToThisWindow, SW_RESTORE,
-    };
-    unsafe {
-        let target = hwnd as HWND;
-        if target.is_null() || IsWindow(target) == 0 {
-            return Err("window_not_found".to_string());
-        }
-        if IsIconic(target) != 0 {
-            ShowWindow(target, SW_RESTORE);
-            std::thread::sleep(std::time::Duration::from_millis(80));
-        }
-        SetForegroundWindow(target);
-        std::thread::sleep(std::time::Duration::from_millis(60));
-        if GetForegroundWindow() != target {
-            SwitchToThisWindow(target, 1);
-            std::thread::sleep(std::time::Duration::from_millis(80));
-        }
-        Ok(GetForegroundWindow() == target)
-    }
-}
+pub(crate) mod navigation;
+
+#[cfg(windows)]
+pub(crate) mod frame;
 
 #[cfg(windows)]
 pub fn capture_rect_rgb(left: i32, top: i32, width: i32, height: i32) -> Result<(u32, u32, Vec<u8>), String> {
@@ -694,7 +674,30 @@ pub fn capture_rect_rgb(left: i32, top: i32, width: i32, height: i32) -> Result<
 
 #[cfg(windows)]
 pub fn spawn_click_halo(px: i32, py: i32) {
-    spawn_layered_ring(px - 24, py - 24, px + 24, py + 24, 150, true);
+    struct Halo;
+    impl Drop for Halo {
+        fn drop(&mut self) {
+            ACTIVE_HALOS.fetch_sub(1, Ordering::Release);
+        }
+    }
+    ACTIVE_HALOS.fetch_add(1, Ordering::Release);
+    let halo = Halo;
+    // Feedback is optional. A worker creation failure must not fail a dispatched click.
+    let _ = std::thread::Builder::new().spawn(move || {
+        let _guard = halo;
+        let Some(dots) = AiCursorOverlay::create(px, py, cursor::Artwork::Dots) else {
+            return;
+        };
+        // Fade the same premultiplied bitmap before the 240/260 ms ROI readback.
+        let start = std::time::Instant::now();
+        for (index, opacity) in [236, 195, 137, 78, 32, 8, 0].into_iter().enumerate() {
+            let deadline = start + std::time::Duration::from_millis(96 + index as u64 * 16);
+            std::thread::sleep(deadline.saturating_duration_since(std::time::Instant::now()));
+            if opacity == 0 || !dots.upload(px, py, opacity) {
+                break;
+            }
+        }
+    });
 }
 
 #[cfg(windows)]
@@ -703,136 +706,6 @@ static ACTIVE_HALOS: AtomicU32 = AtomicU32::new(0);
 #[cfg(windows)]
 pub fn clean_click_frame() -> bool {
     ACTIVE_HALOS.load(Ordering::Acquire) == 0
-}
-
-#[cfg(windows)]
-fn spawn_layered_ring(left: i32, top: i32, right: i32, bottom: i32, duration_ms: u64, is_halo: bool) {
-    struct Halo(bool);
-    impl Drop for Halo {
-        fn drop(&mut self) {
-            if self.0 { ACTIVE_HALOS.fetch_sub(1, Ordering::Release); }
-        }
-    }
-    if is_halo { ACTIVE_HALOS.fetch_add(1, Ordering::Release); }
-    let halo = Halo(is_halo);
-    std::thread::spawn(move || unsafe {
-        let _guard = halo;
-        use windows_sys::Win32::Foundation::{COLORREF, POINT, SIZE};
-        use windows_sys::Win32::Graphics::Gdi::{
-            CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
-            SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-            BLENDFUNCTION, DIB_RGB_COLORS,
-        };
-        use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, UpdateLayeredWindow,
-            SW_SHOWNOACTIVATE, ShowWindow, ULW_ALPHA, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-            WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
-        };
-
-        let pad = 6i32;
-        let x = left - pad;
-        let y = top - pad;
-        let w = (right - left + pad * 2).max(24);
-        let h = (bottom - top + pad * 2).max(24);
-
-        let cls: Vec<u16> = "BobPilotOverlayRs\0".encode_utf16().collect();
-        let hinst = GetModuleHandleW(std::ptr::null());
-        let wc = WNDCLASSW {
-            style: 0,
-            lpfnWndProc: Some(DefWindowProcW),
-            cbClsExtra: 0,
-            cbWndExtra: 0,
-            hInstance: hinst,
-            hIcon: std::ptr::null_mut(),
-            hCursor: std::ptr::null_mut(),
-            hbrBackground: std::ptr::null_mut(),
-            lpszMenuName: std::ptr::null(),
-            lpszClassName: cls.as_ptr(),
-        };
-        RegisterClassW(&wc);
-        let hwnd = CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
-            cls.as_ptr(),
-            cls.as_ptr(),
-            WS_POPUP,
-            x,
-            y,
-            w,
-            h,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            hinst,
-            std::ptr::null(),
-        );
-        if hwnd.is_null() {
-            return;
-        }
-        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-
-        let screen_dc = GetDC(std::ptr::null_mut());
-        let mem_dc = CreateCompatibleDC(screen_dc);
-        let bmi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: w,
-                biHeight: -h,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB,
-                biSizeImage: 0,
-                biXPelsPerMeter: 0,
-                biYPelsPerMeter: 0,
-                biClrUsed: 0,
-                biClrImportant: 0,
-            },
-            bmiColors: [std::mem::zeroed(); 1],
-        };
-        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-        let hbm = CreateDIBSection(screen_dc, &bmi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
-        if !hbm.is_null() && !bits.is_null() {
-            let old = SelectObject(mem_dc, hbm);
-            let px_buf = std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize);
-            let cx = w as f32 / 2.0;
-            let cy = h as f32 / 2.0;
-            let rad = (w.min(h) as f32 / 2.0) - 3.0;
-            for py in 0..h {
-                for px in 0..w {
-                    let idx = ((py * w + px) * 4) as usize;
-                    let alpha: f32 = if is_halo {
-                        let d = ((px as f32 - cx).powi(2) + (py as f32 - cy).powi(2)).sqrt();
-                        if (d - rad).abs() <= 2.4 { 220.0 } else { 0.0 }
-                    } else {
-                        let border = px < 4 || px >= w - 4 || py < 4 || py >= h - 4;
-                        if border { 235.0 } else { 22.0 }
-                    };
-                    if alpha > 0.0 {
-                        let a = alpha / 255.0;
-                        px_buf[idx] = (255.0 * a) as u8;     // B
-                        px_buf[idx + 1] = (145.0 * a) as u8; // G
-                        px_buf[idx + 2] = (47.0 * a) as u8;  // R (#2F91FF)
-                        px_buf[idx + 3] = alpha as u8;
-                    }
-                }
-            }
-            let pt_dst = POINT { x, y };
-            let size = SIZE { cx: w, cy: h };
-            let pt_src = POINT { x: 0, y: 0 };
-            let blend = BLENDFUNCTION {
-                BlendOp: AC_SRC_OVER as u8,
-                BlendFlags: 0,
-                SourceConstantAlpha: 255,
-                AlphaFormat: AC_SRC_ALPHA as u8,
-            };
-            UpdateLayeredWindow(hwnd, screen_dc, &pt_dst, &size, mem_dc, &pt_src, COLORREF::default(), &blend, ULW_ALPHA);
-            std::thread::sleep(std::time::Duration::from_millis(duration_ms.clamp(120, 4000)));
-            SelectObject(mem_dc, old);
-            DeleteObject(hbm);
-        }
-        DeleteDC(mem_dc);
-        ReleaseDC(std::ptr::null_mut(), screen_dc);
-        DestroyWindow(hwnd);
-    });
 }
 
 #[cfg(windows)]
@@ -853,165 +726,12 @@ fn mark_agent_input_now() {
     LAST_AGENT_INPUT_TICK.store(own, Ordering::Release);
 }
 
-fn dist_to_seg_f32(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
-    let abx = bx - ax;
-    let aby = by - ay;
-    let len2 = abx * abx + aby * aby;
-    if len2 <= 1e-6 {
-        return ((px - ax).powi(2) + (py - ay).powi(2)).sqrt();
-    }
-    let t = (((px - ax) * abx + (py - ay) * aby) / len2).clamp(0.0, 1.0);
-    let qx = ax + abx * t;
-    let qy = ay + aby * t;
-    ((px - qx).powi(2) + (py - qy).powi(2)).sqrt()
-}
-
-fn point_in_poly(px: f32, py: f32, verts: &[(f32, f32)]) -> bool {
-    let mut inside = false;
-    let mut j = verts.len() - 1;
-    for i in 0..verts.len() {
-        let (xi, yi) = verts[i];
-        let (xj, yj) = verts[j];
-        let intersects = ((yi > py) != (yj > py))
-            && (px < (xj - xi) * (py - yi) / (yj - yi + 1e-6) + xi);
-        if intersects {
-            inside = !inside;
-        }
-        j = i;
-    }
-    inside
-}
-
-/// Pure software premultiplied-BGRA renderer for the distinct cyan-blue AI floating cursor
-/// (`56x32`, pointer hotspot at `(2, 2)`) with a compact dark slate `"AI"` pill badge.
-pub fn render_ai_cursor_bitmap(buf: &mut [u8], w: u32, h: u32) {
-    let wi = w as usize;
-    let hi = h as usize;
-    if buf.len() < wi * hi * 4 || wi == 0 || hi == 0 {
-        return;
-    }
-    buf.fill(0);
-
-    // Pointer arrow polygon (hotspot at (2, 2))
-    let arrow: &[(f32, f32)] = &[
-        (2.0, 2.0),
-        (2.0, 22.0),
-        (7.2, 17.6),
-        (10.8, 24.4),
-        (13.8, 23.0),
-        (10.2, 16.4),
-        (16.8, 16.2),
-    ];
-
-    // Rounded pill badge bounds: x in [20, 52], y in [12, 28]
-    let pill_l = 20.0f32;
-    let pill_r = 52.0f32;
-    let pill_t = 12.0f32;
-    let pill_b = 28.0f32;
-    let pill_rad = (pill_b - pill_t) / 2.0;
-    let pill_cy = (pill_t + pill_b) / 2.0;
-    let pill_seg_l = pill_l + pill_rad;
-    let pill_seg_r = pill_r - pill_rad;
-
-    // Analytical vector strokes for "AI" inside the pill badge
-    let ai_segs: &[(f32, f32, f32, f32)] = &[
-        // 'A'
-        (28.5, 24.0, 32.0, 16.0),
-        (32.0, 16.0, 35.5, 24.0),
-        (29.8, 21.4, 34.2, 21.4),
-        // 'I'
-        (40.0, 16.0, 43.2, 16.0),
-        (41.6, 16.0, 41.6, 24.0),
-        (40.0, 24.0, 43.2, 24.0),
-    ];
-
-    let blend_premul = |dst: &mut [u8], idx: usize, sr: f32, sg: f32, sb: f32, sa: f32| {
-        let a = sa.clamp(0.0, 1.0);
-        if a <= 0.002 {
-            return;
-        }
-        let db = dst[idx] as f32 / 255.0;
-        let dg = dst[idx + 1] as f32 / 255.0;
-        let dr = dst[idx + 2] as f32 / 255.0;
-        let da = dst[idx + 3] as f32 / 255.0;
-        let inv = 1.0 - a;
-        let out_a = (a + da * inv).clamp(0.0, 1.0);
-        let out_r = (sr / 255.0) * a + dr * inv;
-        let out_g = (sg / 255.0) * a + dg * inv;
-        let out_b = (sb / 255.0) * a + db * inv;
-        dst[idx] = (out_b * 255.0).round().clamp(0.0, 255.0) as u8;
-        dst[idx + 1] = (out_g * 255.0).round().clamp(0.0, 255.0) as u8;
-        dst[idx + 2] = (out_r * 255.0).round().clamp(0.0, 255.0) as u8;
-        dst[idx + 3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
-    };
-
-    for py in 0..hi {
-        let fy = py as f32 + 0.5;
-        for px in 0..wi {
-            let fx = px as f32 + 0.5;
-            let idx = (py * wi + px) * 4;
-
-            // Arrow SDF distance
-            let mut min_edge = f32::MAX;
-            let mut j = arrow.len() - 1;
-            for i in 0..arrow.len() {
-                let d = dist_to_seg_f32(fx, fy, arrow[j].0, arrow[j].1, arrow[i].0, arrow[i].1);
-                if d < min_edge {
-                    min_edge = d;
-                }
-                j = i;
-            }
-            let inside = point_in_poly(fx, fy, arrow);
-            let sd_arrow = if inside { -min_edge } else { min_edge };
-
-            // Soft cyan halo around arrow
-            if sd_arrow > 0.0 && sd_arrow < 3.4 {
-                let glow = ((3.4 - sd_arrow) / 3.4).powi(2) * 0.34;
-                blend_premul(buf, idx, 56.0, 189.0, 248.0, glow);
-            }
-            // Dark navy outline rim
-            let rim_cov = (1.15 - sd_arrow).clamp(0.0, 1.0);
-            if rim_cov > 0.0 {
-                blend_premul(buf, idx, 10.0, 24.0, 48.0, rim_cov * 0.96);
-            }
-            // Cyan-blue pointer fill
-            let fill_cov = (-0.15 - sd_arrow).clamp(0.0, 1.0);
-            if fill_cov > 0.0 {
-                blend_premul(buf, idx, 56.0, 189.0, 248.0, fill_cov);
-            }
-
-            // Pill badge background + border
-            let cq = fx.clamp(pill_seg_l, pill_seg_r);
-            let pill_d = ((fx - cq).powi(2) + (fy - pill_cy).powi(2)).sqrt() - pill_rad;
-            let pill_fill = (0.5 - pill_d).clamp(0.0, 1.0);
-            if pill_fill > 0.0 {
-                blend_premul(buf, idx, 15.0, 23.0, 42.0, pill_fill * 0.94);
-            }
-            let pill_bd = (0.65 - (pill_d + 0.6).abs()).clamp(0.0, 1.0);
-            if pill_bd > 0.0 {
-                blend_premul(buf, idx, 56.0, 189.0, 248.0, pill_bd * 0.98);
-            }
-
-            // Crisp vector "AI" glyph
-            if fx >= 26.0 && fx <= 46.0 && fy >= 14.0 && fy <= 26.0 {
-                let mut gd = f32::MAX;
-                for &(ax, ay, bx, by) in ai_segs {
-                    let d = dist_to_seg_f32(fx, fy, ax, ay, bx, by);
-                    if d < gd {
-                        gd = d;
-                    }
-                }
-                let g_cov = (1.1 - gd).clamp(0.0, 1.0);
-                if g_cov > 0.0 {
-                    blend_premul(buf, idx, 224.0, 242.0, 254.0, g_cov);
-                }
-            }
-        }
-    }
-}
+#[cfg(any(windows,test))]
+mod cursor;
 
 #[cfg(windows)]
 struct AiCursorOverlay {
+    hot: i32,
     hwnd: windows_sys::Win32::Foundation::HWND,
     screen_dc: windows_sys::Win32::Graphics::Gdi::HDC,
     mem_dc: windows_sys::Win32::Graphics::Gdi::HDC,
@@ -1024,6 +744,10 @@ struct AiCursorOverlay {
 #[cfg(windows)]
 impl AiCursorOverlay {
     fn new(px: i32, py: i32) -> Option<Self> {
+        Self::create(px, py, cursor::Artwork::Arrow)
+    }
+
+    fn create(px: i32, py: i32, art: cursor::Artwork) -> Option<Self> {
         use windows_sys::Win32::Graphics::Gdi::{
             CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
             SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
@@ -1035,8 +759,9 @@ impl AiCursorOverlay {
             WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
             WS_EX_TRANSPARENT, WS_POPUP,
         };
-        let w = 56i32;
-        let h = 32i32;
+        let dpi=unsafe{windows_sys::Win32::UI::HiDpi::GetDpiForSystem()};
+        let w = art.width(dpi);
+        let h=w;
         unsafe {
             let cls: Vec<u16> = "BobPilotAiCursorRs\0".encode_utf16().collect();
             let hinst = GetModuleHandleW(std::ptr::null());
@@ -1124,9 +849,9 @@ impl AiCursorOverlay {
             }
             let old_obj = SelectObject(mem_dc, hbm);
             let px_buf = std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize);
-            render_ai_cursor_bitmap(px_buf, w as u32, h as u32);
-            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+
             let overlay = Self {
+                hot: art.anchor(w),
                 hwnd,
                 screen_dc,
                 mem_dc,
@@ -1135,16 +860,25 @@ impl AiCursorOverlay {
                 w,
                 h,
             };
-            overlay.move_to(px, py);
+            if !cursor::render(art, px_buf, w as usize) || !overlay.upload(px, py, 255) {
+                return None;
+            }
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             Some(overlay)
         }
     }
 
     fn move_to(&self, px: i32, py: i32) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos,SWP_NOSIZE,SWP_NOZORDER,SWP_NOACTIVATE,SWP_NOOWNERZORDER};
+        let hot = self.hot;
+        unsafe{SetWindowPos(self.hwnd,std::ptr::null_mut(),px-hot,py-hot,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOOWNERZORDER);}
+    }
+    fn upload(&self, px: i32, py: i32, opacity: u8) -> bool {
         use windows_sys::Win32::Foundation::{COLORREF, POINT, SIZE};
         use windows_sys::Win32::Graphics::Gdi::{AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION};
         use windows_sys::Win32::UI::WindowsAndMessaging::{UpdateLayeredWindow, ULW_ALPHA};
-        let pt_dst = POINT { x: px - 2, y: py - 2 };
+        let hot = self.hot;
+        let pt_dst = POINT { x: px - hot, y: py - hot };
         let sz = SIZE {
             cx: self.w,
             cy: self.h,
@@ -1153,7 +887,7 @@ impl AiCursorOverlay {
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
             BlendFlags: 0,
-            SourceConstantAlpha: 255,
+            SourceConstantAlpha: opacity,
             AlphaFormat: AC_SRC_ALPHA as u8,
         };
         unsafe {
@@ -1167,7 +901,7 @@ impl AiCursorOverlay {
                 COLORREF::default(),
                 &blend,
                 ULW_ALPHA,
-            );
+            )!=0
         }
     }
 }
@@ -1219,6 +953,23 @@ pub fn wait_for_user_idle(
     cancel: Option<&AtomicBool>,
     max_wait_ms: u64,
 ) -> Result<(), String> {
+    wait_for_idle_during(ks, cancel, max_wait_ms, |_| false)
+}
+
+#[cfg(windows)]
+fn unexpected_switch(before: isize, after: isize, expected: &impl Fn(isize) -> bool) -> bool {
+    before != after && !(expected(before) && expected(after))
+}
+
+// Only the read-only observation phase of an already dispatched shell action
+// may recognize movement between known foreground owners.
+#[cfg(windows)]
+fn wait_for_idle_during(
+    ks: &KillSwitch,
+    cancel: Option<&AtomicBool>,
+    max_wait_ms: u64,
+    expected: impl Fn(isize) -> bool,
+) -> Result<(), String> {
     use crate::hitl::{interference, Mode};
     use windows_sys::Win32::UI::{
         Input::KeyboardAndMouse::GetAsyncKeyState, WindowsAndMessaging::GetForegroundWindow,
@@ -1236,7 +987,8 @@ pub fn wait_for_user_idle(
         if ks.is_triggered() || unsafe { GetAsyncKeyState(0x1b) < 0 } {
             return Err("emergency_stopped".into());
         }
-        let changed = unsafe { GetForegroundWindow() } != fg;
+        let now = unsafe { GetForegroundWindow() };
+        let changed = unexpected_switch(fg as isize, now as isize, &expected);
         let elapsed = start.elapsed().as_millis() as u64;
         match interference(true, idle_since_human(), changed, elapsed, held(&[])) {
             Mode::Running => return Ok(()),
@@ -1371,6 +1123,22 @@ pub fn move_and_click(
     ks: &KillSwitch,
     cancel: Option<&AtomicBool>,
 ) -> Value {
+    checked_click(target_hwnd, rect, x_norm, y_norm, button, double_click, ks, cancel, None)
+}
+
+// A local teaching handoff must still match its live control after pointer approach.
+#[cfg(windows)]
+pub(crate) fn checked_click(
+    target_hwnd: isize,
+    rect: (i32, i32, i32, i32),
+    x_norm: f64,
+    y_norm: f64,
+    button: &str,
+    double_click: bool,
+    ks: &KillSwitch,
+    cancel: Option<&AtomicBool>,
+    validate: Option<&dyn Fn() -> bool>,
+) -> Value {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
         MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
@@ -1389,38 +1157,46 @@ pub fn move_and_click(
         return crate::receipt::action(json!({ "ok": false, "status": status, "message": status }));
     }
 
+    if validate.is_some_and(|f| !f() || held(&[])) {
+        return crate::hitl::reject("guide_target_changed");
+    }
     let (tx, ty) = norm_to_screen_pixel(rect, x_norm, y_norm);
     // A pointer approach is safe to replan only before the first button-down.
     // Drop the lease and overlay before yielding. Never retry a dispatched click.
     let bound = get_window_info(Some(target_hwnd));
     let mut yielded = false;
-    let (_lease, orig_pos, ai_cursor, last_pos) = loop {
+    let (_lease, orig_pos, last_pos) = loop {
         let Some(lease) = crate::input_guard::INPUT.enter() else {
             return cancelled_input(0);
         };
         let origin = get_cursor_pos();
         let cursor = AiCursorOverlay::new(origin.0, origin.1);
-        let mut last = origin;
         let approach = (|| -> Result<(), String> {
-            for (px, py) in generate_bezier_points(origin.0, origin.1, tx, ty, 14) {
-                check_calm_guard(last, target_hwnd, ks)?;
-                if let Some(ov) = &cursor {
-                    ov.move_to(px, py);
-                }
-                if unsafe { SetCursorPos(px, py) } == 0 {
-                    return Err("input_failed".into());
-                }
-                mark_agent_input_now();
-                last = (px, py);
-                std::thread::sleep(std::time::Duration::from_millis(8));
+            // Only the marker travels across other controls. No incidental
+            // hover actions, cursor changes or focus shifts along the route.
+            let still_owned=||->Result<(),String>{
+                if cancel.is_some_and(|c|c.load(Ordering::Acquire)){return Err("cancelled".into())}
+                check_calm_guard(origin,target_hwnd,ks)?;
+                if get_cursor_pos()!=origin{return Err("human_takeover".into())}
+                Ok(())
+            };
+            if let Some(ov) = &cursor {
+                cursor::animate(origin, (tx, ty), still_owned, |x, y| ov.move_to(x, y))?;
             }
-            std::thread::sleep(std::time::Duration::from_millis(25));
-            check_calm_guard(last, target_hwnd, ks)
+            if validate.is_some_and(|f| !f()||held(&[])){return Err("guide_target_changed".into())}
+            still_owned()
         })();
+        drop(cursor);
         match approach {
-            Ok(()) => break (lease, origin, cursor, last),
-            Err(reason) if reason == "human_takeover" && !yielded => {
-                drop(cursor);
+            Ok(()) => {
+                if cancel.is_some_and(|c|c.load(Ordering::Acquire)){return cancelled_input(0)}
+                if let Err(reason)=check_calm_guard(origin,target_hwnd,ks){return crate::hitl::reject(&reason)}
+                if get_cursor_pos()!=origin{return crate::hitl::reject("human_takeover")}
+                if unsafe{SetCursorPos(tx,ty)}==0{return input_failed(0)}
+                std::thread::sleep(std::time::Duration::from_millis(25));
+                break (lease,origin,(tx,ty))
+            },
+            Err(reason) if reason == "human_takeover" && !yielded && validate.is_none() => {
                 drop(lease);
                 yielded = true;
                 if let Err(status) = wait_for_user_idle(ks, cancel, 4000) {
@@ -1443,10 +1219,18 @@ pub fn move_and_click(
     };
     let clicks = if double_click { 2 } else { 1 };
     for i in 0..clicks {
+        if cancel.is_some_and(|c|c.load(Ordering::Acquire)){return cancelled_input(i*2)}
+        if get_cursor_pos()!=last_pos{return crate::receipt::action(json!({"ok":false,"status":"human_takeover","completed_inputs":i*2}));}
         if let Err(status) = check_calm_guard(last_pos, target_hwnd, ks) {
             return crate::receipt::action(
                 json!({"ok":false,"status":status,"completed_inputs":i*2}),
             );
+        }
+        if let Some(check) = validate {
+            if !check() || cancel.is_some_and(|c|c.load(Ordering::Acquire)) || held(&[]) || get_cursor_pos() != (tx, ty)
+                || check_calm_guard(last_pos, target_hwnd, ks).is_err() {
+                return crate::hitl::reject("guide_target_changed");
+            }
         }
         if !send_mouse_flag(down, 0) {
             return input_failed(i * 2);
@@ -1466,12 +1250,10 @@ pub fn move_and_click(
             std::thread::sleep(std::time::Duration::from_millis(60));
         }
     }
-    drop(ai_cursor);
-    if check_calm_guard(last_pos, target_hwnd, ks).is_ok() {
+    if check_calm_guard(last_pos, target_hwnd, ks).is_ok() && !cancel.is_some_and(|c|c.load(Ordering::Acquire)) && get_cursor_pos()==last_pos {
         unsafe {
             SetCursorPos(orig_pos.0, orig_pos.1);
         }
-        mark_agent_input_now();
     }
     spawn_click_halo(tx, ty);
     crate::receipt::action(json!({
@@ -1511,7 +1293,6 @@ pub fn drag_between(
     if unsafe { SetCursorPos(sx, sy) } == 0 {
         return input_failed(0);
     }
-    mark_agent_input_now();
     std::thread::sleep(std::time::Duration::from_millis(30));
     if let Err(status) = check_calm_guard((sx, sy), target_hwnd, ks) {
         drop(ai_cursor);
@@ -1539,7 +1320,6 @@ pub fn drag_between(
             status_err = Some("input_failed".into());
             break;
         }
-        mark_agent_input_now();
         last_pos = (px, py);
         drag_inputs_sent += 1;
         std::thread::sleep(std::time::Duration::from_millis(10));
@@ -1555,11 +1335,10 @@ pub fn drag_between(
     if let Some(st) = status_err {
         return crate::receipt::action(json!({ "ok": false, "status": st, "drag_inputs_sent": drag_inputs_sent }));
     }
-    if check_calm_guard((tx, ty), target_hwnd, ks).is_ok() {
+    if check_calm_guard((tx, ty), target_hwnd, ks).is_ok() && !cancel.is_some_and(|c|c.load(Ordering::Acquire)) && get_cursor_pos()==(tx, ty) {
         unsafe {
             SetCursorPos(orig_pos.0, orig_pos.1);
         }
-        mark_agent_input_now();
     }
     crate::receipt::action(json!({ "ok": true, "status": "ok", "from_px": [sx, sy], "to_px": [tx, ty] }))
 }
@@ -1588,17 +1367,15 @@ pub fn scroll_at(
     if unsafe { SetCursorPos(tx, ty) } == 0 {
         return input_failed(0);
     }
-    mark_agent_input_now();
     if let Err(status) = check_calm_guard((tx, ty), target_hwnd, ks) {
         return crate::receipt::action(json!({ "ok": false, "status": status }));
     }
     let delta = (-dy.clamp(-4000, 4000)) as u32;
     let sent = send_mouse_flag(MOUSEEVENTF_WHEEL, delta);
-    if check_calm_guard((tx, ty), target_hwnd, ks).is_ok() {
+    if check_calm_guard((tx, ty), target_hwnd, ks).is_ok() && !cancel.is_some_and(|c|c.load(Ordering::Acquire)) && get_cursor_pos()==(tx, ty) {
         unsafe {
             SetCursorPos(orig_pos.0, orig_pos.1);
         }
-        mark_agent_input_now();
     }
     if !sent {
         return input_failed(0);
@@ -2706,11 +2483,7 @@ pub(crate) fn guarded_focus(
         }
         return Ok(());
     }
-    match focus_window(hwnd) {
-        Ok(true) => Ok(()),
-        Ok(false) => Err(json!({"ok":false,"status":"focus_not_confirmed"})),
-        Err(e) => Err(json!({"ok":false,"status":"focus_failed","message":e})),
-    }
+    navigation::native_only(hwnd,ks,cancel)
 }
 
 /// L1 fast-path for online `<canvas>` spreadsheets: focus -> optional `Ctrl+G` range (or `Ctrl+A`)
@@ -2846,6 +2619,7 @@ pub fn sheet_fill_cells(
     let mut cells = cells;
     if let (Some(t), Some(w)) = (crate::hitl::current(), target.as_ref()) {
         let surface = crate::hitl::Surface::Native(hwnd, w.pid);
+        if t.cell_replay(&surface,cells) {return crate::hitl::reject("replay_blocked");}
         if t.checked(&surface) {
             let Some(frame) = crate::uia_html::handoff_frame(hwnd, w.pid, gate) else {
                 return crate::hitl::reject("anchor_unavailable");
@@ -2890,6 +2664,9 @@ pub fn sheet_fill_cells(
             if !matches_readback(&clip, expected) {
                 reason = if clip["ok"] == true { "mismatch" } else { "readback_unavailable" };
                 result["verification_status"] = clip["status"].clone();
+                // Only a fresh clipboard read with a different value permits
+                // checking the next independent address. A lost target ends it.
+                if clip["ok"]==true&&clip["clipboard_changed"]==true&&clip["truncated"]==false{continue}
                 break;
             }
             verified += if plan.len() == 1 { cells.len() } else { 1 };
@@ -3035,9 +2812,13 @@ fn sheet_fill_cells_inner(
         std::thread::sleep(std::time::Duration::from_millis(60));
         let pasted = paste_text_atomic(&info, text, true, ks, cancel);
         if pasted.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+            if pasted["completed_inputs"].as_u64().unwrap_or(0)>0||pasted["outcome_unknown"]==true{
+                if let Some(t)=crate::hitl::current(){t.cell_sent(crate::hitl::Surface::Native(hwnd,current.pid),cell_ref);}
+            }
             return json!({
                 "ok": false,
                 "status": pasted.get("status").and_then(|v| v.as_str()).unwrap_or("paste_failed"),
+                "write_uncertain":pasted["completed_inputs"].as_u64().unwrap_or(0)>0||pasted["outcome_unknown"]==true,
                 "completed_inputs": pasted["completed_inputs"].as_u64().unwrap_or(0),
                 "total": cells.len(),
                 "filled_count": filled_cells.len(),
@@ -3135,7 +2916,7 @@ fn desktop_batch_inner(
             return json!({"ok":false,"status":reason,"completed_steps":idx-skipped,"skipped_human_edited":skipped,"results":results});
         }
         if crate::uia_html::modal(hwnd) {
-            return json!({"ok":false,"status":"WAITING_FOR_HUMAN","completed_steps":idx-skipped,"results":results});
+            return json!({"ok":false,"status":"WAITING_FOR_HUMAN","completed_steps":idx-skipped,"skipped_human_edited":skipped,"results":results});
         }
         if matches!(op.as_str(), "type" | "paste" | "hotkey") {
             if let Some(error) = crate::hitl::native_guard(hwnd, gate) {
@@ -3270,7 +3051,7 @@ pub fn capture_zoom_crop_png(
     let cy2 = wt + ((bottom_n / 1000.0) * wh).round() as i32;
     let cw = (cx2 - cx1).max(16);
     let ch = (cy2 - cy1).max(16);
-    let (w, h, rgb) = capture_rect_rgb(cx1, cy1, cw, ch)?;
+    let (w, h, rgb, source) = frame::read(&info, gate, (cx1, cy1, cw.min(wr-cx1), ch.min(wb-cy1)))?;
     let (ow, oh, out_rgb) = downscale_rgb_bilinear(w, h, &rgb, 1280);
     let png = encode_png_rgb(ow, oh, &out_rgb)?;
     let mut meta = json!({
@@ -3279,6 +3060,7 @@ pub fn capture_zoom_crop_png(
         "process_name": info.process_name,
         "title": info.title,
         "crop_norm": [left_n, top_n, right_n, bottom_n],
+        "capture_source":source, "pid":info.pid,
         "width": ow,
         "height": oh,
         "bytes": png.len(),
@@ -3404,24 +3186,6 @@ mod tests {
         let ha = compute_ahash_hex(16, 16, &rgb);
         assert_eq!(ha.len(), 16);
         assert_eq!(hamming_distance_hex(&ha, &ha), 0);
-    }
-
-    #[test]
-    fn ai_cursor_bitmap_renders_cyan_pointer_and_transparent_corners() {
-        let (w, h) = (56u32, 32u32);
-        let mut buf = vec![0u8; (w * h * 4) as usize];
-        render_ai_cursor_bitmap(&mut buf, w, h);
-        // Bottom-left and top-right corners remain strictly transparent.
-        assert_eq!(buf[((h - 1) * w * 4 + 3) as usize], 0);
-        assert_eq!(buf[((w - 1) * 4 + 3) as usize], 0);
-        // Interior of cyan arrow around (5, 13) has strong alpha and blue > red.
-        let idx = ((13 * w + 5) * 4) as usize;
-        let (b, g, r, a) = (buf[idx], buf[idx + 1], buf[idx + 2], buf[idx + 3]);
-        assert!(a > 200);
-        assert!(b > r && g > r);
-        // Inside pill badge around (36, 20) is opaque dark slate.
-        let pidx = ((20 * w + 36) * 4) as usize;
-        assert!(buf[pidx + 3] > 200);
     }
 
     #[test]

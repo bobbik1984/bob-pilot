@@ -15,6 +15,7 @@ mod mcp;
 mod model_catalog;
 mod ocr;
 mod receipt;
+mod traversal;
 mod recipe;
 mod safety;
 mod settings_panel;
@@ -91,6 +92,8 @@ fn panic_log_does_not_copy_payload() {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cmd = args.first().map(String::as_str).unwrap_or("hud");
+    #[cfg(windows)]
+    if cmd=="--frame-worker"{let _=win32_desktop::frame::serve(); return;}
     let state_root = state::default_state_root();
 
     if !cfg!(test) {
@@ -356,6 +359,7 @@ fn main() {
             }
         }
         "ask" => {
+            win32_desktop::ensure_dpi_aware();
             let prompt = args[1..].join(" ");
             let mut hist = Vec::new();
             let cancel = Arc::new(AtomicBool::new(false));

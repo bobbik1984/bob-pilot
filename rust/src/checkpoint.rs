@@ -83,6 +83,9 @@ impl Checkpoint {
         prior: usize,
     ) -> Option<Self> {
         pause_reason(result)?;
+        if result["outcome_unknown"] == true || result["write_uncertain"] == true {
+            return None;
+        }
         if result["skipped_human_edited"].as_u64().unwrap_or(0) > 0 {
             return None;
         }

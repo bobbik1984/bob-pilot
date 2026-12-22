@@ -6,11 +6,11 @@
 
 ## 当前源码与正式版
 
-当前源码为 **P13b 候选**。正式分发基线已支持[运行时模型目录](docs/model-catalog-schema.md)。候选增加 Agent 自助维护目录、[单步指引与指向问答](docs/FEATURES.md#p12)、[按住说话、任务纠偏与连接复用](docs/FEATURES.md#p13)。语音自动模式优先 GPT，未配置时再查 Gemini。转写独立于主力模型，使用云端服务可能计费。网络超时及真实麦克风等项目仍待验收。
+当前正式版为 **[P20b](docs/evidence/2026-12-22-office-reliability.md#p20b-release)**，包含慢速 [Logo 操作指针](docs/assets/bob-pilot-cursor.png)与[八点点击反馈](docs/assets/bob-pilot-click-dots.png)。支持[运行时模型目录](docs/model-catalog-schema.md)。本版包括 Agent 自助维护目录、[多步向导、单步协作与指向问答](docs/FEATURES.md#p12)、[按住说话、任务纠偏与连接复用](docs/FEATURES.md#p13)。语音自动模式优先 GPT，未配置时再查 Gemini。转写独立于主力模型，使用云端服务可能计费。网络超时及真实麦克风等项目仍待验收。
 
-## Agent First 候选版
+## Agent First
 
-只拿到一个 EXE 时，先运行 `--help`、`guide`、`constitution` 和 `capabilities --json`。宿主用自己的搜索能力核实模型，按 `catalog guide`、`catalog schema` 与 `catalog example` 生成一条记录。无需预装规则文件或下载全部模型。MCP 仍有 28 个工具，另提供 6 份只读资源。详见 [AF-01 操作与撤销](docs/model-catalog-schema.md#af-01) 和[验证记录](docs/evidence/2026-12-22-af01.md)。此功能尚未合入正式分发文件。
+只拿到一个 EXE 时，先运行 `--help`、`guide`、`constitution` 和 `capabilities --json`。宿主用自己的搜索能力核实模型，按 `catalog guide`、`catalog schema` 与 `catalog example` 生成一条记录。无需预装规则文件或下载全部模型。MCP 仍有 28 个工具，另提供 6 份只读资源。详见 [AF-01 操作与撤销](docs/model-catalog-schema.md#af-01) 和[验证记录](docs/evidence/2026-12-22-af01.md)。
 
 ## 定位
 
@@ -20,7 +20,7 @@
 
 ## 快速开始（纯 Rust 单二进制主力版）
 
-从当前源码试用，请按[候选版步骤](docs/CURRENT_STAGE.md#preview)单独构建。候选与正式版默认共享用户配置，隔离验证时请使用独立状态目录。常规构建会同步安装路径。
+从源码生成正式版并同步到本机安装路径，在仓库根目录运行 `./scripts/build-rs.ps1 -Offline`。仅试用时请按[候选版步骤](docs/CURRENT_STAGE.md#preview)单独构建。候选与正式版默认共享用户配置，隔离验证时请使用独立状态目录。常规构建会同步安装路径。
 
 已有正式版 EXE 时，在文件所在目录执行以下 PowerShell 命令。只有决定安装或更新稳定路径时才执行 `init`。
 

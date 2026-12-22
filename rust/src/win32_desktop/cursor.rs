@@ -1,0 +1,265 @@
+//! Pointer artwork is sampled from the application icon, including its palette.
+//! The central arrow indicates motion. The eight outer dots mark a click.
+use std::sync::OnceLock;
+
+// Use absolute deadlines so scheduler jitter does not accumulate across frames.
+// Keep checking for takeover even while the marker rests at the destination.
+const FRAMES: usize = 40;
+const HOLD: usize = 8;
+const FRAME_TIME: std::time::Duration = std::time::Duration::from_millis(16);
+
+pub(super) fn animate(
+    from: (i32, i32),
+    to: (i32, i32),
+    check: impl Fn() -> Result<(), String>,
+    mut show: impl FnMut(i32, i32),
+) -> Result<(), String> {
+    let path = super::generate_bezier_points(from.0, from.1, to.0, to.1, FRAMES);
+    let start = std::time::Instant::now();
+    for frame in 1..=FRAMES + HOLD {
+        let deadline = start + FRAME_TIME * frame as u32;
+        std::thread::sleep(deadline.saturating_duration_since(std::time::Instant::now()));
+        check()?;
+        if let Some(&(x, y)) = path.get(frame - 1) {
+            show(x, y);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn pointer_stops_before_next_frame_on_takeover() {
+    let mut seen = 0;
+    let result = animate(
+        (0, 0),
+        (800, 400),
+        || Err("human_takeover".into()),
+        |_, _| seen += 1,
+    );
+    assert_eq!(result.err().as_deref(), Some("human_takeover"));
+    assert_eq!(seen, 0);
+}
+
+struct Mark {
+    mask: Vec<u8>,
+    dots: Vec<u8>,
+    ink: [u8; 3],
+    paper: [u8; 3],
+}
+
+fn mark() -> Option<&'static Mark> {
+    static MARK: OnceLock<Option<Mark>> = OnceLock::new();
+    MARK.get_or_init(|| {
+        let png = include_bytes!(concat!(env!("OUT_DIR"), "/pilot-mark.png"));
+        let mut reader = png::Decoder::new(&png[..]).read_info().ok()?;
+        let mut bytes = vec![0; reader.output_buffer_size()];
+        let info = reader.next_frame(&mut bytes).ok()?;
+        if (info.width, info.height) != (256, 256) || info.color_type != png::ColorType::Rgba {
+            return None;
+        }
+        let pixel = |x: usize, y: usize| {
+            let p = (y * 256 + x) * 4;
+            [bytes[p + 2], bytes[p + 1], bytes[p]]
+        };
+        let ink = pixel(128, 128);
+        let paper = pixel(60, 128);
+        let span = paper[2].checked_sub(ink[2])?.max(1);
+        let mut mask = vec![0; 256 * 256];
+        let mut queue = vec![(128, 128)];
+        while let Some((x, y)) = queue.pop() {
+            if !(80..196).contains(&x) || !(72..196).contains(&y) {
+                continue;
+            }
+            let index = y * 256 + x;
+            if mask[index] != 0 {
+                continue;
+            }
+            let density = paper[2].saturating_sub(pixel(x, y)[2]).min(span);
+            if density < 8 {
+                continue;
+            }
+            mask[index] = (density as u32 * 255 / span as u32) as u8;
+            queue.extend([(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)]);
+        }
+        // Keep the original logo dots, discarding the white plate, its
+        // antialiased edge and the arrow. The click target stays visible.
+        let mut dots = vec![0; 256 * 256];
+        for (i, dot) in dots.iter_mut().enumerate() {
+            let (x, y) = (i % 256, i / 256);
+            let r2 = (x as i32 - 128).pow(2) + (y as i32 - 128).pow(2);
+            if (74 * 74..126 * 126).contains(&r2) && bytes[4 * i + 3] == 255 {
+                let density = paper[2].saturating_sub(pixel(x, y)[2]).min(span);
+                *dot = (density as u32 * 255 / span as u32) as u8;
+            }
+        }
+        Some(Mark {
+            mask,
+            dots,
+            ink,
+            paper,
+        })
+    })
+    .as_ref()
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Artwork {
+    Arrow,
+    Dots,
+}
+
+impl Artwork {
+    pub(super) fn width(self, dpi: u32) -> i32 {
+        match self {
+            Self::Arrow => size(dpi),
+            Self::Dots => 2 * ((24 * dpi.clamp(96, 288) + 48) / 96) as i32,
+        }
+    }
+
+    pub(super) fn anchor(self, width: i32) -> i32 {
+        match self {
+            Self::Arrow => hotspot(width),
+            Self::Dots => width / 2,
+        }
+    }
+}
+
+fn size(dpi: u32) -> i32 {
+    ((28 * dpi.clamp(96, 288) + 48) / 96) as i32
+}
+fn hotspot(size: i32) -> i32 {
+    (size * 13 + 64) / 128
+}
+
+// Supersample a transparent marker with a narrow contrasting rim for dark surfaces.
+// Windows layered windows require premultiplied BGRA, not straight RGBA.
+pub(super) fn render(art: Artwork, buf: &mut [u8], size: usize) -> bool {
+    let Some(m) = mark() else { return false };
+    if !(16..=144).contains(&size) || buf.len() != size * size * 4 {
+        return false;
+    }
+    let (mask, left, top, scale) = match art {
+        Artwork::Arrow => (&m.mask, 74, 69, 16),
+        // Sample a 272 px square with transparent padding for the light rim.
+        Artwork::Dots => (&m.dots, -8, -8, 34),
+    };
+    for y in 0..size {
+        for x in 0..size {
+            let mut ink = 0;
+            let mut paper = 0;
+            for j in 0..4 {
+                let sy = top + (((y * 4 + j) * 2 + 1) * scale / size) as i32;
+                for i in 0..4 {
+                    let sx = left + (((x * 4 + i) * 2 + 1) * scale / size) as i32;
+                    if !(0..256).contains(&sx) || !(0..256).contains(&sy) {
+                        continue;
+                    }
+                    let p = (sy * 256 + sx) as usize;
+                    let a = mask[p] as u32;
+                    let rim = [
+                        5,
+                        5 * 256,
+                        4 * 256 + 3,
+                        4 * 256 - 3,
+                        3 * 256 + 4,
+                        3 * 256 - 4,
+                    ]
+                    .iter()
+                    .map(|d| {
+                        mask.get(p + d)
+                            .copied()
+                            .unwrap_or(0)
+                            .max(mask.get(p.wrapping_sub(*d)).copied().unwrap_or(0))
+                    })
+                    .max()
+                    .unwrap() as u32;
+                    ink += a;
+                    paper += (255 - a) * rim / 255;
+                }
+            }
+            let dst = &mut buf[(y * size + x) * 4..][..4];
+            dst[3] = ((ink + paper + 8) / 16) as u8;
+            for c in 0..3 {
+                dst[c] = ((ink * m.ink[c] as u32 + paper * m.paper[c] as u32 + 2040) / 4080) as u8;
+            }
+        }
+    }
+    true
+}
+
+#[test]
+fn logo_cursor_is_transparent_rounded_and_dpi_scaled() {
+    let mark = mark().unwrap();
+    assert!(mark.mask[128 * 256 + 128] > 245);
+    assert_eq!(mark.mask[187 * 256 + 187], 0);
+    for dpi in [96, 120, 144, 192, 288] {
+        let n = size(dpi) as usize;
+        let mut buf = vec![0; n * n * 4];
+        assert!(render(Artwork::Arrow, &mut buf, n));
+        let pixel = |x: usize, y: usize| &buf[(y * n + x) * 4..][..4];
+        assert_eq!(pixel(0, 0)[3], 0);
+        assert_eq!(pixel(n - 1, n - 1)[3], 0);
+        assert_eq!(&pixel(n / 2, n / 2)[..3], &mark.ink);
+        assert_eq!(pixel(n * 3 / 4, n * 3 / 4)[3], 0);
+        assert!(buf
+            .chunks_exact(4)
+            .all(|p| p[..3].iter().all(|&v| v <= p[3])));
+    }
+    preview("BOB_PILOT_CURSOR_PREVIEW", Artwork::Arrow, [28, 42, 56, 84]);
+}
+
+#[test]
+fn click_feedback_has_eight_logo_dots_and_a_clear_center() {
+    for dpi in [96, 120, 144, 192, 288] {
+        let n = Artwork::Dots.width(dpi) as usize;
+        let mut buf = vec![0; n * n * 4];
+        assert!(render(Artwork::Dots, &mut buf, n));
+        assert_eq!(Artwork::Dots.anchor(n as i32) as usize, n / 2);
+        for (i, p) in buf.chunks_exact(4).enumerate() {
+            assert!(p[..3].iter().all(|&v| v <= p[3]));
+            let (x, y) = (i % n, i / n);
+            if x.abs_diff(n / 2) < n / 6 && y.abs_diff(n / 2) < n / 6
+                || x == 0
+                || x == n - 1
+                || y == 0
+                || y == n - 1
+            {
+                assert_eq!(p[3], 0);
+            }
+        }
+        for k in 0..16 {
+            let angle = k as f32 * std::f32::consts::PI / 8.0;
+            let at = |v: f32| ((0.5 + 0.37 * v) * n as f32) as usize;
+            let i = at(angle.sin()) * n + at(angle.cos());
+            assert_eq!(buf[4 * i + 3], if k % 2 == 0 { 255 } else { 0 });
+        }
+    }
+    preview("BOB_PILOT_DOTS_PREVIEW", Artwork::Dots, [48, 60, 72, 96]);
+}
+
+#[cfg(test)]
+fn preview(key: &str, art: Artwork, sizes: [usize; 4]) {
+    let mark = mark().unwrap();
+    // Optional development proof of the real renderer. No desktop pixels.
+    if let Some(path) = std::env::var_os(key) {
+        let mut rgb = Vec::new();
+        for bg in [mark.paper, mark.ink] {
+            let mut panel = bg.repeat(480 * 126);
+            for (cx, n) in [60usize, 170, 280, 405].into_iter().zip(sizes) {
+                let mut buf = vec![0; n * n * 4];
+                assert!(render(art, &mut buf, n));
+                for (i, p) in buf.chunks_exact(4).enumerate() {
+                    let idx = ((63 + i / n - n / 2) * 480 + cx + i % n - n / 2) * 3;
+                    for c in 0..3 {
+                        panel[idx + c] =
+                            p[c].saturating_add(((255 - p[3] as u32) * bg[c] as u32 / 255) as u8);
+                    }
+                }
+            }
+            for p in panel.chunks_exact(3) {
+                rgb.extend([p[2], p[1], p[0]]);
+            }
+        }
+        std::fs::write(path, super::encode_png_rgb(480, 252, &rgb).unwrap()).unwrap();
+    }
+}

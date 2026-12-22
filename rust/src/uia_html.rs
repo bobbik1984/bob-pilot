@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 const UIA_HARD_TIMEOUT_MS: u64 = 500;
 const SLOW_BLACKLIST_SECS: u64 = 60;
-const MAX_DESCENDANTS_FETCH: usize = 400;
+pub(crate) const MAX_DESCENDANTS_FETCH: usize = 400;
 
 /// Hard redline: permanently forbid UIA traversal on WeChat PC 4.0 and Feishu/Lark clients.
 pub fn is_uia_forbidden_process(process_name: &str) -> bool {
@@ -192,35 +192,35 @@ pub fn build_pseudo_html(
     })
 }
 
-fn slow_blacklist() -> &'static Mutex<HashMap<isize, Instant>> {
-    static MAP: OnceLock<Mutex<HashMap<isize, Instant>>> = OnceLock::new();
+fn slow_blacklist() -> &'static Mutex<HashMap<(isize,u32), Instant>> {
+    static MAP: OnceLock<Mutex<HashMap<(isize,u32), Instant>>> = OnceLock::new();
     MAP.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn is_hwnd_blacklisted(hwnd: isize) -> bool {
+fn is_hwnd_blacklisted(hwnd: isize,pid:u32) -> bool {
     let mut map = match slow_blacklist().lock() {
         Ok(m) => m,
         Err(_) => return false,
     };
-    if let Some(&until) = map.get(&hwnd) {
+    if let Some(&until) = map.get(&(hwnd,pid)) {
         if Instant::now() < until {
             return true;
         }
-        map.remove(&hwnd);
+        map.remove(&(hwnd,pid));
     }
     false
 }
 
-fn blacklist_hwnd(hwnd: isize) {
+fn blacklist_hwnd(hwnd: isize,pid:u32) {
     if let Ok(mut map) = slow_blacklist().lock() {
-        map.insert(hwnd, Instant::now() + Duration::from_secs(SLOW_BLACKLIST_SECS));
+        map.retain(|_,until| *until>Instant::now());
+        map.insert((hwnd,pid), Instant::now() + Duration::from_secs(SLOW_BLACKLIST_SECS));
     }
 }
 
 #[cfg(windows)]
-pub fn inspect_window_pseudo_html(hwnd_opt: Option<isize>, max_nodes: usize, gate: &ActionGate) -> Value {
+pub fn inspect_window_pseudo_html(hwnd_opt: Option<isize>, max_nodes: usize, gate: &ActionGate, scan:&mut crate::traversal::Scan, mode:Option<&str>) -> Value {
     use crate::win32_desktop::get_window_info;
-    use std::sync::mpsc;
 
     let t0 = Instant::now();
     let info = match get_window_info(hwnd_opt) {
@@ -252,30 +252,60 @@ pub fn inspect_window_pseudo_html(hwnd_opt: Option<isize>, max_nodes: usize, gat
             "message": reason,
         });
     }
-    if is_hwnd_blacklisted(info.hwnd) {
+    if is_hwnd_blacklisted(info.hwnd,info.pid) {
         return json!({
             "ok": false,
             "status": "uia_slow_blacklisted",
+            "hwnd": info.hwnd,
+            "pid": info.pid,
             "process_name": info.process_name,
             "recommended_fallback": "L1_sheet_or_L3_vision",
-            "message": "该窗口此前 UIA 查询超时，已在 60 秒断路器冷却中，请直接走 L1/L3。",
+            "message": "该窗口的控件读取暂时处于冷却期，仍可使用已授权的窗口截图。",
         });
     }
 
-    let target_hwnd = info.hwnd;
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let res = collect_uia_nodes_win32(target_hwnd, MAX_DESCENDANTS_FETCH, None);
-        let _ = tx.send(res);
-    });
-
-    match rx.recv_timeout(Duration::from_millis(UIA_HARD_TIMEOUT_MS)) {
-        Ok(Ok(nodes)) => {
+    let scanning=mode.is_some();
+    let read = |shallow,ms| {
+        let hwnd=info.hwnd;
+        let pid=info.pid;
+        let (tx,rx)=std::sync::mpsc::sync_channel(1);
+        std::thread::spawn(move||{
+            if get_window_info(Some(hwnd)).is_some_and(|w|w.pid==pid && !is_uia_forbidden_process(&w.process_name)){
+                let mut ids=Vec::new();
+                let _=tx.send(collect_uia_nodes_win32(hwnd, MAX_DESCENDANTS_FETCH,shallow,None,scanning.then_some(&mut ids)).map(|nodes|(nodes,ids)));
+            }
+        });
+        rx.recv_timeout(Duration::from_millis(ms))
+    };
+    let mut result=read(false,UIA_HARD_TIMEOUT_MS);
+    let shallow=result.is_err();
+    if shallow {
+        blacklist_hwnd(info.hwnd,info.pid);
+        if get_window_info(Some(info.hwnd)).is_some_and(|w| w.pid==info.pid && w.title==info.title) {
+            if let Ok(Ok(nodes))=read(true,200) {
+                if !nodes.0.is_empty(){ result=Ok(Ok(nodes)); }
+            }
+        }
+    }
+    if !get_window_info(Some(info.hwnd)).is_some_and(|w| w.pid==info.pid && w.title==info.title) {
+        return json!({"ok":false,"status":"target_changed"});
+    }
+    match result {
+        Ok(Ok((nodes,ids))) => {
             let mut out = build_pseudo_html(&info.process_name, &info.title, info.bbox(), &nodes, max_nodes);
             if let Some(obj) = out.as_object_mut() {
                 obj.insert("hwnd".into(), json!(info.hwnd));
+                obj.insert("pid".into(), json!(info.pid));
                 obj.insert("process_name".into(), json!(info.process_name));
                 obj.insert("title".into(), json!(info.title));
+                if let Some(mode)=mode{
+                    let scope=crate::hitl::hash((info.hwnd,info.pid,&info.title));
+                    let rows=nodes.iter().zip(ids).filter(|(node,_)|!node.is_password&&!node.is_offscreen&&matches!(node.control_type_id,50007|50029)&&node.rect.2>node.rect.0&&node.rect.3>node.rect.1)
+                        .take(max_nodes).map(|(node,key)|crate::traversal::Row{key,strong:key!=0,control:json!({"rect":node.rect})}).collect();
+                    obj.insert("scan".into(),scan.observe(mode,scope,None,rows,false));
+                    obj.insert("task_summary".into(),scan.summary.clone());
+                }
+                obj.insert("uia_scope".into(),json!(if shallow {"children"}else{"descendants"}));
                 obj.insert("raw_nodes_scanned".into(), json!(nodes.len()));
                 obj.insert("duration_ms".into(), json!(t0.elapsed().as_millis() as u64));
             }
@@ -291,14 +321,14 @@ pub fn inspect_window_pseudo_html(hwnd_opt: Option<isize>, max_nodes: usize, gat
             "duration_ms": t0.elapsed().as_millis() as u64,
         }),
         Err(_) => {
-            blacklist_hwnd(info.hwnd);
             json!({
                 "ok": false,
                 "status": "uia_timeout",
+                "pid": info.pid,
                 "hwnd": info.hwnd,
                 "process_name": info.process_name,
                 "recommended_fallback": "L1_sheet_or_L3_vision",
-                "message": format!("UIA 遍历超过 {}ms，已拉黑该窗口 60 秒，请改用 L1/L3。", UIA_HARD_TIMEOUT_MS),
+                "message": format!("读取窗口控件超过 {} 毫秒。已暂停该窗口的控件读取 60 秒，仍可使用已授权的窗口截图。", UIA_HARD_TIMEOUT_MS),
                 "duration_ms": t0.elapsed().as_millis() as u64,
             })
         }
@@ -309,7 +339,9 @@ pub fn inspect_window_pseudo_html(hwnd_opt: Option<isize>, max_nodes: usize, gat
 fn collect_uia_nodes_win32(
     hwnd_val: isize,
     cap: usize,
+    shallow: bool,
     mut frame: Option<&mut crate::hitl::Frame>,
+    mut shell_ids: Option<&mut Vec<u64>>,
 ) -> Result<Vec<RawUiaNode>, String> {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::System::Com::{
@@ -354,7 +386,7 @@ fn collect_uia_nodes_win32(
             let _ = cache_req.AddProperty(UIA_BoundingRectanglePropertyId);
 
             let arr = root
-                .FindAllBuildCache(TreeScope_Descendants, &cond, &cache_req)
+                .FindAllBuildCache(if shallow {windows::Win32::UI::Accessibility::TreeScope_Children} else {TreeScope_Descendants}, &cond, &cache_req)
                 .map_err(|e| format!("FindAllBuildCache failed: {e}"))?;
             let len = arr.Length().unwrap_or(0).max(0) as usize;
             let take = len.min(cap);
@@ -381,6 +413,15 @@ fn collect_uia_nodes_win32(
                         if is_password {
                             f.blocked = true;
                             f.sensitive = true;
+                            continue;
+                        }
+                        if ctype==50019 {
+                            // Selected TabItem identity is part of the pause anchor. No tab labels leave this process.
+                            use windows::Win32::UI::Accessibility::{IUIAutomationSelectionItemPattern,UIA_SelectionItemPatternId};
+                            if el.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
+                                .and_then(|p|p.CurrentIsSelected()).is_ok_and(|v|v.as_bool()){
+                                f.page=crate::hitl::hash((f.page,&aid,el.CurrentName().map(|n|n.to_string()).unwrap_or_default()));
+                            }
                             continue;
                         }
                         if !matches!(ctype, 50004 | 50029 | 50026 | 50025 | 50003) {
@@ -440,6 +481,9 @@ fn collect_uia_nodes_win32(
                         Ok(r) => (r.left, r.top, r.right, r.bottom),
                         Err(_) => (0, 0, 0, 0),
                     };
+                    if let Some(ids) = shell_ids.as_deref_mut() {
+                        ids.push(if is_password || aid.is_empty() { 0 } else { crate::hitl::hash(&aid) });
+                    }
                     out.push(RawUiaNode {
                         control_type_id: ctype,
                         name,
@@ -459,7 +503,7 @@ fn collect_uia_nodes_win32(
 }
 
 #[cfg(not(windows))]
-pub fn inspect_window_pseudo_html(_hwnd_opt: Option<isize>, _max_nodes: usize, _gate: &ActionGate) -> Value {
+pub fn inspect_window_pseudo_html(_hwnd_opt: Option<isize>, _max_nodes: usize, _gate: &ActionGate, _scan:&mut crate::traversal::Scan, _mode:Option<&str>) -> Value {
     json!({ "ok": false, "status": "unsupported_platform" })
 }
 
@@ -614,7 +658,7 @@ pub fn handoff_frame(hwnd: isize, pid: u32, gate: &ActionGate) -> Option<crate::
         || win.pid != pid
         || win.process_name.is_empty()
         || is_uia_forbidden_process(&win.process_name)
-        || is_hwnd_blacklisted(hwnd)
+        || is_hwnd_blacklisted(hwnd,pid)
     {
         return None;
     }
@@ -633,13 +677,13 @@ pub fn handoff_frame(hwnd: isize, pid: u32, gate: &ActionGate) -> Option<crate::
     }
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     std::thread::spawn(move || {
-        let observed = collect_uia_nodes_win32(hwnd, 384, Some(&mut frame));
+        let observed = collect_uia_nodes_win32(hwnd, 384, false, Some(&mut frame),None);
         let _ = tx.send(observed.ok().map(|_| frame));
     });
     match rx.recv_timeout(std::time::Duration::from_millis(650)) {
-        Ok(f) => f,
+        Ok(f) => f.filter(|_|crate::win32_desktop::get_window_info(Some(hwnd)).is_some_and(|w|w.pid==pid&&w.title==win.title)),
         Err(_) => {
-            blacklist_hwnd(hwnd);
+            blacklist_hwnd(hwnd,pid);
             None
         }
     }
@@ -656,14 +700,36 @@ fn tsv_fingerprints_use_real_coordinates() {
 #[cfg(windows)]
 pub(crate) fn guide_nodes(hwnd:isize,pid:u32,gate:&ActionGate)->Option<Vec<RawUiaNode>> {
     let w=crate::win32_desktop::get_window_info(Some(hwnd))?;
-    if w.pid!=pid || is_hwnd_blacklisted(hwnd) || is_uia_forbidden_process(&w.process_name)
+    if w.pid!=pid || is_hwnd_blacklisted(hwnd,pid) || is_uia_forbidden_process(&w.process_name)
         || gate.is_privacy_blacklisted(&w.process_name,&w.title).is_some(){return None}
     let (tx,rx)=std::sync::mpsc::channel();
     std::thread::spawn(move ||{
-        let _=tx.send(collect_uia_nodes_win32(hwnd,MAX_DESCENDANTS_FETCH,None));
+        let _=tx.send(collect_uia_nodes_win32(hwnd,MAX_DESCENDANTS_FETCH,false,None,None));
     });
     match rx.recv_timeout(Duration::from_millis(UIA_HARD_TIMEOUT_MS)){
         Ok(result)=>result.ok(),
-        Err(_)=>{blacklist_hwnd(hwnd);None}
+        Err(_)=>{blacklist_hwnd(hwnd,pid);None}
     }
+}
+
+/// Explorer task buttons only. No shell labels leave this process.
+#[cfg(windows)]
+pub(crate) fn shell_nodes(hwnd:isize,pid:u32)->Option<Vec<(RawUiaNode,u64)>>{
+    let (tx,rx)=std::sync::mpsc::sync_channel(1);
+    let _=std::thread::Builder::new().name("taskbar-uia".into()).spawn(move||{
+        if crate::win32_desktop::get_window_info(Some(hwnd)).is_some_and(|w| w.pid==pid && w.process_name.eq_ignore_ascii_case("explorer.exe")) {
+            let mut ids=Vec::new();
+            let nodes=collect_uia_nodes_win32(hwnd,400,false,None,Some(&mut ids));
+            let _=tx.send(nodes.map(|v|v.into_iter().zip(ids).collect()));
+        }
+    });
+    rx.recv_timeout(Duration::from_millis(550)).ok()?.ok()
+}
+
+#[test]
+fn cooldown_is_window_and_process_local(){
+    blacklist_hwnd(-91,111);
+    assert!(is_hwnd_blacklisted(-91,111));
+    assert!(!is_hwnd_blacklisted(-91,112));
+    assert!(!is_hwnd_blacklisted(-92,111));
 }

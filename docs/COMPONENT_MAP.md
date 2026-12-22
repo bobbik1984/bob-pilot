@@ -6,9 +6,16 @@
 
 | 路径 | 职责 | 当前状态 |
 |---|---|---|
+| `rust/src/win32_desktop/frame.rs` | 短时同 EXE 进程，窗口内存取帧、区域读取与低质量 UIA 视觉回退 | P20b |
+| `rust/src/traversal.rs`、`rust/src/cdp_list.js`、`rust/src/uia_html.rs` | 任务内列表范围和身份，后两者负责页面与窗口适配。JS 编入 EXE，由目标网页现有运行环境执行 | P20b |
+| `rust/src/receipt.rs`、`rust/src/hitl.rs` | 批动作统计、前台保护、暂停范围、任务摘要与悬停提示 | P20b |
+| `rust/src/win32_desktop/navigation.rs`、`navigation/taskbar.rs` | 前台核验、通用图标和标签匹配、自动隐藏边缘、多屏分组与临时交还 | P20b |
+| `rust/build.rs`、`rust/assets/bob-pilot.ico` | Windows MSVC 构建时写入应用图标资源。HUD 和设置窗共享资源。源图与[尺寸预览](assets/bob-pilot-preview.png)在 `docs/assets/`，开发工具为 `scripts/pack-icon.ps1` 和 `scripts/check-icon.ps1` | P20b |
 | `rust/src/main.rs` | 单二进制 CLI 入口（`hud` / `console` / `mcp` / `init` / `install` / `connect` / `doctor` / `daemon` / `recipe` / `ask` / `status`） | `implemented` |
-| `rust/src/voice.rs`、`speech.rs`、`speech/socket.rs`、`speech/session.rs`、`speech/bench.rs` | P13 WinMM 采集、WinHTTP 双通道、预热与单连接复用、字幕合并、对话控制与显式付费合成测试。HUD 和原生设置窗负责入口 | 候选 |
-| `rust/src/guidance.rs`、`guidance/native.rs` | P12 标注几何、穿透浮签、框选、窗口与敏感区域核对。HUD 在 `settings_panel.rs` 提供入口，`brain/delegate.rs` 处理无工具问答 | 候选 |
+| `rust/src/voice.rs`、`speech.rs`、`speech/socket.rs`、`speech/session.rs`、`speech/bench.rs` | P13 WinMM 采集、WinHTTP 双通道、预热与单连接复用、字幕合并、对话控制与显式付费合成测试。HUD 和原生设置窗负责入口 | P20b |
+| `rust/src/brain/readback.rs` | 对照窗口、进程与当轮请求中的图片，区分 UIA 超时回退和未恢复的读取失败 | P20b |
+| `rust/src/guidance/route.rs`、`guidance/native/walk.rs` | P12d 名称匹配、稳定推进、菜单重查与单步协作。独立鼠标按钮见 `guidance/native/buttons.rs` | P20b |
+| `rust/src/guidance.rs`、`guidance/native.rs` | P12 标注几何、穿透浮签、框选、窗口与敏感区域核对。HUD 在 `settings_panel.rs` 提供入口，`brain/delegate.rs` 处理无工具问答 | P20b |
 | `rust/src/hud.rs` | 原生 Win32 旋转斐波那契原子球桌宠、亚像素抗锯齿胶囊与原生输入区分开绘制、分层窗口 SDF 圆角回复卡、纯黑白灰配色、实时纠偏与语音入口 | `implemented` |
 | `rust/src/settings_panel.rs` | `256px` 宽纯黑白灰极简右键菜单（双缓冲 SDF 渲染、中文思考档位、直达原生高级设置窗口） | `implemented` |
 | `rust/src/console.rs` + `rust/src/console.html` | 无边框 DPI 自适应 `960×840` 原生 Win32 + 内嵌 WebView2「高级设置」窗口（桌宠所属或独立启动、隔离 `console_webview_data`、回环 `127.0.0.1` + `Host` 校验 + 128-bit Token、纯黑白灰白领友好中文文案） | `implemented` |
@@ -27,7 +34,8 @@
 | `rust/src/recipe.rs` | 本地 v1 配方校验、受控回放与逐步回执 | `implemented` |
 | `scripts/regression-rs.ps1` | 14 组固定离线回归，缺项或失败时退出非零 | `implemented` |
 | `rust/src/receipt.rs` | 独立版与 MCP 共用的五档 `execution_status`、批动作计数和嵌套文本脱敏 | `implemented` |
-| `rust/src/win32_desktop.rs` | DPIv2 桌面捕获、ROI 差分、贝塞尔光标与 `Bob` AI 悬浮光标、礼让等待、UIPI 检测、**L1 线上表格批读批填（`sheet_read_tsv`/`sheet_fill_cells`）**、`desktop_batch`、**L3 `desktop_zoom_crop`**、隐私剪贴板、无自动化标记浏览器启动 | `implemented` |
+| `rust/src/win32_desktop/cursor.rs` | 从应用图标提取中央箭头，按系统 DPI 生成预乘透明位图与热点 | `implemented` |
+| `rust/src/win32_desktop.rs` | DPIv2 桌面捕获、ROI 差分、点击路径动画与穿透式操作标记、礼让等待、UIPI 检测、**L1 线上表格批读批填（`sheet_read_tsv`/`sheet_fill_cells`）**、`desktop_batch`、**L3 `desktop_zoom_crop`**、隐私剪贴板、无自动化标记浏览器启动 | `implemented` |
 | `rust/src/uia_html.rs` | **L2 纯 Rust Win32 UIA 伪 HTML**（`windows 0.61.3` `CacheRequest`、`CachedIsPassword` 硬隐藏、500ms 硬超时、60s 慢窗口断路器、微信/飞书硬排除） | `implemented` |
 | `rust/src/cdp.rs` | 零新 crate 回环 `127.0.0.1` RFC 6455 WebSocket + SHA-1 后台 CDP 网页桥（会话内绑定标签与控件、零抢鼠标、零抢焦点） | `implemented` |
 | `rust/src/voice.rs` | 零新 crate `winmm.dll` 16kHz PCM16 录音 + RMS 静音取消与断句 + OpenAI Whisper / Gemini / `Win+H` 转写 | `implemented` |

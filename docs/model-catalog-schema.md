@@ -107,7 +107,7 @@ Windows 默认使用 `%LOCALAPPDATA%\bob-pilot`，非 Windows 的目录约定为
 
 ## MR-01
 
-候选版的 `capabilities --json` 在 `catalog.selection` 列出分组维度、复核字段和状态。执行 `catalog guide` 或读取 `bob-pilot://catalog/guide` 获取完整指南。宿主 Agent 从授权注册表枚举全部供应商，记录已查、无变化、待核实和未覆盖。内置、缓存和精选目录只能说明当前可见范围。
+正式版的 `capabilities --json` 在 `catalog.selection` 列出分组维度、复核字段和状态。执行 `catalog guide` 或读取 `bob-pilot://catalog/guide` 获取完整指南。宿主 Agent 从授权注册表枚举全部供应商，记录已查、无变化、待核实和未覆盖。内置、缓存和精选目录只能说明当前可见范围。
 
 - 分供应商、路由和地区、系列、用途、原生档位与协议核对。各档独立换代，高速未必低价。区分对话模型的图片输入与视频、图像生成等专项服务，聚合渠道独立核对。
 - 结合官方发布和退役公告、调用列表、接口说明与定价，核实完整 ID、适用范围和日期。仅正式可调用的同档版本可记为 `latest_id`。按任务能力、协议、同题实测结果、延迟、标准和缓存价格、可用抵扣和到期等独立评估 `recommended_id`。缺证据时保留选择，个人额度与成本判断留在本机。
@@ -115,7 +115,7 @@ Windows 默认使用 `%LOCALAPPDATA%\bob-pilot`，非 Windows 的目录约定为
 
 ## AF-01
 
-候选版从一个 EXE 开始。下例以 PowerShell 为例，宿主有本机执行权限时可直接使用。只接入 MCP 时，读取 `bob-pilot://constitution`、`bob-pilot://guide`、`bob-pilot://capabilities`、`bob-pilot://catalog/guide`、`bob-pilot://catalog/schema` 与 `bob-pilot://catalog/example`。这些资源只读。没有 CLI 权限时，将提案返回给用户审阅。
+从一个 EXE 开始。下例以 PowerShell 为例，宿主有本机执行权限时可直接使用。只接入 MCP 时，读取 `bob-pilot://constitution`、`bob-pilot://guide`、`bob-pilot://capabilities`、`bob-pilot://catalog/guide`、`bob-pilot://catalog/schema` 与 `bob-pilot://catalog/example`。这些资源只读。没有 CLI 权限时，将提案返回给用户审阅。
 
 ```powershell
 $bp = ".\dist\bob-pilot-af01c-preview.exe"

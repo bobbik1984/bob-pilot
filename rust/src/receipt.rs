@@ -265,3 +265,106 @@ mod tests {
         assert!(!cells.to_string().contains("example"));
     }
 }
+
+/// Count target outcomes separately from dispatch attempts. Never infer save/submit
+/// from a changed rectangle or even from a successful cell readback.
+pub fn summarize(name: &str, args: &Value, mut v: Value) -> Value {
+    use serde_json::json;
+    let (key, sheet) = match name.trim_start_matches("pilot_") {
+        "sheet_fill_cells" => ("cells", true),
+        "desktop_batch" => ("steps", false),
+        _ => return v,
+    };
+    let Some(items) = args[key].as_array() else {
+        return v;
+    };
+    let n = items.len() as u64;
+    let count = |k: &str| v[k].as_u64().unwrap_or(0);
+    let protected = count("skipped_human_edited").min(n);
+    let mut sent = 0;
+    let mut verified = 0;
+    let mut failed = 0;
+    if sheet {
+        sent = count("filled_count") + u64::from(v["write_uncertain"] == true);
+        verified = count("verified_count");
+    } else if let Some(steps) = v["results"].as_array() {
+        for step in steps {
+            if step["skipped"] == true {
+                continue;
+            }
+            let r = &step["result"];
+            match r["execution_status"].as_str() {
+                Some("confirmed" | "dispatched" | "partially_dispatched") => {
+                    sent += 1;
+                    if r["readback_verified"] == true
+                        || step["op"] == "focus" && r["execution_status"] == "confirmed"
+                    {
+                        verified += 1;
+                    }
+                }
+                Some("failed") if r["outcome_unknown"] == true => sent += 1,
+                Some("failed") => failed += 1,
+                _ => (),
+            }
+        }
+    }
+    sent = sent.min(n - protected);
+    verified = verified.min(sent);
+    if v["execution_status"] == "failed" && sent + protected < n && v["outcome_unknown"] != true {
+        failed = failed.max(1);
+    }
+    failed = failed.min(n - protected - sent);
+    let uncertain = sent - verified;
+    let left = n - protected - sent - failed;
+    let next = if uncertain > 0 {
+        "check_result_only"
+    } else if failed > 0 {
+        "review_failure"
+    } else if left > 0 {
+        "reconcile_before_resume"
+    } else if protected > 0 {
+        "review_protected"
+    } else {
+        "review_evidence"
+    };
+    v["task_summary"] = json!({"planned":n,"verified":verified,"protected":protected,
+        "uncertain":uncertain,"failed":failed,"not_started":left,"dispatched":sent,
+        "next":next,"evidence":if sheet{"cell_values_only"}else{"step_results_only"}});
+    v
+}
+
+#[test]
+fn exclusive_counts_and_uncertain_inputs() {
+    use serde_json::json;
+    let v = summarize(
+        "pilot_sheet_fill_cells",
+        &json!({"cells":vec![0;36]}),
+        json!({"filled_count":34,"verified_count":32,"skipped_human_edited":2}),
+    );
+    let s = &v["task_summary"];
+    assert!(
+        s["verified"] == 32
+            && s["protected"] == 2
+            && s["uncertain"] == 2
+            && s["not_started"] == 0
+            && s["next"] == "check_result_only"
+    );
+    let r = summarize(
+        "desktop_batch",
+        &json!({"steps":[1,2,3,4,5]}),
+        json!({
+        "skipped_human_edited":1,"results":[{"skipped":true},
+        {"op":"focus","result":{"execution_status":"confirmed"}},
+        {"op":"click","result":{"execution_status":"confirmed","roi_changed":true}},
+        {"result":{"execution_status":"failed"}}]}),
+    );
+    for key in [
+        "verified",
+        "protected",
+        "uncertain",
+        "failed",
+        "not_started",
+    ] {
+        assert_eq!(r["task_summary"][key], 1);
+    }
+}

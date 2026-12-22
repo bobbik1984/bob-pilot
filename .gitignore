@@ -23,6 +23,10 @@ logs/
 captures/
 data/local/
 *.png
+!docs/assets/bob-pilot.png
+!docs/assets/bob-pilot-preview.png
+!docs/assets/bob-pilot-cursor.png
+!docs/assets/bob-pilot-click-dots.png
 *.jpg
 *.jpeg
 *.webp

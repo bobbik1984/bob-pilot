@@ -137,6 +137,10 @@ pub fn user_error(lang: &str, error: &str) -> String {
         let brief=match (error,en){
             ("voice_unconfigured",true)=>"Configure the selected voice provider or choose batch mode.",
             ("voice_unconfigured",false)=>"请配置所选语音通道，或切换到整段转写。",
+            ("voice_timeout",true)=>"No final transcript. Type instead or start a new recording.",
+            ("voice_timeout",false)=>"未收到转写终稿，未执行。可以打字或重新录音。",
+            ("voice_expired"|"voice_early_end"|"voice_item",true)=>"Speech session ended. No command sent. Type or record again.",
+            ("voice_expired"|"voice_early_end"|"voice_item",false)=>"转写会话已失效，未执行。可以打字或重新录音。",
             ("voice_budget",true)=>"Voice budget reached.",
             ("voice_budget",false)=>"已达到语音预算上限。",
             ("voice_limit",true)=>"Recording limit reached. Nothing submitted.",

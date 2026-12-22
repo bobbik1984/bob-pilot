@@ -48,11 +48,13 @@ impl Surface {
 #[derive(Default)]
 struct State {
     mode: Mode,
+    summary: Value,
     surface: Option<Surface>,
     anchor: Option<Frame>,
     capturing: bool,
     locks: HashMap<Surface, HashSet<String>>,
     checked: HashSet<Surface>,
+    native_pages: HashMap<Surface, u64>,
     verified: Vec<String>,
     business_origin: u64,
     no_submit: bool,
@@ -163,6 +165,19 @@ impl State {
         let before = self.anchor.as_ref().ok_or("anchor_unavailable")?;
         if !self.clear(&after) {
             return Err("WAITING_FOR_HUMAN");
+        }
+        if let Some(s @ Surface::Native(..)) = &self.surface {
+            if !before.sensitive && !before.blocked && before.page != after.page {
+                return Err("target_changed");
+            }
+            if self
+                .native_pages
+                .get(s)
+                .is_some_and(|page| *page != after.page)
+            {
+                return Err("target_changed");
+            }
+            self.native_pages.insert(s.clone(), after.page);
         }
         let human = self.mode == Mode::Waiting;
         let private = before.sensitive || self.private;
@@ -313,6 +328,13 @@ impl Session {
         let st = self.state();
         st.checked.is_empty() || st.checked.contains(s)
     }
+    pub fn cell_replay(&self, s: &Surface, cells: &[(String, String)]) -> bool {
+        let st = self.state();
+        cells.iter().any(|(k, _)| {
+            st.sent
+                .contains(&(s.clone(), k.trim().to_ascii_uppercase()))
+        })
+    }
     pub fn cell_sent(&self, s: Surface, addr: &str) {
         self.state()
             .sent
@@ -335,7 +357,63 @@ impl Session {
             _ => None,
         }
     }
+    pub fn summary(&self) -> Value {
+        let st = self.state();
+        let mut v = st.summary.clone();
+        if !v.is_object() {
+            v = json!({})
+        }
+        v["mode"] = json!(format!("{:?}", st.mode));
+        match st.mode {
+            Mode::Paused => v["next"] = json!("reconcile_before_resume"),
+            Mode::Waiting => v["next"] = json!("human_step"),
+            Mode::Stopped => v["next"] = json!("new_task"),
+            _ => (),
+        }
+        v
+    }
+    pub fn cue(&self, lang: &str) -> String {
+        let s = self.summary();
+        let en = lang.starts_with("en");
+        let step = s["page"]
+            .as_u64()
+            .map(|n| {
+                if en {
+                    format!("P{n} ")
+                } else {
+                    format!("第{n}屏 ")
+                }
+            })
+            .unwrap_or_default();
+        let count = s["verified"]
+            .as_u64()
+            .map(|n| {
+                let total = s["planned"]
+                    .as_u64()
+                    .map(|n| format!("/{n}"))
+                    .unwrap_or_default();
+                if en {
+                    format!("{n}{total} checked · ")
+                } else {
+                    format!("核实{n}{total} · ")
+                }
+            })
+            .unwrap_or_default();
+        let labels = match s["next"].as_str() {
+            Some("human_step") => ("待接力，处理后继续", "Resolve, then resume"),
+            Some("reconcile_before_resume") => ("已暂停，继续前核对", "Paused · recheck"),
+            Some("relocate") => ("范围不明，重新定位", "Relocate list"),
+            Some("check_result_only") => ("结果未明，只复核", "Verify only"),
+            Some("review_failure") => ("检查失败项", "Review errors"),
+            Some("review_protected") => ("保留人工修改", "Edits protected"),
+            Some("review_evidence") => ("检查结果", "Review result"),
+            Some("read_next_page") => ("继续读取", "Read next"),
+            _ => return String::new(),
+        };
+        format!("{step}{count}{}", if en { labels.1 } else { labels.0 })
+    }
     pub fn note(&self, name: &str, res: &Value) {
+        let name = name.strip_prefix("pilot_").unwrap_or(name);
         let mut st = self.state();
         if st.mode == Mode::Stopped {
             return;
@@ -345,6 +423,11 @@ impl Session {
             "desktop_type" | "desktop_batch" | "web_bg_type" | "sheet_fill_cells"
         ) {
             st.override_once = false;
+        }
+        if res["task_summary"].is_object() {
+            st.summary = res["task_summary"].clone()
+        } else if res["outcome_unknown"] == true || res["submission_verified"] == false {
+            st.summary = json!({"next":"check_result_only","uncertain":1});
         }
         if res["execution_status"] == "confirmed" {
             st.verified.push(name.to_owned())
@@ -456,6 +539,13 @@ fn field_guard(t: &Session, s: &Surface, f: &Frame) -> Option<Value> {
     if !t.checked(s) {
         return None;
     }
+    if t.state()
+        .native_pages
+        .get(s)
+        .is_some_and(|page| *page != f.page)
+    {
+        return Some(reject("target_changed"));
+    }
     let Some(key) = &f.focus else {
         return Some(reject("anchor_unavailable"));
     };
@@ -473,6 +563,13 @@ pub fn skip_cells(
 ) -> Result<Vec<(String, String)>, Value> {
     if now.blocked {
         return Err(reject("WAITING_FOR_HUMAN"));
+    }
+    if t.state()
+        .native_pages
+        .get(s)
+        .is_some_and(|page| *page != now.page)
+    {
+        return Err(reject("target_changed"));
     }
     let mut filtered = Vec::new();
     for (addr, text) in cells {
@@ -696,4 +793,64 @@ fn batch_and_single_writes_share_protection() {
         )["execution_status"],
         "not_executed"
     );
+}
+
+#[test]
+fn status_is_local_and_stop_forgets_counts() {
+    let t = Session::default();
+    t.note(
+        "pilot_browser_snapshot",
+        &json!({"task_summary":{"page":3,"verified":9,"next":"read_next_page"}}),
+    );
+    assert!(t.cue("en").contains("9 checked"));
+    assert!(!t.cue("en").contains("/"));
+    t.freeze(false);
+    assert_eq!(t.summary()["next"], "reconcile_before_resume");
+    t.stop();
+    assert!(t.summary()["verified"].is_null());
+}
+
+#[test]
+fn office_resume_preserves_manual_cells_and_page() {
+    let t = Session::default();
+    let s = Surface::Native(10, 11);
+    let cells = (1..=36)
+        .map(|n| (format!("A{n}"), n.to_string()))
+        .collect::<Vec<_>>();
+    let mut before = Frame {
+        page: 41,
+        ..Default::default()
+    };
+    for (k, _) in &cells {
+        before.fields.insert(k.clone(), hash(""));
+    }
+    for (k, _) in &cells[..12] {
+        t.cell_sent(s.clone(), k);
+    }
+    let mut after = before.clone();
+    for k in ["A14", "A23"] {
+        after.fields.insert(k.into(), hash("manual"));
+    }
+    let mut st = t.state();
+    st.mode = Mode::Paused;
+    st.anchor = Some(before);
+    st.surface = Some(s.clone());
+    after.page = 42;
+    assert_eq!(
+        st.reconcile(after.clone(), false).unwrap_err(),
+        "target_changed"
+    );
+    after.page = 41;
+    assert_eq!(
+        st.reconcile(after.clone(), false).unwrap()["HUMAN_EDITED"],
+        2
+    );
+    drop(st);
+    let rest = skip_cells(&t, &s, &after, &cells).unwrap();
+    assert_eq!(rest.len(), 22);
+    assert!(rest.iter().all(|(k, _)| k != "A14" && k != "A23"));
+    assert!(!t.cell_replay(&s, &rest));
+    assert!(t.cell_replay(&s, &cells));
+    after.page = 42;
+    assert!(skip_cells(&t, &s, &after, &rest).is_err());
 }

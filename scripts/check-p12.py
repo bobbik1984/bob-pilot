@@ -1,4 +1,4 @@
-"""Exercise an isolated Windows desktop without switching to it or sending input."""
+"""Default to an isolated desktop. Visible setup may opt in to a verified shell click."""
 import ctypes as c
 from ctypes import wintypes as w
 import json
@@ -67,28 +67,57 @@ def run(exe):
         function("CloseDesktop", w.BOOL, w.HANDLE)(desktop)
 
 
-def fixture(name):
-    assert name.startswith("BobPilotFixture") and len(name) == 47
-    desktop = function("OpenDesktopW", w.HANDLE, w.LPCWSTR, w.DWORD, w.BOOL, w.DWORD)(name, 0, False, 0x01ff)
-    assert desktop and function("SetThreadDesktop", w.BOOL, w.HANDLE)(desktop), c.get_last_error()
-    current = function("GetThreadDesktop", w.HANDLE, w.DWORD)(kernel.GetCurrentThreadId())
-    buf = c.create_unicode_buffer(100)
-    assert function("GetUserObjectInformationW", w.BOOL, w.HANDLE, c.c_int, c.c_void_p, w.DWORD,
-                    c.c_void_p)(current, 2, buf, c.sizeof(buf), None) and buf.value == name
+def fixture(name, visible=False):
+    if not visible:
+        assert name.startswith("BobPilotFixture") and len(name) == 47
+        desktop = function("OpenDesktopW", w.HANDLE, w.LPCWSTR, w.DWORD, w.BOOL, w.DWORD)(name, 0, False, 0x01ff)
+        assert desktop and function("SetThreadDesktop", w.BOOL, w.HANDLE)(desktop), c.get_last_error()
+        current = function("GetThreadDesktop", w.HANDLE, w.DWORD)(kernel.GetCurrentThreadId())
+        buf = c.create_unicode_buffer(100)
+        assert function("GetUserObjectInformationW", w.BOOL, w.HANDLE, c.c_int, c.c_void_p, w.DWORD,
+                        c.c_void_p)(current, 2, buf, c.sizeof(buf), None) and buf.value == name
+    if visible:
+        assert c.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Local.GuideTest."+uuid4().hex)==0
     user.SetProcessDPIAware()
     create = function("CreateWindowExW", w.HWND, w.DWORD, w.LPCWSTR, w.LPCWSTR, w.DWORD,
                       c.c_int,c.c_int,c.c_int,c.c_int,w.HWND,w.HMENU,w.HINSTANCE,c.c_void_p)
-    hwnd = create(0, "STATIC", "Fixture", 0x90000000, 120,120,480,300,None,None,None,None)
+    # The optional foreground fixture contains synthetic controls only.
+    # Never inject input, switch desktops, or activate any third-party window.
+    if visible:
+        import tkinter as tk
+        root=tk.Tk()
+        root.withdraw()
+        icon=tk.PhotoImage(width=32,height=32)
+        for index,color in enumerate(("steelblue","gold","darkgreen","coral")):
+            icon.put(color,to=(index*8,0,index*8+8,32))
+        root.iconphoto(True,icon)
+        root.title('Guide '+''.join(chr(65+x%26) for x in uuid4().bytes[:8]))
+        root.geometry('480x300+120+120')
+        root.deiconify()
+        root.update()
+        hwnd=function("GetAncestor",w.HWND,w.HWND,w.UINT)(root.winfo_id(),2)
+    else:
+        hwnd=create(0,"STATIC","BobPilot Guide Fixture",0x80c00000,120,120,480,300,None,None,None,None)
     assert hwnd
+    function("ShowWindow",w.BOOL,w.HWND,c.c_int)(hwnd,1)
     function("SetForegroundWindow", w.BOOL, w.HWND)(hwnd)
     fg = function("GetForegroundWindow", w.HWND)
 
+    show=function("ShowWindow",w.BOOL,w.HWND,c.c_int)
+    labels=["View","Panels","Layers"]
+    buttons=[create(0,"BUTTON",label,0x40000000,20+i*125,60+i*60,104,40,root.winfo_id() if visible else hwnd,None,None,None)
+             for i,label in enumerate(labels)]
+    assert all(buttons)
+    show(buttons[0],5)
     find = function("FindWindowW", w.HWND, w.LPCWSTR, w.LPCWSTR)
     get_rect = function("GetWindowRect", w.BOOL, w.HWND, c.POINTER(w.RECT))
     def position():
         guide = find("BobPilot.Guide", None)
         r = w.RECT()
-        if guide and get_rect(guide, c.byref(r)):
+        pid=w.DWORD()
+        if guide:
+            function("GetWindowThreadProcessId",w.DWORD,w.HWND,c.POINTER(w.DWORD))(guide,c.byref(pid))
+        if guide and pid.value==proc.pid and get_rect(guide, c.byref(r)):
             return r.left, r.top
         return None
 
@@ -105,16 +134,69 @@ def fixture(name):
             reply = Queue()
             threading.Thread(target=lambda:reply.put(proc.stdout.readline()),daemon=True).start()
             msg=w.MSG()
-            end=time.monotonic()+4
+            end=time.monotonic()+(14 if tool=="pilot_desktop_focus_window" else 4)
             while reply.empty() and time.monotonic()<end:
+                if visible:
+                    root.update()
                 while user.PeekMessageW(c.byref(msg),None,0,0,1):
                     user.TranslateMessage(c.byref(msg))
                     user.DispatchMessageW(c.byref(msg))
-                time.sleep(.01)
+                time.sleep(.001)
             return json.loads(json.loads(reply.get(timeout=.1))["result"]["content"][0]["text"])
         try:
+            if visible and fg()!=hwnd:
+                # A taskbar click is opt-in and only for activating this
+                # fixture before entering tutor. No input into the guide.
+                root.update()
+                for _ in range(80):
+                    root.update()
+                    time.sleep(.01)
+                focus=call("pilot_desktop_focus_window",hwnd=hwnd,taskbar_fallback="--allow-setup-taskbar" in sys.argv)
+                assert focus.get("ok") and fg()==hwnd,(focus.get("status"),focus.get("shell_result"))
             assert call("pilot_modes",control_mode="tutor")["modes"]["control_mode"]=="tutor"
             assert call("pilot_modes",control_mode="auto")["status"]=="local_mode_change_required"
+            assert call("pilot_modes",guide_action="status")["status"]=="idle"
+            assert call("pilot_modes",guide_action="click")["status"]=="invalid_guide_action"
+            assert call("pilot_desktop_click",hwnd=hwnd,guide_path=["View"],click=True)["status"]=="invalid_guide_path"
+            if not visible:
+                for level in range(3):
+                    if level:
+                        show(buttons[level],5)
+                    sample=call("pilot_desktop_inspect_html",hwnd=hwnd)
+                    found=[label in sample.get("pseudo_html","") for label in labels]
+                    assert found==[n<=level for n in range(3)], (level,found,sample.get("status"))
+                print("UIA readback 1 -> 2 -> 3",flush=True)
+            if not fg():
+                denied=call("pilot_desktop_click",hwnd=hwnd,guide_path=["View","Panels","Layers"])
+                assert denied["status"]=="guide_target_changed" and denied["execution_status"]=="not_executed"
+            if visible:
+                def wait(step):
+                    end=time.monotonic()+3
+                    while time.monotonic()<end:
+                        root.update()
+                        assert fg()==hwnd
+                        current=call("pilot_modes",guide_action="status")
+                        if current["status"]=="guiding" and current["step"]==step:
+                            assert current["guide_mode"]=="tutor" and current["last_assist"] is None
+                            return
+                        for _ in range(12):
+                            root.update()
+                            time.sleep(.002)
+                    raise AssertionError(current)
+                result=call("pilot_desktop_click",hwnd=hwnd,guide_path=labels)
+                assert result["status"]=="tutor_guided" and result["execution_status"]=="not_executed",result
+                wait(1)
+                frames=[position()]
+                for step in [2,3]:
+                    show(buttons[step-1],5)
+                    wait(step)
+                    frames.append(position())
+                assert None not in frames and len(set(frames))==3, frames
+                assert call("pilot_modes",guide_action="cancel")["status"]=="idle"
+                time.sleep(.45)
+                assert position() is None and fg()==hwnd
+                print("P12d OK | visible fixture | UIA 1 -> 2 -> 3 | three overlay positions | cancel | no input | mouse assist",result["mouse_assist"])
+                return
             windows=call("pilot_desktop_list_windows")
             assert str(hwnd) in json.dumps(windows), "fixture window not found in candidate desktop"
 
@@ -162,5 +244,16 @@ if __name__ == "__main__":
             os._exit(1)
         sys.stdout.flush()
         os._exit(0)
+    elif len(sys.argv) in (3,4) and sys.argv[2]=="--visible-fixture":
+        with TemporaryDirectory(prefix="bp-visible-") as tmp:
+            shutil.copy2(Path(sys.argv[1]).resolve(strict=True), Path(tmp)/"bob-pilot.exe")
+            os.environ["BOB_PILOT_STATE_DIR"]=tmp
+            (Path(tmp)/"brain_config.json").write_text("{}",encoding="utf-8")
+            prev=Path.cwd()
+            try:
+                os.chdir(tmp)
+                fixture(None,True)
+            finally:
+                os.chdir(prev)
     else:
         run(Path(sys.argv[1]).resolve(strict=True))
