@@ -1,15 +1,18 @@
 //! BobPilot Pure Rust Single-Binary Entry Point (`bob-pilot.exe`).
 
+mod agent;
 mod brain;
 mod cdp;
 mod checkpoint;
 mod console;
 mod frames;
 mod hitl;
+mod guidance;
 mod hud;
 mod input_guard;
 mod ipc;
 mod mcp;
+mod model_catalog;
 mod ocr;
 mod receipt;
 mod recipe;
@@ -19,6 +22,8 @@ mod sse;
 mod state;
 mod uia_html;
 mod voice;
+#[cfg(windows)]
+mod speech;
 mod win32_desktop;
 
 use serde_json::json;
@@ -92,6 +97,31 @@ fn main() {
         install_panic_log(state_root.clone());
     }
     let res: Result<(), String> = match cmd {
+        "constitution" | "guide" => {
+            agent::print_guide(cmd, args.iter().any(|s| s == "--json"));
+            Ok(())
+        }
+        "capabilities" => {
+            println!("{}", agent::capabilities());
+            Ok(())
+        }
+        "catalog" => {
+            let raw: Vec<_> = args[1..].iter().map(String::as_str).collect();
+            let parts = raw.strip_suffix(&["--json"]).unwrap_or(&raw);
+            match parts {
+                ["guide"] | ["--help"] => agent::print_guide("catalog/guide", parts.len() != raw.len()),
+                [] => println!("{}", model_catalog::for_model(&state_root).view()),
+                ["--refresh"] => println!("{}", model_catalog::refresh_view(&state_root)),
+                _ => match model_catalog::personal::run(&state_root, parts) {
+                    Ok(view) => println!("{view}"),
+                    Err(problem) => {
+                        println!("{}", problem.receipt());
+                        std::process::exit(2);
+                    }
+                }
+            }
+            Ok(())
+        }
         "doctor" => {
             let mut report = mcp::build_doctor_report(&state_root);
             report["env_keys_detected"] = json!(state::detect_env_api_keys());
@@ -114,6 +144,9 @@ fn main() {
                     }
                 }
                 i += 1;
+            }
+            if smoke_ms.is_none() {
+                let _ = model_catalog::load(&state_root);
             }
             hud::run_hud(state_root, smoke_ms)
         }
@@ -367,11 +400,15 @@ fn main() {
                 "  connect [--json]               Print self-describing agent integration contract"
             );
             println!(
-                "  mcp [--print-config|--self-test]  Run stdio JSON-RPC 2.0 MCP server (23 tools)"
+                "  mcp [--print-config|--self-test]  Run stdio JSON-RPC 2.0 MCP server (28 tools)"
             );
             println!(
                 "  doctor                    Probe DPIv2, screen metrics, native Edge, SID pipe"
             );
+            println!("  guide | constitution | capabilities --json   Offline host contract");
+            println!("  catalog guide | schema | example | list --brief | describe PROVIDER/ID");
+            println!("  catalog validate | diff | merge | rollback   See catalog guide for arguments");
+            println!("  catalog [--refresh]       Show runtime model metadata without credentials");
             println!("  status                    Inspect daemon / kill-switch / modes / budget");
             println!("  stop [--reason TEXT]      Trigger cross-process emergency stop");
             println!("  reset-stop                Reset emergency stop (local human only)");

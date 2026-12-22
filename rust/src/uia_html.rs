@@ -651,3 +651,19 @@ fn tsv_fingerprints_use_real_coordinates() {
     assert_eq!(frame.fields["AA8"], crate::hitl::hash("d"));
     assert!(secret_hint("one-time-code"));
 }
+
+/// Local-only geometry for the guide. Recheck identity before entering COM.
+#[cfg(windows)]
+pub(crate) fn guide_nodes(hwnd:isize,pid:u32,gate:&ActionGate)->Option<Vec<RawUiaNode>> {
+    let w=crate::win32_desktop::get_window_info(Some(hwnd))?;
+    if w.pid!=pid || is_hwnd_blacklisted(hwnd) || is_uia_forbidden_process(&w.process_name)
+        || gate.is_privacy_blacklisted(&w.process_name,&w.title).is_some(){return None}
+    let (tx,rx)=std::sync::mpsc::channel();
+    std::thread::spawn(move ||{
+        let _=tx.send(collect_uia_nodes_win32(hwnd,MAX_DESCENDANTS_FETCH,None));
+    });
+    match rx.recv_timeout(Duration::from_millis(UIA_HARD_TIMEOUT_MS)){
+        Ok(result)=>result.ok(),
+        Err(_)=>{blacklist_hwnd(hwnd);None}
+    }
+}

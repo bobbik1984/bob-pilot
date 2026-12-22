@@ -56,7 +56,7 @@ pub fn parse_http_url(url: &str) -> Result<ParsedUrl, String> {
     })
 }
 
-fn origin_of(url: &str) -> String {
+pub(crate) fn origin_of(url: &str) -> String {
     match parse_http_url(url) {
         Ok(p) => {
             let sch = if p.is_https { "https" } else { "http" };
@@ -71,13 +71,13 @@ fn origin_of(url: &str) -> String {
     }
 }
 
-mod ark_preset;
-use ark_preset::ARK_TURBO;
+use crate::model_catalog::{self, Catalog};
 pub(crate) mod delegate;
 mod responses;
 
 #[derive(Debug, Clone)]
 pub struct BrainConfig {
+    pub(crate) catalog: Arc<Catalog>,
     pub provider: String,
     pub model: String,
     pub base_url: String,
@@ -102,9 +102,11 @@ fn normalize_thinking_level(raw: &str) -> String {
         "low" => "low".to_string(),
         "medium" => "medium".to_string(),
         "high" => "high".to_string(),
-        "xhigh" | "max" => "xhigh".to_string(),
+        "xhigh" => "xhigh".to_string(),
+        "max" => "max".to_string(),
+        "on" | "enabled" => "on".to_string(),
         "auto" => "auto".to_string(),
-        _ => "off".to_string(),
+        _ => "auto".to_string(),
     }
 }
 
@@ -118,32 +120,45 @@ impl BrainConfig {
     }
 
     pub fn load(state_root: &Path) -> Self {
+        Self::with_catalog(state_root, model_catalog::load(state_root))
+    }
+
+    fn with_catalog(state_root: &Path, catalog: Arc<Catalog>) -> Self {
         let path = state_root.join("brain_config.json");
         let raw = fs::read_to_string(&path).unwrap_or_default();
         let val: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
-        Self::from_saved(&val)
+        Self::from_catalog(&val, catalog)
     }
 
+    #[cfg(test)]
     fn from_saved(val: &Value) -> Self {
+        Self::from_catalog(val, Catalog::builtin())
+    }
+
+    fn from_catalog(val: &Value, catalog: Arc<Catalog>) -> Self {
         let obj = val.as_object();
         let mut provider = obj
             .and_then(|m| m.get("provider"))
             .and_then(|v| v.as_str())
-            .unwrap_or("deepseek")
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| catalog.default_provider("deepseek"))
             .to_lowercase();
         let mut base_url = obj
             .and_then(|m| m.get("base_url"))
             .and_then(|v| v.as_str())
-            .unwrap_or("https://api.deepseek.com/v1")
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| catalog.preset(&provider).1)
             .trim_end_matches('/')
             .to_string();
         let mut model = obj
             .and_then(|m| m.get("model"))
             .and_then(|v| v.as_str())
-            .unwrap_or("deepseek-flash")
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| catalog.preset(&provider).0)
             .to_string();
         let mut api_key = obj
             .and_then(|m| m.get("api_key"))
+            .filter(|_| bound_endpoint(val, "", &provider, &base_url))
             .and_then(|v| v.as_str())
             .map(Self::resolve_key_field)
             .unwrap_or_default();
@@ -160,29 +175,19 @@ impl BrainConfig {
         }
         // Only auto-pick from allowlisted process env vars when brain_config has no key.
         if api_key.is_empty() && obj.is_none() {
-            if let Some(k) = resolve_allowlisted_env_key("env:DEEPSEEK_API_KEY") {
-                provider = "deepseek".to_string();
-                model = "deepseek-flash".to_string();
-                base_url = "https://api.deepseek.com/v1".to_string();
-                api_key = k;
-            } else if let Some(k) = resolve_allowlisted_env_key("env:OPENAI_API_KEY") {
-                provider = "openai".to_string();
-                model = "gpt-6.1-terra".to_string();
-                base_url = "https://api.openai.com/v1".to_string();
-                api_key = k;
-            } else if let Some(k) = resolve_allowlisted_env_key("env:GEMINI_API_KEY")
-                .or_else(|| resolve_allowlisted_env_key("env:GOOGLE_API_KEY"))
-            {
-                provider = "gemini".to_string();
-                model = "gemini-helium".to_string();
-                base_url = "https://generativelanguage.googleapis.com/v1beta/openai".to_string();
-                api_key = k;
+            for (pid, var) in [("deepseek", "env:DEEPSEEK_API_KEY"), ("openai", "env:OPENAI_API_KEY"),
+                               ("gemini", "env:GEMINI_API_KEY"), ("gemini", "env:GOOGLE_API_KEY")] {
+                let (id, url) = catalog.preset(pid);
+                if id.is_empty() || !trusted_origin(pid, url) { continue; }
+                if let Some(k) = resolve_allowlisted_env_key(var) {
+                    provider = pid.into();
+                    model = id.into();
+                    base_url = url.into();
+                    api_key = k;
+                    break;
+                }
             }
         }
-        let supports_vision = obj
-            .and_then(|m| m.get("supports_vision"))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true);
         let thinking_level = obj
             .and_then(|m| m.get("thinking_level"))
             .and_then(|v| v.as_str())
@@ -215,21 +220,25 @@ impl BrainConfig {
         let fallback_provider = obj
             .and_then(|m| m.get("fallback_provider"))
             .and_then(|v| v.as_str())
-            .unwrap_or("openai")
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| catalog.default_provider("openai"))
             .to_lowercase();
         let fallback_model = obj
             .and_then(|m| m.get("fallback_model"))
             .and_then(|v| v.as_str())
-            .unwrap_or("gpt-6.1-terra")
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| catalog.preset(&fallback_provider).0)
             .to_string();
         let fallback_base_url = obj
             .and_then(|m| m.get("fallback_base_url"))
             .and_then(|v| v.as_str())
-            .unwrap_or("https://api.openai.com/v1")
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| catalog.preset(&fallback_provider).1)
             .trim_end_matches('/')
             .to_string();
         let mut fallback_api_key = obj
             .and_then(|m| m.get("fallback_api_key"))
+            .filter(|_| bound_endpoint(val, "fallback_", &fallback_provider, &fallback_base_url))
             .and_then(|v| v.as_str())
             .map(Self::resolve_key_field)
             .unwrap_or_default();
@@ -245,10 +254,17 @@ impl BrainConfig {
             }
         }
 
-        let model = serving_model(&provider, &model, &base_url);
-        let fallback_model = serving_model(&fallback_provider, &fallback_model, &fallback_base_url);
-        let thinking_level = effective_thinking(&provider, &model, &thinking_level);
+        let model = catalog.migrate(&provider, &model, &base_url);
+        let supports_vision = match catalog.model(&provider, &model) {
+            Some(m) => m.vision() && val["supports_vision"].as_bool().unwrap_or(!m.personal)
+                && (!m.personal || (val["model"] == model && val["provider"] == provider
+                    && catalog.preset(&provider).1.trim_end_matches('/') == base_url)),
+            None => val["supports_vision"].as_bool().unwrap_or(false),
+        };
+        let fallback_model = catalog.migrate(&fallback_provider, &fallback_model, &fallback_base_url);
+        let thinking_level = route_level(&catalog, &provider, &model, &base_url, &thinking_level);
         Self {
+            catalog,
             provider,
             model,
             base_url,
@@ -267,6 +283,12 @@ impl BrainConfig {
         }
     }
 
+    #[cfg(windows)]
+    pub fn menu_summary(state_root: &Path) -> (String, String, bool) {
+        let cfg = Self::load(state_root);
+        (cfg.model, cfg.thinking_level, !cfg.api_key.is_empty())
+    }
+
     pub fn fallback_config(&self) -> Option<Self> {
         if !self.allow_fallback || self.fallback_api_key.is_empty() {
             return None;
@@ -276,10 +298,9 @@ impl BrainConfig {
             model: self.fallback_model.clone(),
             base_url: self.fallback_base_url.clone(),
             api_key: self.fallback_api_key.clone(),
-            supports_vision: curated_model_catalog()["models"].as_array().and_then(|models| {
-                models.iter().find(|m|m["id"] == self.fallback_model && m["provider"] == self.fallback_provider)
-            }).is_some_and(|m|m["vision"] == true),
-            thinking_level: effective_thinking(&self.fallback_provider, &self.fallback_model, &self.thinking_level),
+            catalog: self.catalog.clone(),
+            supports_vision: self.catalog.model(&self.fallback_provider, &self.fallback_model).is_some_and(|m| m.vision() && !m.personal) && self.supports_vision,
+            thinking_level: route_level(&self.catalog, &self.fallback_provider, &self.fallback_model, &self.fallback_base_url, &self.thinking_level),
             max_steps: self.max_steps,
             max_task_secs: self.max_task_secs,
             max_task_usd: self.max_task_usd,
@@ -302,73 +323,31 @@ impl BrainConfig {
     }
 }
 
-const MINIMAX_CN_BASE: &str = "https://api.minimax.cn/v1";
-const MINIMAX_GLOBAL_BASE: &str = "https://api.minimax.io/v1";
+// A subscription may suggest endpoints but cannot rebind an existing credential.
+fn trusted_origin(pid: &str, url: &str) -> bool {
+    let origin = origin_of(url);
+    !origin.is_empty() && origin == origin_of(Catalog::builtin().preset(pid).1)
+}
 
-#[allow(dead_code)]
-pub fn provider_preset(provider: &str) -> (&'static str, &'static str) {
-    match provider.trim().to_lowercase().as_str() {
-        "deepseek" => ("deepseek-flash", "https://api.deepseek.com/v1"),
-        "qwen" => ("qwen4-max", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
-        "zhipu" => ("glm-5.4", "https://open.bigmodel.cn/api/paas/v4"),
-        "kimi" => ("kimi-k3.1-pro-highspeed", "https://api.moonshot.cn/v1"),
-        "doubao" => (ARK_TURBO, "https://ark.cn-beijing.volces.com/api/v3"),
-        "minimax" => ("MiniMax-M4", MINIMAX_GLOBAL_BASE),
-        "openai" => ("gpt-6.1-terra", "https://api.openai.com/v1"),
-        "gemini" => (
-            "gemini-helium",
-            "https://generativelanguage.googleapis.com/v1beta/openai",
-        ),
-        _ => ("", ""),
+fn bound_endpoint(val: &Value, prefix: &str, pid: &str, url: &str) -> bool {
+    // Pre-catalog files without a provider used fixed defaults. Never let a
+    // directory's first entry inherit those implicit credentials.
+    let original = val[format!("{prefix}provider")].as_str()
+        .unwrap_or(if prefix.is_empty() { "deepseek" } else { "openai" });
+    if !original.eq_ignore_ascii_case(pid) || origin_of(url).is_empty() { return false; }
+    match val[format!("{prefix}base_url")].as_str().filter(|s| !s.trim().is_empty()) {
+        Some(saved) => origin_of(saved) == origin_of(url),
+        None => trusted_origin(pid, url),
     }
 }
 
-/// Offline presets for the HUD, settings, probes and delegated calls.
-pub fn curated_model_catalog() -> Value {
-    let mut catalog = json!({
-        "providers": [
-            { "id": "deepseek", "name": "DeepSeek", "region": "cn", "default_base_url": "https://api.deepseek.com/v1", "env_var": "DEEPSEEK_API_KEY" },
-            { "id": "qwen", "name": "通义千问 (Qwen)", "region": "cn", "default_base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "env_var": "DASHSCOPE_API_KEY" },
-            { "id": "zhipu", "name": "智谱 GLM", "region": "cn", "default_base_url": "https://open.bigmodel.cn/api/paas/v4", "env_var": "ZHIPU_API_KEY" },
-            { "id": "kimi", "name": "月之暗面 (Kimi)", "region": "cn", "default_base_url": "https://api.moonshot.cn/v1", "env_var": "KIMI_API_KEY" },
-            { "id": "doubao", "name": "火山引擎 (豆包)", "region": "cn", "default_base_url": "https://ark.cn-beijing.volces.com/api/v3", "env_var": "DOUBAO_API_KEY" },
-            { "id": "minimax", "name": "MiniMax", "region": "cn", "default_base_url": MINIMAX_GLOBAL_BASE, "alt_base_url": MINIMAX_CN_BASE, "env_var": "MINIMAX_API_KEY" },
-            { "id": "openai", "name": "OpenAI", "region": "global", "default_base_url": "https://api.openai.com/v1", "env_var": "OPENAI_API_KEY" },
-            { "id": "gemini", "name": "Google Gemini", "region": "global", "default_base_url": "https://generativelanguage.googleapis.com/v1beta/openai", "env_var": "GEMINI_API_KEY" }
-        ],
-        "models": [
-            { "provider": "deepseek", "id": "deepseek-flash", "label": "DeepSeek-V4.1-Flash (1214+)", "region": "cn", "vision": true, "computer_use": true, "tier": "flash", "price_cny": "¥1 / ¥2", "price_usd": "$0.15 / $0.60", "context": "128K", "thinking_levels": ["off", "high", "auto"], "note": "主力推荐，支持原生桌面操作与低价缓存" },
-            { "provider": "deepseek", "id": "deepseek-v4-pro", "label": "DeepSeek-V4-Pro", "region": "cn", "vision": false, "computer_use": false, "tier": "pro", "price_cny": "¥3 / ¥6", "price_usd": "$0.42 / $0.84", "context": "128K", "thinking_levels": ["off", "low", "high", "xhigh", "auto"], "note": "纯文本/L2 UIA 伪 HTML 与复杂规划" },
-            { "provider": "qwen", "id": "qwen4-max", "label": "Qwen4 Max", "region": "cn", "vision": true, "computer_use": false, "tier": "pro", "price_cny": "¥14.4 / ¥43.2", "price_usd": "", "context": "256K", "thinking_levels": ["off", "high", "auto"], "note": "百炼旗舰多模态视觉识别" },
-            { "provider": "qwen", "id": "qwen3.6-plus", "label": "Qwen3.6 Plus", "region": "cn", "vision": true, "computer_use": false, "tier": "medium", "price_cny": "¥2 / ¥12", "price_usd": "", "context": "256K", "thinking_levels": ["off", "high", "auto"], "note": "高性价比看图与表单理解" },
-            { "provider": "qwen", "id": "qwen3.8-flash", "label": "Qwen3.8 Flash", "region": "cn", "vision": true, "computer_use": false, "tier": "flash", "price_cny": "¥1.08 / ¥3.38", "price_usd": "", "context": "1M", "thinking_levels": ["off", "high", "auto"], "note": "高速多模态视觉与结构化操作（1M 上下文）" },
-            { "provider": "zhipu", "id": "glm-5.4", "label": "GLM-5.4", "region": "cn", "vision": true, "computer_use": false, "tier": "pro", "price_cny": "¥10.08 / ¥31.68", "price_usd": "", "context": "200K", "thinking_levels": ["low", "high", "max", "auto"], "note": "智谱主力多模态旗舰" },
-            { "provider": "zhipu", "id": "GLM-5V-Turbo", "label": "GLM-5V-Turbo", "region": "cn", "vision": true, "computer_use": false, "tier": "flash", "price_cny": "¥5 / ¥22", "price_usd": "", "context": "128K", "thinking_levels": ["off", "auto"], "note": "高速视觉识别（兼容旧版槽位）" },
-            { "provider": "zhipu", "id": "GLM-4.6V-Flash", "label": "GLM-4.6V-Flash", "region": "cn", "vision": true, "computer_use": false, "tier": "free", "price_cny": "¥0 / ¥0", "price_usd": "", "context": "128K", "thinking_levels": ["off", "auto"], "note": "免费轻量视觉兜底" },
-            { "provider": "kimi", "id": "kimi-k3.1-pro-highspeed", "label": "Kimi K3.1 Pro Highspeed", "region": "cn", "vision": true, "computer_use": false, "tier": "flash", "price_cny": "¥12 / ¥60", "price_usd": "", "context": "256K", "thinking_levels": ["off", "high", "auto"], "note": "高速多模态与 Agent 协作" },
-            { "provider": "kimi", "id": "kimi-k3.1-pro", "label": "Kimi K3.1 Pro", "region": "cn", "vision": true, "computer_use": false, "tier": "pro", "price_cny": "¥12 / ¥60", "price_usd": "", "context": "256K", "thinking_levels": ["off", "high", "auto"], "note": "长上下文视觉与文档推理" },
-            { "provider": "doubao", "id": ARK_TURBO, "label": ark_preset::LABEL, "region": "cn", "vision": true, "computer_use": false, "tier": "flash", "price_cny": format!("¥{} / ¥{}", ark_preset::INPUT_CNY, ark_preset::OUTPUT_CNY), "price_usd": "", "context": "1M", "thinking_levels": ["off", "low", "high", "max", "auto"], "note": "火山方舟高速均衡" },
-            { "provider": "doubao", "id": "doubao-seed-2-0-pro-260215", "label": "Doubao-Seed-2.0-Pro", "region": "cn", "vision": true, "computer_use": false, "tier": "pro", "price_cny": "¥3.6 / ¥18", "price_usd": "", "context": "256K", "thinking_levels": ["off", "auto"], "note": "火山方舟旗舰推理" },
-            { "provider": "doubao", "id": "doubao-seed-2-0-mini-260215", "label": "Doubao-Seed-2.0-Mini", "region": "cn", "vision": true, "computer_use": false, "tier": "light", "price_cny": "¥0.2 / ¥2", "price_usd": "", "context": "128K", "thinking_levels": ["off", "auto"], "note": "极低价轻量视觉" },
-            { "provider": "minimax", "id": "MiniMax-M4", "label": "MiniMax-M4", "region": "cn", "vision": true, "computer_use": false, "tier": "pro", "price_cny": "¥2.16 / ¥8.64", "price_usd": "", "context": "1M", "thinking_levels": ["low", "medium", "high", "xhigh", "max", "auto"], "note": "支持图片视觉与多步推理（按国内/国际端点对应密钥）" },
-            { "provider": "minimax", "id": "MiniMax-M3.1-Flash", "label": "MiniMax-M3.1-Flash", "region": "cn", "vision": false, "computer_use": false, "tier": "flash", "price_cny": "¥2.16 / ¥8.64", "price_usd": "", "context": "200K", "thinking_levels": ["low", "medium", "high", "xhigh", "max", "auto"], "note": "仅纯文本/L2 高速响应" },
-            { "provider": "openai", "id": "gpt-6.1-terra", "label": "GPT-6.1 Terra", "region": "global", "vision": true, "computer_use": true, "api_protocol": "responses", "tier": "flash", "price_cny": "", "price_usd": "$1 / $5", "context": "256K", "thinking_levels": ["off", "low", "medium", "high", "auto"], "note": "GUI 实时快路主力（自动走 Responses API）" },
-            { "provider": "openai", "id": "gpt-6.2-sol", "label": "GPT-6.2 Sol", "region": "global", "vision": true, "computer_use": false, "api_protocol": "responses", "tier": "flash", "price_cny": "", "price_usd": "$1.5 / $6", "context": "400K", "thinking_levels": ["off", "low", "medium", "high", "auto"], "note": "均衡主力多模态与 Agent（自动走 Responses API）" },
-            { "provider": "openai", "id": "gpt-6.3-astra", "label": "GPT-6.3 Astra", "region": "global", "vision": true, "computer_use": false, "api_protocol": "responses", "tier": "flagship", "price_cny": "", "price_usd": "$8 / $40", "context": "400K", "thinking_levels": ["low", "medium", "high", "auto"], "note": "高难度兜底旗舰（自动最低映射 low · Responses API）" },
-            { "provider": "gemini", "id": "gemini-helium", "label": "Gemini Helium", "region": "global", "vision": true, "computer_use": false, "tier": "flash", "price_cny": "", "price_usd": "$1.5 / $7.5", "context": "1M", "thinking_levels": ["minimal", "low", "medium", "high", "auto"], "note": "高速多模态（支持 minimal 极低思考）" },
-            { "provider": "gemini", "id": "gemini-4-neon", "label": "Gemini 4 Neon", "region": "global", "vision": true, "computer_use": false, "tier": "pro", "price_cny": "", "price_usd": "$3 / $15", "context": "1M", "thinking_levels": ["low", "medium", "high", "auto"], "note": "均衡多模态（不支持 minimal，最低映射 low）" },
-            { "provider": "gemini", "id": "gemini-4-carbon", "label": "Gemini 4 Carbon", "region": "global", "vision": true, "computer_use": false, "tier": "flagship", "price_cny": "", "price_usd": "$4 / $20", "context": "1M", "thinking_levels": ["low", "medium", "high", "auto"], "note": "深度推理旗舰（最低映射 low）" }
-        ]
-    });
-    for m in catalog["models"].as_array_mut().unwrap() {
-        let mut previews = Map::new();
-        for level in m["thinking_levels"].as_array().unwrap().iter().filter_map(Value::as_str) {
-            previews.insert(level.into(),preview_thinking_params(m["provider"].as_str().unwrap(), m["id"].as_str().unwrap(), level));
-        }
-        m["thinking_previews"] = Value::Object(previews);
-    }
-    catalog
+#[cfg(test)]
+fn provider_preset(pid: &str) -> (&'static str, &'static str) {
+    static CAT: std::sync::OnceLock<Arc<Catalog>> = std::sync::OnceLock::new();
+    CAT.get_or_init(Catalog::builtin).preset(pid)
 }
+#[cfg(test)]
+fn curated_model_catalog() -> Value { Catalog::builtin().view() }
 
 fn mask_key_hint(raw: &str) -> String {
     let t = raw.trim();
@@ -450,6 +429,10 @@ fn provider_slot_hint(val: &Value, provider: &str, base_url: &str) -> (bool, Str
 
 pub fn load_brain_config_view(state_root: &Path) -> BrainConfigView {
     let cfg = BrainConfig::load(state_root);
+    config_view(state_root, &cfg)
+}
+
+fn config_view(state_root: &Path, cfg: &BrainConfig) -> BrainConfigView {
     let (slot_has, slot_hint) = load_provider_slot_hint(state_root, &cfg.provider, &cfg.base_url);
     let (has_key, key_hint) = if slot_has {
         (true, slot_hint)
@@ -459,9 +442,9 @@ pub fn load_brain_config_view(state_root: &Path) -> BrainConfigView {
         (false, String::new())
     };
     BrainConfigView {
-        provider: cfg.provider,
-        model: cfg.model,
-        base_url: cfg.base_url,
+        provider: cfg.provider.clone(),
+        model: cfg.model.clone(),
+        base_url: cfg.base_url.clone(),
         has_key,
         key_hint,
         allow_fallback: cfg.allow_fallback,
@@ -490,7 +473,8 @@ pub fn save_brain_config_update(
         return Err("Base URL 须以 https:// 或 http:// 开头".to_string());
     }
     let _ = parse_http_url(clean_base)?;
-    let clean_model = serving_model(&prov, clean_model, clean_base);
+    let catalog = model_catalog::load(state_root);
+    let clean_model = catalog.migrate(&prov, clean_model, clean_base);
 
     let path = state_root.join("brain_config.json");
     let raw = fs::read_to_string(&path).unwrap_or_default();
@@ -547,9 +531,7 @@ pub fn save_brain_config_update(
     obj.insert("model".to_string(), json!(clean_model));
     obj.insert("base_url".to_string(), json!(clean_base));
     obj.insert("api_key".to_string(), json!(effective_raw_key));
-    let vision = curated_model_catalog()["models"].as_array().and_then(|models| {
-        models.iter().find(|m|m["id"] == clean_model && m["provider"] == prov).map(|m|m["vision"]==true)
-    }).unwrap_or(true);
+    let vision = catalog.model(&prov, &clean_model).is_some_and(|m| m.vision() && !m.personal);
     obj.insert("supports_vision".to_string(), json!(vision));
     obj.insert("allow_fallback".to_string(), json!(allow_fallback));
     obj.insert("provider_keys".to_string(), Value::Object(slots));
@@ -575,22 +557,23 @@ fn selected_provider_base<'a>(cfg: &'a BrainConfig, saved: &'a Value, p: &'a Val
 
 /// Returns sanitized full brain state for the Geek Advanced Web Console (NEVER plaintext keys).
 pub fn load_console_brain_state(state_root: &Path) -> Value {
-    let cfg = BrainConfig::load(state_root);
-    let view = load_brain_config_view(state_root);
+    let cfg = BrainConfig::with_catalog(state_root, model_catalog::for_model(state_root));
+    let view = config_view(state_root, &cfg);
     let env_keys = detect_env_api_keys();
-    let catalog = curated_model_catalog();
+    let catalog = cfg.catalog.view();
     let saved: Value = fs::read_to_string(state_root.join("brain_config.json")).ok()
         .and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or(Value::Null);
     let mut provider_states = Vec::new();
     if let Some(provs) = catalog.get("providers").and_then(|v| v.as_array()) {
         for p in provs {
+            if p["supported"] == false {continue;}
             let pid = p.get("id").and_then(|v| v.as_str()).unwrap_or("");
             let base = p.get("default_base_url").and_then(|v| v.as_str()).unwrap_or("");
             let alt_base = p.get("alt_base_url").and_then(|v| v.as_str()).unwrap_or("");
             let env_var = p.get("env_var").and_then(|v| v.as_str()).unwrap_or("");
             let selected = selected_provider_base(&cfg, &saved, p);
-            let (has_key, key_hint) = load_provider_slot_hint(state_root,pid,selected);
-            let env_available = !env_var.is_empty() && env_keys.iter().any(|k| k == env_var);
+            let (has_key, key_hint) = provider_slot_hint(&saved, pid, selected);
+            let env_available = trusted_origin(pid, selected) && !env_var.is_empty() && env_keys.iter().any(|k| k == env_var);
             provider_states.push(json!({
                 "id": pid,
                 "name": p.get("name").and_then(|v| v.as_str()).unwrap_or(pid),
@@ -605,8 +588,9 @@ pub fn load_console_brain_state(state_root: &Path) -> Value {
             }));
         }
     }
-    let payload_preview = preview_thinking_params(&cfg.provider, &cfg.model, &cfg.thinking_level);
+    let payload_preview = cfg.catalog.fields(&cfg.provider, &cfg.model, &cfg.thinking_level, responses::uses_responses_api(&cfg));
     json!({
+        "catalog":catalog,
         "provider": cfg.provider,
         "model": cfg.model,
         "base_url": cfg.base_url,
@@ -742,7 +726,7 @@ pub fn save_console_brain_config(state_root: &Path, payload: &Value) -> Result<V
         obj.insert("supports_vision".to_string(), json!(vis));
     }
     if let Some(tl) = payload.get("thinking_level").and_then(|v| v.as_str()) {
-        obj.insert("thinking_level".to_string(), json!(effective_thinking(&prov, &saved.model, tl)));
+        obj.insert("thinking_level".to_string(), json!(route_level(&model_catalog::load(state_root), &prov, &saved.model, &base_url, tl)));
     }
     if let Some(ms) = payload.get("max_steps").and_then(|v| v.as_u64()) {
         obj.insert("max_steps".to_string(), json!(ms.clamp(5, 60)));
@@ -778,7 +762,7 @@ pub fn save_console_brain_config(state_root: &Path, payload: &Value) -> Result<V
         obj.get("fallback_model").and_then(Value::as_str),
         obj.get("fallback_base_url").and_then(Value::as_str),
     ) {
-        let resolved = serving_model(provider, model, base);
+        let resolved = model_catalog::load(state_root).migrate(provider, model, base);
         obj.insert("fallback_model".into(), json!(resolved));
     }
     if old_fallback != (obj.get("fallback_provider").cloned(), obj.get("fallback_base_url").cloned()) {
@@ -788,53 +772,23 @@ pub fn save_console_brain_config(state_root: &Path, payload: &Value) -> Result<V
     Ok(load_console_brain_state(state_root))
 }
 
-// Resolve catalog aliases only at the official origin. Preserve custom
-// deployments, ep-* endpoints and unknown dated versions.
+#[cfg(test)]
 fn serving_model(provider: &str, model: &str, base: &str) -> String {
-    if provider == "doubao"
-        && (model.trim().eq_ignore_ascii_case(ARK_TURBO)
-            || ark_preset::ALIASES.iter().any(|a| model.trim().eq_ignore_ascii_case(a)))
-        && origin_of(base) == origin_of(provider_preset("doubao").1)
-    {
-        ARK_TURBO.into()
-    } else {
-        model.into()
-    }
+    Catalog::builtin().migrate(provider, model, base)
 }
 
+#[cfg(test)]
 fn effective_thinking(provider: &str, model: &str, raw: &str) -> String {
-    let level = normalize_thinking_level(raw);
-    let model = model.to_ascii_lowercase();
-    let level = level.as_str();
-    match (provider, model.as_str()) {
-        ("doubao", ARK_TURBO) => match level {
-            "minimal" => "off",
-            "medium" => "high",
-            "xhigh" => "max",
-            _ => level,
-        },
-        // Binary switches do not encode a separate "low" effort.
-        ("deepseek", "deepseek-flash") | ("qwen", "qwen3.8-flash" | "qwen3.6-plus")
-            if !matches!(level, "off" | "auto") => "high",
-        ("zhipu", "glm-5.4") => match level {
-            "auto" | "high" => level,
-            "xhigh" => "max",
-            _ => "low",
-        },
-        ("minimax", "minimax-m4" | "minimax-m4-highspeed" | "minimax-m3.1-flash") => match level {
-            "off" | "minimal" => "low",
-            "xhigh" if raw.eq_ignore_ascii_case("max") => "max",
-            _ => level,
-        },
-        ("openai", "gpt-6.3-astra") | ("gemini", "gemini-4-neon" | "gemini-4-carbon")
-            if matches!(level, "off" | "minimal") =>
-        {
-            "low"
-        }
-        ("gemini", "gemini-helium") if level == "off" => "minimal",
-        _ => level,
-    }
-    .into()
+    effective(&Catalog::builtin(), provider, model, raw)
+}
+
+#[cfg(test)]
+fn effective(cat: &Catalog, provider: &str, model: &str, raw: &str) -> String {
+    cat.level(provider,model,&normalize_thinking_level(raw),cat.responses(provider,model))
+}
+
+fn route_level(cat: &Catalog, pid:&str, model:&str, base:&str, raw:&str)->String {
+    cat.level(pid, model, &normalize_thinking_level(raw), responses::route(cat,pid,model,base))
 }
 
 fn probe_config(
@@ -846,7 +800,7 @@ fn probe_config(
 ) -> Result<BrainConfig, &'static str> {
     let saved = fs::read_to_string(root.join("brain_config.json"))
         .ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null);
-    resolve_model(&saved, BrainConfig::from_saved(&saved), provider, model, base_url, level)
+    resolve_model(&saved, BrainConfig::from_catalog(&saved, model_catalog::for_model(root)), provider, model, base_url, level)
 }
 
 fn resolve_model(
@@ -864,7 +818,7 @@ fn resolve_model(
     } else {
         cfg.provider.clone()
     };
-    let (default_model, default_url) = provider_preset(&provider);
+    let (default_model, default_url) = cfg.catalog.preset(&provider);
     let base = match base_url.trim().trim_end_matches('/') {
         "" if changed => default_url,
         "" => &cfg.base_url,
@@ -896,10 +850,11 @@ fn resolve_model(
     if cfg.api_key.is_empty() {
         return Err("missing_credentials");
     }
-    cfg.model = serving_model(&provider, model, base);
+    cfg.model = cfg.catalog.migrate(&provider, model, base);
+    cfg.supports_vision = cfg.catalog.model(&provider, &cfg.model).is_some_and(|m| m.vision());
     cfg.base_url = base.into();
     cfg.provider = provider;
-    cfg.thinking_level = effective_thinking(&cfg.provider, &cfg.model, level);
+    cfg.thinking_level = route_level(&cfg.catalog, &cfg.provider, &cfg.model, &cfg.base_url, level);
     Ok(cfg)
 }
 
@@ -1056,65 +1011,11 @@ pub fn ping_model_connectivity(
     }
 }
 
-pub fn compute_usage_cost_with_cache(
-    model: &str,
-    prompt_tokens: u64,
-    cached_tokens: u64,
-    completion_tokens: u64,
-) -> f64 {
-    let low = model.to_lowercase();
-    let cached = cached_tokens.min(prompt_tokens);
-    let uncached = prompt_tokens.saturating_sub(cached);
-    let (uncached_in_per_m, cached_in_per_m, out_per_m) = if low.contains("deepseek-flash") || low.contains("v4.1-flash") {
-        (0.15, 0.003, 0.60)
-    } else if low.contains("deepseek-v4-pro") {
-        (0.42, 0.042, 0.84)
-    } else if low.contains("terra") {
-        (1.0, 0.5, 5.0)
-    } else if low.contains("gpt-6.2-sol") {
-        (1.5, 0.75, 6.0)
-    } else if low.contains("astra") {
-        (8.0, 4.0, 40.0)
-    } else if low.contains("carbon") {
-        (4.0, 1.0, 20.0)
-    } else if low.contains("neon") {
-        (3.0, 0.75, 15.0)
-    } else if low.contains("helium") {
-        (1.5, 0.375, 7.5)
-    } else if low.contains("hydrogen") {
-        (0.5, 0.25, 3.0)
-    } else if low.contains("qwen4-max") {
-        (2.0, 1.0, 6.0)
-    } else if low.contains("qwen3.6-plus") {
-        (0.28, 0.14, 1.67)
-    } else if low.contains("qwen3.8-flash") {
-        (0.15, 0.075, 0.47)
-    } else if low.contains("glm-4.6v-flash") {
-        (0.0, 0.0, 0.0)
-    } else if low.contains("glm-5v-turbo") {
-        (0.7, 0.35, 3.05)
-    } else if low.contains("glm-5") {
-        (1.4, 0.7, 4.4)
-    } else if low.contains("kimi-k3") {
-        (1.67, 0.83, 8.33)
-    } else if low == ARK_TURBO {
-        // Budget estimate only. Standard non-audio rates, cached input 0.15 CNY/M.
-        const CNY_PER_USD: f64 = 7.2;
-        (ark_preset::INPUT_CNY / CNY_PER_USD, 0.15 / CNY_PER_USD, ark_preset::OUTPUT_CNY / CNY_PER_USD)
-    } else if low.contains("doubao-seed-2-0-mini") {
-        (0.03, 0.015, 0.28)
-    } else if low.contains("doubao") {
-        (0.5, 0.25, 2.5)
-    } else if low.contains("minimax") {
-        (0.3, 0.15, 1.2)
-    } else if low.contains("deepseek") {
-        (0.28, 0.028, 0.42)
-    } else {
-        (1.0, 0.5, 4.0)
-    };
-    (uncached as f64 / 1_000_000.0) * uncached_in_per_m
-        + (cached as f64 / 1_000_000.0) * cached_in_per_m
-        + (completion_tokens as f64 / 1_000_000.0) * out_per_m
+#[cfg(test)]
+fn compute_usage_cost_with_cache(id: &str, pt:u64, cached:u64, ct:u64) -> f64 {
+    let cat = Catalog::builtin();
+    let pid = cat.providers.keys().find(|p|cat.model(p,id).is_some()).map_or("", String::as_str);
+    cat.cost(pid, id, pt, cached, ct)
 }
 
 pub fn check_budget_allowed(state_root: &Path, est_usd: f64) -> Result<(), String> {
@@ -1128,6 +1029,9 @@ pub fn check_budget_allowed(state_root: &Path, est_usd: f64) -> Result<(), Strin
 }
 
 pub fn record_budget_spend(state_root: &Path, cost_usd: f64) {
+    // A realtime utterance can finish concurrently with the running model turn.
+    static UPDATES:std::sync::Mutex<()>=std::sync::Mutex::new(());
+    let _guard=UPDATES.lock().unwrap_or_else(|e|e.into_inner());
     if cost_usd <= 0.0 {
         return;
     }
@@ -1144,73 +1048,10 @@ pub fn record_budget_spend(state_root: &Path, cost_usd: f64) {
     let _ = atomic_write_json(&path, &Value::Object(map));
 }
 
-/// Returns the exact extra thinking/reasoning JSON fields sent for a given provider/model/level.
-pub fn preview_thinking_params(provider: &str, model: &str, thinking_level: &str) -> Value {
-    let prov = provider.trim().to_lowercase();
-    let low = model.trim().to_lowercase();
-    let level = effective_thinking(&prov, &low, thinking_level);
-    let mut obj = Map::new();
-    if level == "auto" {
-        return Value::Object(obj);
-    }
-
-    if (prov == "zhipu" && low == "glm-5.4") ||
-        (prov == "minimax" && matches!(low.as_str(), "minimax-m4"|"minimax-m4-highspeed"|"minimax-m3.1-flash")) {
-        obj.insert("reasoning_effort".into(), json!(level));
-    } else if prov == "doubao" && low == ARK_TURBO {
-        obj.insert("reasoning_effort".into(), json!(if level == "off" { "none" } else { level.as_str() }));
-    } else if prov == "doubao" && low.starts_with("doubao-seed-2-1-turbo") && level != "off" {
-        obj.insert("thinking".into(),json!({"type":"enabled"}));
-        obj.insert("reasoning_effort".into(),json!(level));
-    } else if prov == "qwen" || low.starts_with("qwen") {
-        obj.insert("enable_thinking".to_string(), json!(level != "off"));
-    } else if prov == "openai" || low.starts_with("gpt-") {
-        let mapped = match level.as_str() {
-            "off" | "minimal" => {
-                if low.contains("astra") { "low" } else { "none" }
-            }
-            "low" => "low",
-            "medium" => "medium",
-            "high" | "xhigh" => "high",
-            _ => "none",
-        };
-        obj.insert("reasoning_effort".to_string(), json!(mapped));
-    } else if prov == "gemini" || low.starts_with("gemini") {
-        let minimal_ok = low.contains("helium");
-        let mapped = match level.as_str() {
-            "off" | "minimal" => {
-                if minimal_ok { "minimal" } else { "low" }
-            }
-            "low" => "low",
-            "medium" => "medium",
-            "high" => "high",
-            "xhigh" => "high",
-            _ => if minimal_ok { "minimal" } else { "low" },
-        };
-        obj.insert("reasoning_effort".to_string(), json!(mapped));
-    } else if prov == "deepseek" || low.contains("deepseek") {
-        if level == "off" {
-            obj.insert("thinking".to_string(), json!({ "type": "disabled" }));
-        } else {
-            obj.insert("thinking".to_string(), json!({ "type": "enabled" }));
-            if low.contains("v4-pro") {
-                let eff = if level == "xhigh" { "max" } else { level.as_str() };
-                obj.insert("reasoning_effort".to_string(), json!(eff));
-            }
-        }
-    } else if matches!(prov.as_str(), "minimax" | "kimi" | "zhipu" | "doubao")
-        || low.contains("minimax")
-        || low.contains("kimi")
-        || low.contains("glm")
-        || low.contains("doubao")
-    {
-        if level == "off" {
-            obj.insert("thinking".to_string(), json!({ "type": "disabled" }));
-        } else {
-            obj.insert("thinking".to_string(), json!({ "type": "enabled" }));
-        }
-    }
-    Value::Object(obj)
+#[cfg(test)]
+fn preview_thinking_params(provider: &str, model: &str, level: &str) -> Value {
+    let cat=Catalog::builtin();
+    cat.fields(provider, model, &effective(&cat,provider,model,level),false)
 }
 
 pub fn build_chat_payload(cfg: &BrainConfig, messages: &[Value], tools: &[Value]) -> Value {
@@ -1220,7 +1061,7 @@ pub fn build_chat_payload(cfg: &BrainConfig, messages: &[Value], tools: &[Value]
     if !tools.is_empty() {
         obj.insert("tools".to_string(), Value::Array(tools.to_vec()));
     }
-    let extra = preview_thinking_params(&cfg.provider, &cfg.model, &cfg.thinking_level);
+    let extra = cfg.catalog.fields(&cfg.provider, &cfg.model, &cfg.thinking_level,false);
     if let Value::Object(fields) = extra {
         obj.extend(fields);
     }
@@ -1229,7 +1070,7 @@ pub fn build_chat_payload(cfg: &BrainConfig, messages: &[Value], tools: &[Value]
 
 #[derive(Debug, Clone)]
 pub enum VoiceBackend {
-    OpenAi { base_url: String, api_key: String },
+    OpenAi { base_url: String, model: String, api_key: String },
     Gemini { base_url: String, model: String, api_key: String },
     SystemDictation,
 }
@@ -1238,14 +1079,17 @@ pub enum VoiceBackend {
 /// (NEVER reads `.env`). Falls back cleanly to Windows built-in `Win+H` dictation when only
 /// DeepSeek or no OpenAI/Gemini key is configured.
 pub fn resolve_voice_backend(state_root: &Path) -> VoiceBackend {
-    let cfg = BrainConfig::load(state_root);
+    let cfg = BrainConfig::with_catalog(state_root, model_catalog::passive(state_root));
+    let transcription = cfg.catalog.provider("openai").map(|p|p.transcription_model.clone())
+        .filter(|s|!s.is_empty()).unwrap_or_else(||Catalog::builtin().providers["openai"].transcription_model.clone());
     if cfg.provider == "openai" && !cfg.api_key.is_empty() {
         return VoiceBackend::OpenAi {
+            model: transcription,
             base_url: cfg.base_url,
             api_key: cfg.api_key,
         };
     }
-    if cfg.provider == "gemini" && !cfg.api_key.is_empty() {
+    if matches!(cfg.provider.as_str(), "gemini"|"google") && !cfg.api_key.is_empty() {
         return VoiceBackend::Gemini {
             base_url: cfg.base_url,
             model: cfg.model,
@@ -1265,6 +1109,7 @@ pub fn resolve_voice_backend(state_root: &Path) -> VoiceBackend {
             }
             if let Some(base) = slot.strip_prefix("openai@") {
                 return VoiceBackend::OpenAi {
+                    model: transcription,
                     base_url: format!("{}/v1", base.trim_end_matches('/')),
                     api_key: resolved,
                 };
@@ -1276,16 +1121,38 @@ pub fn resolve_voice_backend(state_root: &Path) -> VoiceBackend {
             if resolved.is_empty() {
                 continue;
             }
-            if let Some(base) = slot.strip_prefix("gemini@") {
+            if let Some(base) = slot.strip_prefix("gemini@").or_else(||slot.strip_prefix("google@")) {
+                if cfg.catalog.preset("gemini").0.is_empty() {continue;}
                 return VoiceBackend::Gemini {
                     base_url: format!("{}/v1beta/openai", base.trim_end_matches('/')),
-                    model: "gemini-helium".to_string(),
+                    model: cfg.catalog.preset("gemini").0.to_owned(),
                     api_key: resolved,
                 };
             }
         }
     }
     VoiceBackend::SystemDictation
+}
+
+// Resolve only an exact, official provider origin. A catalog may change the
+// transcription model but never the destination of an existing secret.
+pub(crate) fn speech_route(root:&Path,pid:&str)->Option<(String,String,String)> {
+    let builtin=Catalog::builtin();
+    let base=builtin.preset(pid).1;
+    let origin=origin_of(base);
+    if origin.is_empty(){return None}
+    let saved:Value=serde_json::from_slice(&fs::read(root.join("brain_config.json")).ok()?).ok()?;
+    let aliases=if pid=="gemini"{vec!["gemini","google"]}else{vec![pid]};
+    let key=aliases.iter().flat_map(|id|[
+        saved["provider_keys"][format!("{id}@{origin}")].as_str(),
+        saved["api_key"].as_str().filter(|_|bound_endpoint(&saved,"",id,base)),
+        saved["fallback_api_key"].as_str().filter(|_|bound_endpoint(&saved,"fallback_",id,base))
+    ]).flatten().map(BrainConfig::resolve_key_field)
+      .find(|k|!k.is_empty()&&!k.chars().any(char::is_control))?;
+    let cat=model_catalog::passive(root);
+    let id=cat.provider(pid).map(|p|p.realtime_transcription_model.as_str()).filter(|s|!s.is_empty())
+        .unwrap_or(&builtin.provider(pid)?.realtime_transcription_model);
+    Some((origin,id.to_owned(),key))
 }
 
 #[cfg(windows)]
@@ -1300,7 +1167,7 @@ pub fn winhttp_post_bytes(
 }
 
 #[cfg(windows)]
-fn winhttp_receive(
+pub(crate) fn winhttp_receive(
     url: &str,
     api_key: &str,
     content_type: &str,
@@ -1531,8 +1398,8 @@ fn agent_tools() -> Vec<Value> {
         json!({ "type": "function", "function": { "name": "desktop_focus_window", "description": "Restore and focus a window by hwnd.", "parameters": { "type": "object", "properties": { "hwnd": { "type": "integer" } }, "required": ["hwnd"] } } }),
         json!({ "type": "function", "function": { "name": "desktop_capture_screen", "description": "Capture the virtual desktop screen (0..1000 screen coords).", "parameters": { "type": "object", "properties": {} } } }),
         json!({ "type": "function", "function": { "name": "desktop_capture_window", "description": "Capture a desktop window (0..1000 window coords). Omit hwnd for foreground.", "parameters": { "type": "object", "properties": { "hwnd": { "type": "integer" } } } } }),
-        json!({ "type": "function", "function": { "name": "desktop_click", "description": "Visual mouse click (left/right/middle/double) with ROI diff.", "parameters": { "type": "object", "properties": { "x_norm": { "type": "number" }, "y_norm": { "type": "number" }, "hwnd": { "type": "integer" }, "button": { "type": "string" }, "double_click": { "type": "boolean" } }, "required": ["x_norm", "y_norm"] } } }),
-        json!({ "type": "function", "function": { "name": "desktop_view_click", "description": "Read-only thumbnail view click (allowed in WeChat readonly).", "parameters": { "type": "object", "properties": { "hwnd": { "type": "integer" }, "x_norm": { "type": "number" }, "y_norm": { "type": "number" }, "double_click": { "type": "boolean" } }, "required": ["hwnd", "x_norm", "y_norm"] } } }),
+        json!({ "type": "function", "function": { "name": "desktop_click", "description": "In tutor: display one inert guide only. Optional label, step, total and target_rect [left,top,right,bottom] in 0..1000 are tutor-only. Visual mouse click (left/right/middle/double) with ROI diff.", "parameters": { "type": "object", "properties": { "label":{"type":"string","maxLength":36}, "step":{"type":"integer","minimum":1}, "total":{"type":"integer","minimum":1}, "target_rect":{"type":"array","items":{"type":"number","minimum":0,"maximum":1000},"minItems":4,"maxItems":4}, "x_norm": { "type": "number" }, "y_norm": { "type": "number" }, "hwnd": { "type": "integer" }, "button": { "type": "string" }, "double_click": { "type": "boolean" } }, "required": ["x_norm", "y_norm"] } } }),
+        json!({ "type": "function", "function": { "name": "desktop_view_click", "description": "In tutor: display one inert guide only. Optional label, step, total and target_rect [left,top,right,bottom] in 0..1000 are tutor-only. Read-only thumbnail view click (allowed in WeChat readonly).", "parameters": { "type": "object", "properties": { "label":{"type":"string","maxLength":36}, "step":{"type":"integer","minimum":1}, "total":{"type":"integer","minimum":1}, "target_rect":{"type":"array","items":{"type":"number","minimum":0,"maximum":1000},"minItems":4,"maxItems":4}, "hwnd": { "type": "integer" }, "x_norm": { "type": "number" }, "y_norm": { "type": "number" }, "double_click": { "type": "boolean" } }, "required": ["hwnd", "x_norm", "y_norm"] } } }),
         json!({ "type": "function", "function": { "name": "desktop_drag", "description": "Smooth drag across normalized coordinates.", "parameters": { "type": "object", "properties": { "x1_norm": { "type": "number" }, "y1_norm": { "type": "number" }, "x2_norm": { "type": "number" }, "y2_norm": { "type": "number" }, "hwnd": { "type": "integer" } }, "required": ["x1_norm", "y1_norm", "x2_norm", "y2_norm"] } } }),
         json!({ "type": "function", "function": { "name": "desktop_type", "description": "Type Unicode text into a non-blocked foreground window.", "parameters": { "type": "object", "properties": { "text": { "type": "string" }, "hwnd": { "type": "integer" }, "press_enter": { "type": "boolean" } }, "required": ["text"] } } }),
         json!({ "type": "function", "function": { "name": "desktop_hotkey", "description": "Press a safe hotkey chord e.g. ['ctrl','t'], ['ctrl','l'], ['win','i'].", "parameters": { "type": "object", "properties": { "keys": { "type": "array", "items": { "type": "string" } }, "hwnd": { "type": "integer" } }, "required": ["keys"] } } }),
@@ -1601,7 +1468,7 @@ fn build_system_prompt(gate: &ActionGate, agents_md: &str) -> String {
     );
     let extra = match gate.control_mode.as_str() {
         "observe" => "\n当前为「只看」模式：仅可只读查看，严禁点击/输入/滚动/切窗。",
-        "tutor" => "\n当前为「指引」模式：看清坐标后请调 desktop_click 画出屏幕高亮指引框并说明位置。",
+        "tutor" => "\n当前为「指引」模式：只读教学。只指引当前可见的一步，desktop_click 带 label（简短操作）、step、可选 total 与 target_rect。tutor_guided 仅表示已标注，等用户操作，不重试、不宣称已点击。",
         _ => "",
     };
     let rules = if agents_md.trim().is_empty() {
@@ -1609,7 +1476,7 @@ fn build_system_prompt(gate: &ActionGate, agents_md: &str) -> String {
     } else {
         format!("\n\n【用户工作规范 AGENTS.md（只读）】\n{}", agents_md.trim())
     };
-    format!("{base}{mode_line}{extra}{rules}")
+    format!("{base}{mode_line}{extra}{rules}\n{}", crate::agent::BOUNDARY)
 }
 
 /// Counts how many image_url parts are currently in `messages`.
@@ -1620,6 +1487,20 @@ fn count_image_parts(messages: &[Value]) -> usize {
         .flat_map(|arr| arr.iter())
         .filter(|p| p.get("type").and_then(|v| v.as_str()) == Some("image_url"))
         .count()
+}
+
+// The history survives a model failover. Enforce the destination's screen
+// permission again before constructing either Chat or Responses payloads.
+fn enforce_screen_permission(messages: &mut [Value], permitted: bool) {
+    if permitted { return; }
+    for message in messages {
+        let Some(parts) = message.get_mut("content").and_then(Value::as_array_mut) else { continue };
+        for part in parts {
+            if matches!(part["type"].as_str(), Some("image_url" | "input_image")) {
+                *part = json!({"type":"text","text":"[screen image withheld]"});
+            }
+        }
+    }
 }
 
 /// Cache-friendly periodic compaction: leaves the stable prefix (`messages[0]` + recent turns)
@@ -1664,6 +1545,9 @@ fn dispatch_agent_tool(
     if cancel_flag.load(Ordering::Acquire) || crate::input_guard::INPUT.closing() {
         return (crate::hitl::reject("cancelled"), None);
     }
+    if let Some(denied) = crate::safety::reject_external_grant(name, args) {
+        return (denied, None);
+    }
     if let Some(v) = crate::hitl::current().and_then(|t| t.before(name, args)) {
         return (v, None);
     }
@@ -1676,6 +1560,7 @@ fn dispatch_agent_tool(
         let reason = value["status"].as_str().unwrap_or("");
         if !crate::hitl::background(name)
             && value["ok"] == true
+            && value["status"] != "tutor_guided"
             && args["hwnd"]
                 .as_i64()
                 .is_some_and(|h| crate::uia_html::modal(h as isize))
@@ -1895,9 +1780,12 @@ fn dispatch_agent_tool_inner(
                 return (json!({ "ok": false, "status": "denied", "message": dec.reason }), None);
             }
             if gate.control_mode == "tutor" {
-                let (px, py) = norm_to_screen_pixel(rect, x_norm, y_norm);
-                crate::win32_desktop::show_tutor_overlay(px - 60, py - 24, px + 60, py + 24, 2200);
-                return (json!({ "ok": true, "status": "tutor_guided", "guided_px": [px, py] }), None);
+                let pt = norm_to_screen_pixel(rect, x_norm, y_norm);
+                let result = crate::guidance::guide(args, target_hwnd, rect, pt, gate, ks, load_prefs(state_root).lang.starts_with("en"));
+                return (result, None);
+            }
+            if crate::guidance::has_guide(args) {
+                return (crate::guidance::reject("guide_requires_tutor"), None);
             }
             let _g = match writer_lock.try_acquire(act_name) {
                 Ok(g) => g,
@@ -2384,7 +2272,7 @@ fn run_agent_turn_inner(
         };
     }
 
-    let mut cfg = BrainConfig::load(state_root);
+    let mut cfg = BrainConfig::with_catalog(state_root, model_catalog::for_model(state_root));
     if cfg.api_key.is_empty() {
         return AgentReply {
             ok: false,
@@ -2554,6 +2442,7 @@ fn run_agent_turn_inner(
             }
         }
 
+        enforce_screen_permission(&mut messages, cfg.supports_vision);
         let use_responses = responses::uses_responses_api(&cfg);
         let payload = if use_responses {
             responses::build_responses_payload(&cfg, &messages, &tools, None)
@@ -2620,7 +2509,8 @@ fn run_agent_turn_inner(
                         .and_then(|v| v.as_u64())
                 })
                 .unwrap_or(0);
-            let cost = compute_usage_cost_with_cache(&reported_model, pt, cached, ct);
+            let priced = if cfg.catalog.model(&cfg.provider, &reported_model).is_some() { &reported_model } else { &cfg.model };
+            let cost = cfg.catalog.cost(&cfg.provider, priced, pt, cached, ct);
             task_spend_usd += cost;
             record_budget_spend(state_root, cost);
             audit.record(
@@ -2834,6 +2724,13 @@ fn run_agent_turn_inner(
             let batch_target = crate::checkpoint::Target::capture(&fn_name, &parsed_args);
             // Re-evaluate live control modes after long inference or manual steering.
             let live_gate = ActionGate::from_state_root(state_root);
+            if matches!(gate.control_mode.as_str(),"observe"|"tutor") && live_gate.control_mode != gate.control_mode {
+                return AgentReply {
+                    ok:false, status:"mode_changed".into(), paused_for_user:false, checkpoint:None,
+                    reply:if prefs.lang=="en" {"Mode changed. Please ask again."}else{"控制模式已切换，请重新发起请求。"}.into(),
+                    model:cfg.model, steps, spend_summary:spend_str(state_root),
+                };
+            }
             if fn_name == "recipe_replay" {
                 page.clear();
             }
@@ -2859,6 +2756,17 @@ fn run_agent_turn_inner(
                         &mut page,
                     )
                 };
+            if tool_res["status"] == "tutor_guided" {
+                steps.push("tutor_guided".into());
+                let en = prefs.lang == "en";
+                let label = crate::guidance::caption(&parsed_args,en);
+                let hint = if en {"Please do this step yourself. Esc clears the guide."}
+                    else {"请自己操作这一步。Esc 可收起标注。"};
+                return AgentReply {
+                    ok:true, status:"tutor_guided".into(), paused_for_user:false, checkpoint:None,
+                    reply:format!("{label}\n{hint}"), model:cfg.model, steps, spend_summary:spend_str(state_root),
+                };
+            }
             if tool_res["status"] == "WAITING_FOR_HUMAN" {
                 return handoff_reply(true);
             }
@@ -2916,7 +2824,7 @@ fn run_agent_turn_inner(
             if failed {
                 unresolved.push((fn_name.clone(), parsed_args.clone(), short_tool_reason(&tool_res)));
             }
-            if failed && tool_res["status"] != "tutor_guided" {
+            if failed {
                 consecutive_failures += 1;
                 if consecutive_failures >= 2 && !fallback_used {
                     if let Some(fb) = cfg.fallback_config() {
@@ -3038,6 +2946,86 @@ mod tests {
     use super::*;
 
     #[test]
+    fn runtime_catalog_drives_primary_fallback_probe_and_custom_ids() {
+        let td = tempfile::tempdir().unwrap();
+        let root = td.path();
+        fs::write(root.join("models.json"), include_bytes!("../../examples/models.example.json")).unwrap();
+        let cat = model_catalog::for_model(root);
+        let defaults = BrainConfig::from_catalog(&json!({}), cat.clone());
+        assert_eq!(defaults.provider, "demo");
+        assert_eq!(defaults.model, "demo-v2");
+        assert_eq!(defaults.base_url, "https://api.example.org/v1");
+        assert!(defaults.supports_vision);
+        let unbound = BrainConfig::from_catalog(&json!({"provider":"demo","api_key":"fixture"}),cat.clone());
+        assert!(unbound.api_key.is_empty());
+        let saved = json!({"provider":"demo","model":"demo-v1","base_url":defaults.base_url,
+            "api_key":"fixture","allow_fallback":true,"fallback_provider":"demo",
+            "fallback_model":"demo-v1","fallback_base_url":defaults.base_url,"fallback_api_key":"fixture"});
+        let active = BrainConfig::from_catalog(&saved, cat);
+        assert_eq!(build_chat_payload(&active, &[], &[])["model"], "demo-v2");
+        assert_eq!(active.fallback_config().unwrap().model, "demo-v2");
+        let custom = resolve_model(&saved,active,"demo","tenant/model-X","","off").unwrap();
+        assert_eq!(probe_payload(&custom)["model"], "tenant/model-X");
+    }
+
+    #[test]
+    fn personal_previews_match_real_payloads_for_responses_and_chat() {
+        let td = tempfile::tempdir().unwrap();
+        let root = td.path();
+        let file = root.join("fixture.json");
+        fs::write(&file, crate::agent::EXAMPLE).unwrap();
+        let run = |args: &[&str]| model_catalog::personal::run(root, args).unwrap();
+        run(&["merge","--file",file.to_str().unwrap(),"--if-revision","0"]);
+        let one = run(&["describe", "openai/example-vision-v1"]);
+        let cat = model_catalog::passive(root);
+        let view=cat.view();
+        let row = view["models"].as_array().unwrap().iter().find(|r|r["personal"]==true).unwrap();
+        assert_eq!(one["thinking_previews"],row["thinking_previews"]);
+        assert_eq!(one["chat_previews"],row["chat_previews"]);
+        for (level, wire) in [("off","none"),("low","low"),("high","high"),("auto","")] {
+            let mut cfg = BrainConfig::from_catalog(&json!({"provider":"openai","model":"example-vision-v1",
+                "thinking_level":level}), cat.clone());
+            assert!(responses::uses_responses_api(&cfg));
+            let res = responses::build_responses_payload(&cfg,&[],&[],None);
+            cfg.base_url.push_str("/chat/completions");
+            assert!(!responses::uses_responses_api(&cfg));
+            let chat = build_chat_payload(&cfg,&[],&[]);
+            assert!(chat.get("reasoning").is_none());
+            assert!(res.get("reasoning_effort").is_none());
+            if level=="auto" {
+                assert!(chat.get("reasoning_effort").is_none() && res.get("reasoning").is_none());
+                assert_eq!(one["chat_previews"][level],json!({}));
+                assert_eq!(one["thinking_previews"][level],json!({}));
+            } else {
+                assert_eq!(chat["reasoning_effort"],wire);
+                assert_eq!(res["reasoning"]["effort"],wire);
+                assert_eq!(one["chat_previews"][level],json!({"reasoning_effort":wire}));
+                assert_eq!(one["thinking_previews"][level],json!({"reasoning":{"effort":wire}}));
+            }
+        }
+    }
+
+    #[test]
+    fn personal_vision_is_never_an_implicit_grant_and_fallback_filters_history() {
+        let td = tempfile::tempdir().unwrap();
+        let file = td.path().join("fixture.json");
+        fs::write(&file, crate::agent::EXAMPLE).unwrap();
+        model_catalog::personal::run(td.path(), &["merge","--file",file.to_str().unwrap(),"--if-revision","0"]).unwrap();
+        let cat = model_catalog::passive(td.path());
+        let saved = json!({"provider":"openai","model":"example-vision-v1"});
+        let cfg = BrainConfig::from_catalog(&saved, cat);
+        assert!(!cfg.supports_vision);
+        let mut history = vec![json!({"role":"user","content":[{"type":"text","text":"preserve"},
+            {"type":"image_url","image_url":{"url":"fixture-image"}},{"type":"input_image","image_url":"fixture-image"}]})];
+        enforce_screen_permission(&mut history, true);
+        assert_eq!(count_image_parts(&history), 1);
+        enforce_screen_permission(&mut history, cfg.supports_vision);
+        assert_eq!(count_image_parts(&history), 0);
+        assert!(!history[0].to_string().contains("fixture-image"));
+        assert_eq!(history[0]["content"][0]["text"], "preserve");
+    }
+
+    #[test]
     fn saved_text_only_vision_flag_is_preserved_for_privacy() {
         let saved = json!({
             "provider": "minimax",
@@ -3133,6 +3121,7 @@ mod tests {
     #[test]
     fn terra_payload_sets_reasoning_effort_none() {
         let cfg = BrainConfig {
+            catalog: Catalog::builtin(),
             provider: "openai".into(),
             model: "gpt-6.1-terra".into(),
             base_url: "https://api.openai.com/v1".into(),
@@ -3156,6 +3145,7 @@ mod tests {
     #[test]
     fn deepseek_flash_payload_disables_thinking_and_prices_cache() {
         let cfg = BrainConfig {
+            catalog: Catalog::builtin(),
             provider: "deepseek".into(),
             model: "deepseek-flash".into(),
             base_url: "https://api.deepseek.com/v1".into(),
@@ -3467,11 +3457,11 @@ mod tests {
         );
         assert_eq!(
             preview_thinking_params("qwen", "qwen4-max", "off"),
-            json!({ "enable_thinking": false })
+            json!({ "reasoning_effort": "none" })
         );
         assert_eq!(
             preview_thinking_params("qwen", "qwen4-max", "high"),
-            json!({ "enable_thinking": true })
+            json!({ "reasoning_effort": "high" })
         );
         assert_eq!(
             preview_thinking_params("openai", "gpt-6.1-terra", "off"),
@@ -3495,7 +3485,7 @@ mod tests {
         );
         assert_eq!(
             preview_thinking_params("kimi", "kimi-k3.1-pro-highspeed", "high"),
-            json!({ "thinking": { "type": "enabled" } })
+            json!({ "reasoning_effort":"high" })
         );
         assert_eq!(preview_thinking_params("deepseek", "deepseek-flash", "auto"), json!({}));
     }
@@ -3516,7 +3506,7 @@ mod tests {
                     assert_eq!(probe.as_object_mut().unwrap().remove("max_output_tokens"), Some(json!(32)));
                     assert_eq!(probe.as_object_mut().unwrap().remove("store"), Some(json!(false)));
                     let expected_effort = item["thinking_previews"][lv.as_str().unwrap()]
-                        .get("reasoning_effort")
+                         .pointer("/reasoning/effort")
                         .cloned();
                     assert_eq!(
                         probe.get("reasoning").and_then(|r| r.get("effort")).cloned(),
@@ -3596,7 +3586,7 @@ mod tests {
         }
         let alias = "doubao-seed-2-1-turbo";
         let ark = provider_preset("doubao").1;
-        assert_eq!(serving_model("doubao", alias, ark), ARK_TURBO);
+        assert_eq!(serving_model("doubao", alias, ark), provider_preset("doubao").0);
         assert_eq!(serving_model("doubao", "ep-demo", ark), "ep-demo");
         assert_eq!(
             serving_model("doubao", alias, "https://proxy.invalid"),

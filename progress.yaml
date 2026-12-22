@@ -1,9 +1,11 @@
 project_id: &project_id bob_pilot
 name: &project_name bob-pilot
 stage: dev
-current_phase: P11
+current_phase: P13
+current_candidate: P13b
+release_baseline: Catalog
 overall_percent: 99
-updated_at: "2026-12-21"
+updated_at: "2026-12-22"
 
 milestones: &milestones
   - id: P0
@@ -142,6 +144,66 @@ milestones: &milestones
         status: done
       - id: P11-Acceptance
         title: "线上 Responses 连续工具调用与跨 DPI 圆角实机终验"
+        status: pending
+
+  - id: Catalog
+    title: "运行时目录、按模型校验思考与视觉能力"
+    status: done
+    evidence: docs/evidence/2026-12-22-catalog-vision.md
+
+  - id: AF-01
+    title: "Agent 自主接入和维护个人模型目录"
+    decision: BP-D-024
+    status: in_progress
+    evidence: docs/evidence/2026-12-22-af01.md
+    tasks:
+      - id: AF-01c
+        title: "内嵌宪章、检索指南与增量撤销候选验证"
+        status: done
+      - id: AF-01-Acceptance
+        title: "用户验收与正式分发确认"
+        status: pending
+
+  - id: P12
+    title: "新工具引导与屏幕指向问答"
+    decision: BP-D-025
+    status: in_progress
+    evidence: docs/evidence/2026-12-22-p12.md
+    tasks:
+      - id: P12.1
+        title: "单步浮签候选与离线回归"
+        status: done
+      - id: P12.2
+        title: "指向和框选提问候选与离线回归"
+        status: done
+      - id: P12-Acceptance
+        title: "实机终验与用户确认"
+        status: pending
+      - id: P12-Followup
+        title: "自动推进与深层菜单检索"
+        status: pending
+
+  - id: P13
+    title: "实时语音与任务纠偏"
+    decision: BP-D-026
+    status: in_progress
+    evidence: docs/evidence/2026-12-22-p13b.md
+    tasks:
+      - id: P13.1
+        title: "双通道实时转写候选与中文对照实测"
+        status: done
+      - id: P13.2
+        title: "按住说话与指向提问候选"
+        status: done
+      - id: P13.3
+        title: "在途任务纠偏与显式恢复候选"
+        status: done
+      - id: P13b
+        title: "GPT 优先候选、连接预热与会话复用对照"
+        status: done
+        evidence: docs/evidence/2026-12-22-p13b.md
+      - id: P13-Acceptance
+        title: "终稿超时与握手失败复查、实机终验、跨网络对照与用户确认"
         status: pending
 
 # 复用现有字段，供 project_aligner 和通用看板读取。

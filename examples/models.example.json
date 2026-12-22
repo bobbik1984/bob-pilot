@@ -1,0 +1,60 @@
+{
+  "schema_version": "1.0.0",
+  "updated_at": "2026-12-21T08:00:00Z",
+  "verified_date": "2026-12-21",
+  "replaces": {
+    "demo-v1": "demo-v2"
+  },
+  "providers": {
+    "demo": {
+      "name": "Example AI",
+      "api": "openai-completions",
+      "base_url": "https://api.example.org/v1",
+      "default_model": "demo-v2",
+      "models": [
+        {
+          "id": "demo-v2",
+          "label": "Demo Vision",
+          "tier": "pro",
+          "context_window": 131072,
+          "max_tokens": 8192,
+          "capabilities": [
+            "chat",
+            "vision",
+            "tool_calls"
+          ],
+          "thinking_levels": [
+            "auto"
+          ],
+          "input_usd": 1,
+          "output_usd": 4,
+          "thinking": {
+            "verified": true,
+            "parameter": "reasoning_effort",
+            "levels": [
+              "low",
+              "high"
+            ],
+            "can_disable": false,
+            "default": "high",
+            "recommended": "low",
+            "verified_date": "2026-12-21",
+            "sources": [
+              "https://docs.example.org/models"
+            ]
+          }
+        },
+        {
+          "id": "demo-fast",
+          "label": "Demo Fast",
+          "tier": "flash",
+          "context_window": 32768,
+          "max_tokens": 4096,
+          "capabilities": [
+            "chat"
+          ]
+        }
+      ]
+    }
+  }
+}

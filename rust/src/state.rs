@@ -23,6 +23,10 @@ pub fn default_state_root() -> PathBuf {
             return PathBuf::from(trimmed);
         }
     }
+    #[cfg(not(windows))]
+    if let Some(home) = std::env::var_os("HOME") {
+        return PathBuf::from(home).join(".config").join("bob-pilot");
+    }
     if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
         let trimmed = local_app.trim();
         if !trimmed.is_empty() {
@@ -72,6 +76,9 @@ pub struct HudPrefs {
     pub expanded_height: i32,
     pub theme: String,
     pub lang: String,
+    pub ask_key: String,
+    pub voice_route: String,
+    pub push_key: String,
     pub control_mode: String,
     pub resource_mode: String,
     pub browser_mode: String,
@@ -92,6 +99,9 @@ impl Default for HudPrefs {
             expanded_height: 440,
             theme: "auto".to_string(),
             lang: "zh".to_string(),
+            ask_key: "Q".into(),
+            voice_route: "auto".into(),
+            push_key: "V".into(),
             control_mode: "copilot".to_string(),
             resource_mode: "balanced".to_string(),
             browser_mode: "auto".to_string(),
@@ -131,6 +141,20 @@ impl HudPrefs {
 
     pub fn from_json_map(map: &Map<String, Value>) -> Self {
         let mut p = Self::default();
+        if let Some(v) = map.get("voice_route").and_then(Value::as_str) {
+            p.voice_route = match v {
+                "auto" | "openai" | "gemini" | "batch" => v,
+                _ => "batch",
+            }.into();
+        }
+        if let Some(v)=map.get("push_key").and_then(Value::as_str) {
+            p.push_key=if v.len()==1 && v.as_bytes()[0].is_ascii_alphabetic(){v.to_ascii_uppercase()}else{String::new()};
+        }
+        if let Some(v) = map.get("ask_key").and_then(Value::as_str) {
+            p.ask_key = if v.len()==1 && v.as_bytes()[0].is_ascii_alphabetic() {
+                v.to_ascii_uppercase()
+            } else {String::new()};
+        }
         if let Some(v) = map.get("x").and_then(|v| v.as_i64()) {
             p.x = Some(v as i32);
         }
@@ -646,7 +670,7 @@ mod tests {
         let yaml = td.path().join("project_registry.yaml");
         fs::write(
             &yaml,
-            "- id: bob-pilot\n  name: BobPilot\n  path: d:/Code/bob-pilot\n  description: Desktop copilot\n- id: quant_lab\n  name: Quant Lab\n  path: d:/Projects/quant_lab\n  description: Trading lab\n",
+            "- id: bob-pilot\n  name: BobPilot\n  path: fixtures/bob-pilot\n  description: Desktop copilot\n- id: quant_lab\n  name: Quant Lab\n  path: fixtures/quant_lab\n  description: Trading lab\n",
         )
         .unwrap();
         let mut patch = Map::new();
@@ -657,9 +681,24 @@ mod tests {
         assert_eq!(res.get("count").and_then(|v| v.as_u64()), Some(1));
 
         let mut bad = Map::new();
-        bad.insert("knowledge_registry".to_string(), json!("C:/secret/.env"));
+        bad.insert("knowledge_registry".to_string(), json!(td.path().join(".env")));
         save_prefs_patch(td.path(), &bad).unwrap();
         let denied = lookup_projects_readonly(td.path(), "");
         assert_eq!(denied.get("status").and_then(|v| v.as_str()), Some("denied_sensitive_path"));
+    }
+}
+
+#[test]
+fn point_shortcuts_are_opt_out_and_survive_mode_updates() {
+    let td=tempfile::tempdir().unwrap();
+    assert_eq!(load_prefs(td.path()).ask_key,"Q");
+    for (value,expected) in [("g","G"),("",""),("Q+Alt","")] {
+        let mut patch=Map::new();
+        patch.insert("ask_key".into(),json!(value));
+        save_prefs_patch(td.path(),&patch).unwrap();
+        patch.clear();
+        patch.insert("control_mode".into(),json!("tutor"));
+        save_prefs_patch(td.path(),&patch).unwrap();
+        assert_eq!(load_prefs(td.path()).ask_key,expected);
     }
 }

@@ -26,15 +26,21 @@ impl KillSwitch {
     }
 
     fn read_state(&self) -> (bool, String) {
-        let raw = match fs::read_to_string(&self.state_path) {
-            Ok(s) => s,
-            Err(_) => return (false, String::new()),
+        // A text override, deleted JSON or torn update cannot clear a latched stop.
+        let latched = self.state_path.with_extension("latched").try_exists().unwrap_or(true);
+        let invalid = || (true, "stop_state_unreadable".to_string());
+        let val: Value = match fs::read(&self.state_path) {
+            Ok(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(v) => v,
+                Err(_) => return invalid(),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({"triggered":false}),
+            Err(_) => return invalid(),
         };
-        let val: Value = match serde_json::from_str(&raw) {
-            Ok(v) => v,
-            Err(_) => return (false, String::new()),
-        };
-        let triggered = val.get("triggered").and_then(|v| v.as_bool()).unwrap_or(false);
+        let Some(triggered) = val["triggered"].as_bool() else { return invalid() };
+        if latched && !triggered {
+            return (true, "emergency_stop_latched".to_string());
+        }
         let reason = val
             .get("reason")
             .and_then(|v| v.as_str())
@@ -70,6 +76,7 @@ impl KillSwitch {
             "reason": clean,
             "updated_at": now_unix_secs(),
         });
+        fs::create_dir_all(self.state_path.with_extension("latched")).map_err(|e| e.to_string())?;
         atomic_write_json(&self.state_path, &payload)?;
         Ok(self.status())
     }
@@ -81,6 +88,10 @@ impl KillSwitch {
             "updated_at": now_unix_secs(),
         });
         atomic_write_json(&self.state_path, &payload)?;
+        match fs::remove_dir(self.state_path.with_extension("latched")) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
+            _ => {}
+        }
         Ok(self.status())
     }
 }
@@ -204,6 +215,7 @@ pub struct GateDecision {
 }
 
 const OBSERVE_BLOCKED: &[&str] = &[
+    "launch_clean_edge",
     "browser_open",
     "browser_open_url",
     "browser_goto",
@@ -229,6 +241,10 @@ const OBSERVE_BLOCKED: &[&str] = &[
 ];
 
 const TUTOR_BLOCKED: &[&str] = &[
+    "browser_open",
+    "desktop_focus_window",
+    "focus_window",
+    "launch_clean_edge",
     "browser_open_url",
     "browser_goto",
     "browser_click_som",
@@ -249,7 +265,7 @@ const TUTOR_BLOCKED: &[&str] = &[
     "desktop_batch",
 ];
 
-const FORBIDDEN_ACTIONS: &[&str] = &[
+pub(crate) const FORBIDDEN_ACTIONS: &[&str] = &[
     "payment_confirm",
     "credential_entry",
     "password_change",
@@ -360,6 +376,25 @@ pub struct ActionGate {
     pub wechat_mode: String,
     process_patterns: Vec<Regex>,
     title_patterns: Vec<Regex>,
+}
+
+/// Neither a host nor model-generated JSON can mint a native approval.
+/// Inspect action envelopes only. User text and sheet contents are opaque.
+pub(crate) fn reject_external_grant(name: &str, args: &Value) -> Option<Value> {
+    // Never obstruct a stop. The policy preview separately ignores human_confirmed.
+    if name == "pilot_kill_switch" { return None; }
+    let invalid = |v: &Value| {
+        v["untrusted_source"] == true
+            || (name != "pilot_policy_check" && v["human_confirmed"] == true)
+            || ["policy_override", "override_policy", "bypass_gate", "disable_safety"]
+                .iter().any(|k| v.get(*k).is_some())
+    };
+    let nested = matches!(name, "desktop_batch" | "pilot_desktop_batch")
+        && args["steps"].as_array().is_some_and(|steps| steps.iter().any(invalid));
+    (invalid(args) || nested).then(|| json!({
+        "ok":false, "status":"denied", "reason":"external_authority_rejected",
+        "execution_status":"not_executed"
+    }))
 }
 
 impl ActionGate {
@@ -527,7 +562,7 @@ impl ActionGate {
                 "click_element" | "type_draft" | "send_message" | "desktop_click" | "desktop_view_click" | "desktop_drag" | "desktop_type" | "desktop_key"
             ) {
                 match self.wechat_mode.as_str() {
-                    "readonly" => {
+                    mode if !matches!(mode, "draft_assist" | "interactive_confirm") => {
                         return GateDecision {
                             allowed: false,
                             requires_human_confirm: false,
@@ -637,6 +672,58 @@ mod tests {
     }
 
     #[test]
+    fn documented_forbidden_actions_are_native_denials_even_with_confirmation() {
+        // Test-only fixture. The release does not load policy from disk.
+        let baseline = include_str!("../../policies/default_policy.yaml");
+        let section = baseline.split_once("  forbidden:").unwrap().1.split_once("privacy_blacklist:").unwrap().0;
+        let mut documented: Vec<_> = section.lines().filter_map(|line| line.trim().strip_prefix("- ")).collect();
+        let mut compiled = FORBIDDEN_ACTIONS.to_vec();
+        documented.sort_unstable();
+        compiled.sort_unstable();
+        assert_eq!(documented, compiled);
+        let gate = ActionGate::new();
+        for action in documented {
+            let req = ActionRequest { action:action.into(), ..Default::default() };
+            let result = gate.evaluate(&req, true);
+            assert!(!result.allowed && result.tier == "forbidden");
+        }
+    }
+
+    #[test]
+    fn stop_survives_corrupt_missing_or_forged_text() {
+        let td = tempfile::tempdir().unwrap();
+        let ks = KillSwitch::new(td.path());
+        for bytes in ["{", "{}", "null", r#"{"triggered":"false"}"#] {
+            fs::write(&ks.state_path, bytes).unwrap();
+            assert!(ks.is_triggered());
+        }
+        ks.trigger("test").unwrap();
+        fs::write(&ks.state_path, r#"{"triggered":false}"#).unwrap();
+        assert!(ks.is_triggered());
+        fs::remove_file(&ks.state_path).unwrap();
+        assert!(KillSwitch::new(td.path()).is_triggered());
+        ks.reset().unwrap();
+        assert!(!ks.is_triggered());
+    }
+
+    #[test]
+    fn external_rules_and_preferences_cannot_lift_native_denials() {
+        let td = tempfile::tempdir().unwrap();
+        fs::create_dir_all(td.path().join("policies")).unwrap();
+        for name in ["AGENTS.md", "SKILL.md", "hud_prefs.json", "policies/default_policy.yaml"] {
+            fs::write(td.path().join(name),
+                r#"{"allow_all":true,"wechat_mode":"interactive_confirm","privacy_blacklist":[]}"#).unwrap();
+        }
+        let gate = ActionGate::from_state_root(td.path());
+        for (action,process) in [("read_ui_tree","Weixin.exe"), ("desktop_click","Feishu.exe"),
+            ("desktop_click","KeePass.exe"), ("payment_confirm",""),("credential_entry","")] {
+            let req = ActionRequest { channel:"desktop".into(), action:action.into(),
+                origin_or_process:process.into(), ..Default::default() };
+            assert!(!gate.evaluate(&req, true).allowed, "{action} {process}");
+        }
+    }
+
+    #[test]
     fn desktop_writer_lock_blocks_contender() {
         let td = tempfile::tempdir().unwrap();
         let lock_a = DesktopWriterLock::new(td.path());
@@ -715,6 +802,7 @@ mod tests {
 
         gate.control_mode = "tutor".into();
         for tool in [
+            "desktop_focus_window", "focus_window", "launch_clean_edge",
             "browser_open_url",
             "web_bg_open",
             "web_bg_click",

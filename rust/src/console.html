@@ -150,6 +150,8 @@ input[type="text"], input[type="password"], input[type="number"], select, textar
 input:focus, select:focus, textarea:focus { border-color: var(--text-primary); }
 textarea { min-height: 260px; resize: vertical; line-height: 1.6; }
 
+.catalog-meta { display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between; margin-bottom:10px; color:var(--text-secondary); font-size:12px; }
+.catalog-group th { background:var(--bg-secondary); color:var(--text-secondary); text-align:left; padding:9px 12px; font-weight:600; }
 .filter-bar { display: flex; gap: 6px; flex-wrap: wrap; }
 .pill {
   border: 1px solid var(--border-subtle); background: var(--bg-secondary); color: var(--text-secondary);
@@ -270,9 +272,14 @@ tr:hover td { background: var(--bg-secondary); }
           <button class="pill active" data-filter="all">全部</button>
           <button class="pill" data-filter="vision">可看屏幕（推荐）</button>
           <button class="pill" data-filter="text">仅文字/表格</button>
+          <button class="pill" data-filter="unknown" id="unknownFilter"></button>
           <button class="pill" data-filter="cn">国内直连</button>
           <button class="pill" data-filter="global">海外模型</button>
         </div>
+      </div>
+      <div class="catalog-meta">
+        <span role="status" aria-live="polite" id="catalogMeta"></span>
+        <button type="button" class="btn sm" id="refreshCatalog"></button>
       </div>
       <div>
         <table>
@@ -352,6 +359,11 @@ tr:hover td { background: var(--bg-secondary); }
           <label>浏览器策略</label>
           <div class="seg-row" id="browserModeSegs"></div>
           <div style="margin-top:6px;font-size:12px;color:var(--text-tertiary)">智能分流：自动查/填网页走后台工作 Edge，打开链接走日常浏览器；仅日常浏览器：绝不新开工作窗。</div>
+        </div>
+        <div class="field" style="grid-column:1 / -1">
+            <label for="voiceRoute" id="voiceRouteLabel"></label>
+            <select id="voiceRoute"></select>
+            <small id="voiceRouteHint"></small>
         </div>
         <div class="field">
           <label>桌面悬浮球</label>
@@ -433,7 +445,14 @@ tr:hover td { background: var(--bg-secondary); }
 const TOKEN = window.__BP_TOKEN__ || "";
 let STATE = null;
 let CUR_FILTER = "all";
-const THINKING_LABELS = { off: "关闭（最快）", minimal: "极简", low: "轻度", medium: "适中", high: "深度", xhigh: "极致", max: "Max", auto: "自动" };
+const THINKING_LABELS = {
+  zh: {off:"关闭", on:"开启", minimal:"极简", low:"轻度", medium:"适中", high:"深度", xhigh:"极致", max:"Max", auto:"厂商默认"},
+  en: {off:"Off", on:"On", minimal:"Minimal", low:"Low", medium:"Medium", high:"High", xhigh:"Extra high", max:"Max", auto:"Provider default"}
+};
+function levelLabel(key) {
+  return THINKING_LABELS[STATE?.prefs?.lang?.startsWith("en") ? "en" : "zh"][key] || key;
+}
+
 
 function esc(s) { return String(s ?? "").replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function toast(msg) {
@@ -452,8 +471,8 @@ async function api(path, method = "GET", body = null) {
 }
 
 const labels = {
-  zh: {levels:"只显示当前模型支持的档位。", region:"切换国内 / 国际端点", resave:"请选择与密钥匹配的端点并保存。", missing:"当前端点未配置密钥。",saved:"已保存端点和凭据设置。",custom:"自定义模型按服务端默认设置。"},
-  en: {levels:"Only supported levels are shown.", region:"Switch CN / global", resave:"Choose the endpoint for this key and save.", missing:"No key for this endpoint.",saved:"Endpoint and credential preferences saved.",custom:"Custom deployments use the service default."}
+  zh: {refresh:"刷新目录",busy:"正在刷新…",updated:"目录已更新",failed:"刷新失败，已保留可用目录",disabled:"未订阅 · 内置目录",unavailable:"订阅不可用 · 内置目录",fresh:"订阅缓存有效",stale:"使用上次缓存",local:"本地文件优先",schema:"格式",published:"更新",fetched:"同步",direct:"原厂直连",gateway:"转接",unverified:"视觉待核实",visionUnknown:"此线路的图像输入能力尚未核实，默认不发送截图。",visionOff:"截图已关闭",textOnly:"仅文字",visionOn:"可看屏幕",unknown:"未核实思考参数，仅使用厂商默认。",fixed:"此模型不支持调整思考强度。",defaultLevel:"厂商默认",levels:"只显示当前模型支持的档位。", region:"切换国内 / 国际端点", resave:"请选择与密钥匹配的端点并保存。", missing:"当前端点未配置密钥。",saved:"已保存端点和凭据设置。",custom:"自定义模型按服务端默认设置。"},
+  en: {refresh:"Refresh catalog",busy:"Refreshing…",updated:"Catalog updated",failed:"Refresh failed. Kept available catalog.",disabled:"No subscription · Built-in",unavailable:"Subscription unavailable · Built-in",fresh:"Subscription cache current",stale:"Using last cache",local:"Local file first",schema:"Schema",published:"Updated",fetched:"Synced",direct:"Direct",gateway:"Gateway",unverified:"Vision unverified",visionUnknown:"Image input is unverified. Screenshots are off by default.",visionOff:"Screenshots off",textOnly:"Text only",visionOn:"Image input",unknown:"Unverified controls. Using provider defaults.",fixed:"No adjustable reasoning control.",defaultLevel:"Provider default",levels:"Only supported levels are shown.", region:"Switch CN / global", resave:"Choose the endpoint for this key and save.", missing:"No key for this endpoint.",saved:"Endpoint and credential preferences saved.",custom:"Custom deployments use the service default."}
 };
 const uiText = key => labels[STATE?.prefs?.lang?.startsWith("en") ? "en" : "zh"][key];
 let probeSerial = 0;
@@ -467,8 +486,8 @@ function chosenBase(id) {
   return p?.selected_base_url || p?.default_base_url || "";
 }
 
-function findModelMeta(modelId) {
-  return (STATE?.catalog?.models || []).find(m => m.id === modelId) || null;
+function findModelMeta(provider, modelId) {
+  return (STATE?.catalog?.models || []).find(m => m.id === modelId && m.provider === provider) || null;
 }
 
 function renderAll() {
@@ -482,9 +501,11 @@ function renderAll() {
   document.getElementById("heroModel").textContent = b.model || "-";
   document.getElementById("heroProvider").textContent = b.provider || "-";
   const hv = document.getElementById("heroVision");
-  hv.textContent = b.supports_vision ? "可看屏幕" : "仅文字";
+  const selected = findModelMeta(b.provider,b.model);
+  hv.textContent = b.supports_vision ? uiText("visionOn") :
+    uiText(selected?.vision ? "visionOff" : selected?.vision_status === "unsupported" ? "textOnly" : "unverified");
   hv.className = "badge " + (b.supports_vision ? "ok" : "warn");
-  document.getElementById("heroThinking").textContent = "思考：" + (THINKING_LABELS[b.thinking_level || "off"] || b.thinking_level || "关闭");
+  document.getElementById("heroThinking").textContent = "思考：" + levelLabel(b.thinking_level || "auto");
   const hf = document.getElementById("heroFallback");
   hf.textContent = b.allow_fallback ? ("备用：" + b.fallback_model) : "备用：关闭";
   hf.className = "badge " + (b.allow_fallback ? "accent" : "");
@@ -492,7 +513,7 @@ function renderAll() {
   // Provider Grid
   const pGrid = document.getElementById("providerGrid");
   pGrid.innerHTML = (b.provider_states || []).map(p => {
-    const envBtn = p.env_available ? `<button class="btn sm" data-bind-env="${esc(p.id)}" data-env="${esc(p.env_var)}" data-url="${esc(p.default_base_url)}">绑定 env:${esc(p.env_var)}</button>` : "";
+    const envBtn = p.env_available ? `<button class="btn sm" data-bind-env="${esc(p.id)}" data-env="${esc(p.env_var)}" data-url="${esc(chosenBase(p.id))}">绑定 env:${esc(p.env_var)}</button>` : "";
     const altBtn = p.alt_base_url ? `<button class="btn sm" data-alt-url="${esc(p.alt_base_url)}" data-for="${esc(p.id)}">${uiText("region")}</button>` : "";
     return `<div class="provider-card ${p.has_key ? 'configured' : ''}" data-pcard="${esc(p.id)}">
       <div class="pc-head" data-toggle-p="${esc(p.id)}">
@@ -569,6 +590,7 @@ function renderAll() {
       clearProbe();
     };
   });
+  renderCatalogMeta();
   renderModelTable();
 
   // Form fields
@@ -582,8 +604,17 @@ function renderAll() {
   document.getElementById("maxEdge").value = b.max_image_edge ?? 0;
 
   const fbSel = document.getElementById("cfgFbProvider");
-  fbSel.innerHTML = (STATE.catalog?.providers || []).map(p => `<option value="${esc(p.id)}" ${p.id === b.fallback_provider ? 'selected' : ''}>${esc(p.name)}</option>`).join("");
-  document.getElementById("cfgFbModel").value = b.fallback_model || "";
+  const choices = (STATE.catalog?.providers || []).filter(p => p.supported !== false);
+  if (b.fallback_provider && !choices.some(p => p.id === b.fallback_provider)) {
+    choices.push({id: b.fallback_provider, name: b.fallback_provider});
+  }
+  fbSel.replaceChildren(...choices.map(p => new Option(p.name, p.id, false, p.id === b.fallback_provider)));
+  const fbModel = document.getElementById("cfgFbModel");
+  fbModel.value = b.fallback_model || "";
+  fbSel.onchange = () => {
+    fbModel.value = fbSel.value === b.fallback_provider ? b.fallback_model
+      : choices.find(p => p.id === fbSel.value)?.default_model || "";
+  };
 
   renderThinkingSegs(b.provider, b.model, b.thinking_level || "off");
 
@@ -600,6 +631,18 @@ function renderAll() {
   renderSegs("browserModeSegs", [["auto","智能分流（推荐）"],["user_edge","仅日常浏览器"],["cdp_edge","仅独立工作 Edge"]], STATE.prefs?.browser_mode || "auto", async v => {
     await api("/api/prefs", "POST", { browser_mode: v }); toast("浏览器策略已更新"); await refresh();
   });
+  const voiceEnglish = STATE.prefs?.lang === "en";
+  const voiceRoute = document.getElementById("voiceRoute");
+  document.getElementById("voiceRouteLabel").textContent = voiceEnglish ? "Voice transcription" : "语音转写通道";
+  voiceRoute.replaceChildren(...[
+    ["auto",voiceEnglish ? "Live · GPT first" : "实时 · GPT 优先"],
+    ["gemini","Gemini Live STT"],["openai","OpenAI Live STT"],
+    ["batch",voiceEnglish ? "Record then transcribe" : "整段录完再转写"]
+  ].map(([id,label])=>new Option(label,id)));
+  voiceRoute.value = STATE.prefs?.voice_route || "auto";
+  document.getElementById("voiceRouteHint").textContent = voiceEnglish ?
+    "Hover connects without recording. Live streams speech after activation. Esc cancels submission. Default hold shortcuts are Ctrl+Alt+V for instructions and Ctrl+Alt+Q for a crop question." :
+    "悬停麦克风时仅预连接，主动录音后检测到人声才上传。Esc 取消提交。默认按住 Ctrl+Alt+V 说指令，Ctrl+Alt+Q 指向提问。";
   document.getElementById("prefAutoResume").checked = !!STATE.prefs?.auto_resume;
   document.getElementById("autoResumeLabel").textContent = STATE.prefs?.lang?.startsWith("en") ? "Resume 2s after verification" : "验证处理完成后倒计时 2 秒自动继续";
   document.getElementById("prefPin").checked = !!STATE.prefs?.pin_input;
@@ -633,18 +676,26 @@ function renderSegs(containerId, items, active, onPick) {
 }
 
 function renderThinkingSegs(provider, model, activeLevel) {
-  const meta = findModelMeta(model);
-  const known = meta && meta.provider === provider;
-  const supported = known ? meta.thinking_levels : ["auto"];
-  if (!supported.includes(activeLevel)) activeLevel = supported[0];
+  const meta = findModelMeta(provider, model);
+  const chat = /\/chat\/completions\/?$/i.test(document.getElementById("cfgBaseUrl").value.trim());
+  const rule = meta?.thinking;
+  const supported = rule?.verified ? (chat ? meta.chat_levels : meta.thinking_levels) : ["auto"];
+  if (!supported.includes(activeLevel)) {
+    activeLevel = supported.includes(rule?.recommended) ? rule.recommended : "auto";
+  }
   STATE.brain.thinking_level = activeLevel;
-  document.getElementById("thinkingHelp").textContent = uiText(known ? "levels" : "custom");
   const el = document.getElementById("thinkingSegs");
+  const fixed = rule?.verified && rule.parameter === "none";
+  el.style.display = fixed ? "none" : "";
+  const hint = !meta ? "custom" : !rule?.verified ? "unknown" : fixed ? "fixed" : "levels";
+  const defaultText = rule?.verified && rule.default && rule.default !== "unknown"
+    ? " " + uiText("defaultLevel") + " · " + levelLabel(rule.default) : "";
+  document.getElementById("thinkingHelp").textContent = uiText(hint) + defaultText;
   el.replaceChildren();
   for (const lv of supported) {
     const btn = document.createElement("button");
     btn.className = "seg" + (lv === activeLevel ? " active" : "");
-    btn.textContent = THINKING_LABELS[lv] || lv;
+    btn.textContent = levelLabel(lv);
     btn.dataset.lv = lv;
     btn.onclick = () => {
       clearProbe();
@@ -652,40 +703,66 @@ function renderThinkingSegs(provider, model, activeLevel) {
     };
     el.appendChild(btn);
   }
-  const pv = known ? meta.thinking_previews[activeLevel] : {};
+  const pv = (chat ? meta?.chat_previews : meta?.thinking_previews)?.[activeLevel] || {};
   document.getElementById("payloadPreview").textContent = JSON.stringify(pv, null, 2);
+  const toggle = document.getElementById("cfgVision");
+  toggle.disabled = !!meta && !meta.vision;
+  if (toggle.disabled) toggle.checked = false;
   const warn = document.getElementById("visionWarn");
-  warn.style.display = (meta && !meta.vision) ? "block" : "none";
+  if (!warn.dataset.unsupported) warn.dataset.unsupported = warn.textContent;
+  warn.textContent = meta?.vision_status === "unsupported" ? warn.dataset.unsupported : uiText("visionUnknown");
+  warn.style.display = meta?.vision ? "none" : "block";
+}
+
+function renderCatalogMeta() {
+  const c = STATE.catalog;
+  const dt = v => new Date(v).toLocaleString(STATE.prefs?.lang?.startsWith("en") ? "en-US" : "zh-CN", {hour12:false});
+  const fields = [uiText(c.subscription_status), uiText("schema") + " " + c.schema_version];
+  if (c.updated_at && Number.isFinite(Date.parse(c.updated_at))) fields.push(uiText("published") + " " + dt(c.updated_at));
+  else if (c.verified_date) fields.push(uiText("published") + " " + c.verified_date);
+  if (c.fetched_at) fields.push(uiText("fetched") + " " + dt(c.fetched_at*1000));
+  document.getElementById("catalogMeta").textContent = fields.join(" · ");
+  document.getElementById("unknownFilter").textContent = uiText("unverified");
+  document.getElementById("refreshCatalog").textContent = uiText("refresh");
 }
 
 function renderModelTable() {
   const tbody = document.getElementById("modelTableBody");
   const models = (STATE?.catalog?.models || []).filter(m => {
+    if (m.supported === false) return false;
     if (CUR_FILTER === "vision") return m.vision;
-    if (CUR_FILTER === "text") return !m.vision;
+    if (CUR_FILTER === "text") return m.vision_status === "unsupported";
+    if (CUR_FILTER === "unknown") return m.vision_status === "unknown";
     if (CUR_FILTER === "cn") return m.region === "cn";
     if (CUR_FILTER === "global") return m.region === "global";
     return true;
   });
   const provMap = Object.fromEntries((STATE?.catalog?.providers || []).map(p => [p.id, p]));
+  let previousProvider = null;
   tbody.innerHTML = models.map(m => {
     const p = provMap[m.provider] || {};
+    const kind = m.provider === "openrouter" ? uiText("gateway") :
+      p.env_var || p.id === "meta" || p.id === "mimo" || p.id === "xai" ? uiText("direct") : "";
+    const heading = previousProvider === m.provider ? "" :
+      `<tr class="catalog-group"><th colspan="4" scope="rowgroup">${esc(p.name || m.provider)}${kind ? " · " + esc(kind) : ""}</th></tr>`;
+    previousProvider = m.provider;
+    const badge = m.vision ? "visionOn" : m.vision_status === "unsupported" ? "textOnly" : "unverified";
     const caps = [
-      m.vision ? '<span class="badge ok">可看屏幕</span>' : '<span class="badge warn">仅文字</span>',
+      `<span class="badge ${m.vision ? 'ok' : 'warn'}">${esc(uiText(badge))}</span>`,
       m.computer_use ? '<span class="badge accent">擅长操机</span>' : ''
     ].join(" ");
     const price = m.price_cny && m.price_usd ? `${m.price_cny} · ${m.price_usd}` : (m.price_cny || m.price_usd || "-");
     const isPrimary = STATE.brain.model === m.id && STATE.brain.provider === m.provider;
-    return `<tr>
+    return `${heading}<tr>
       <td>
         <div class="mono" style="font-weight:600;font-size:13px">${esc(m.id)}</div>
-        <div style="font-size:12px;color:var(--text-tertiary)">${esc(p.name || m.provider)} · ${esc(m.context)} · ${esc((m.thinking_levels || []).join("/"))}</div>
+        <div style="font-size:12px;color:var(--text-tertiary)">${esc(p.name || m.provider)} · ${esc(m.context)} · ${esc((m.thinking_levels || []).map(levelLabel).join("/"))}</div>
       </td>
       <td>${caps}</td>
       <td class="mono" style="font-size:12px">${esc(price)}</td>
       <td>
         <div class="row-inline" style="gap:5px">
-          <button class="btn sm ${isPrimary ? 'primary' : ''}" data-set-main="${esc(m.id)}" data-prov="${esc(m.provider)}" data-url="${esc(chosenBase(m.provider))}" data-vis="${m.vision ? '1' : '0'}">${isPrimary ? '主力' : '设主力'}</button>
+          <button class="btn sm ${isPrimary ? 'primary' : ''}" data-set-main="${esc(m.id)}" data-prov="${esc(m.provider)}" data-url="${esc(chosenBase(m.provider))}" data-vis="${m.vision && !m.personal ? '1' : '0'}">${isPrimary ? '主力' : '设主力'}</button>
           <button class="btn sm" data-set-fb="${esc(m.id)}" data-prov="${esc(m.provider)}" data-url="${esc(chosenBase(m.provider))}">备用</button>
         </div>
       </td>
@@ -700,7 +777,7 @@ function renderModelTable() {
           model: btn.dataset.setMain,
           base_url: btn.dataset.url,
           supports_vision: btn.dataset.vis === "1",
-          thinking_level: STATE.brain.thinking_level || "off",
+          thinking_level: findModelMeta(btn.dataset.prov, btn.dataset.setMain)?.thinking?.recommended || "auto",
           allow_fallback: STATE.brain.allow_fallback,
         });
         toast("已切换主力模型: " + btn.dataset.setMain);
@@ -726,6 +803,35 @@ function renderModelTable() {
     };
   });
 }
+
+document.getElementById("refreshCatalog").onclick = async function() {
+  if (this.disabled || !STATE) return;
+  this.disabled = true;
+  this.textContent = uiText("busy");
+  clearProbe();
+  try {
+    const {catalog} = await api("/api/catalog/refresh", "POST", {});
+    // Do not rebuild editable fields or discard unsaved drafts during a refresh.
+    STATE.catalog = catalog;
+    renderCatalogMeta();
+    renderModelTable();
+    renderThinkingSegs(STATE.brain.provider, document.getElementById("cfgModel").value.trim(), STATE.brain.thinking_level);
+    const hero = document.getElementById("heroVision");
+    const active = findModelMeta(STATE.brain.provider, STATE.brain.model);
+    if (hero && active) {
+      const enabled = active.vision && STATE.brain.supports_vision;
+      hero.textContent = uiText(enabled ? "visionOn" : active.vision ? "visionOff" :
+        active.vision_status === "unsupported" ? "textOnly" : "unverified");
+      hero.className = "badge " + (enabled ? "ok" : "warn");
+    }
+    toast(uiText(catalog.refresh_status));
+  } catch (_) {
+    toast(uiText("failed"));
+  } finally {
+    this.disabled = false;
+    this.textContent = uiText("refresh");
+  }
+};
 
 async function refresh() {
   try {
@@ -789,7 +895,10 @@ document.getElementById("cfgModel").oninput = event => {
   clearProbe();
   renderThinkingSegs(STATE.brain.provider, event.target.value.trim(), STATE.brain.thinking_level);
 };
-document.getElementById("cfgBaseUrl").oninput = clearProbe;
+document.getElementById("cfgBaseUrl").oninput = () => {
+  clearProbe();
+  renderThinkingSegs(STATE.brain.provider, document.getElementById("cfgModel").value.trim(), STATE.brain.thinking_level);
+};
 document.getElementById("pingBtn").onclick = async () => {
   const serial = ++probeSerial;
   document.getElementById("pingBtn").disabled = true;
@@ -814,6 +923,10 @@ document.getElementById("pingBtn").onclick = async () => {
   }
 };
 
+document.getElementById("voiceRoute").onchange = async e => {
+  const r = await api("/api/prefs", "POST", {voice_route:e.target.value});
+  if(r.ok) STATE.prefs.voice_route = r.prefs.voice_route;
+};
 document.getElementById("prefAutoResume").onchange = async e => { await api("/api/prefs", "POST", { auto_resume:e.target.checked }); };
 document.getElementById("prefPin").onchange = async e => { await api("/api/prefs", "POST", { pin_input: e.target.checked }); toast("已保存"); };
 document.getElementById("prefStealth").onchange = async e => { await api("/api/prefs", "POST", { stealth_capture: e.target.checked }); toast("已保存"); };

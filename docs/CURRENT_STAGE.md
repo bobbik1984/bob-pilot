@@ -1,16 +1,26 @@
 # BobPilot — 当前阶段与施工合同（CURRENT_STAGE）
 
-> **当前阶段**　P10 已完成[本地与隔离验证](evidence/2026-12-21-p10-hitl-and-hotkey-verification.md)，实机终验待办。P8.3c 至 P8.6 已完成本地开发与离线回归，P9 已完成[桌宠、模型与操作复核的本机验收](evidence/2026-12-21-p9-hud-and-provider-checks.md)，外部服务与真实工作簿仍待联调。独立 HUD、原生 WebView2 高级设置和 28 工具 MCP 共用纯 Rust 单二进制。详见[本机验证](evidence/2026-12-21-p8-followup-verification.md)。
+**当前为 P13b 源码候选，正式分发仍在运行时模型目录版。** 两者都采用纯 Rust 单 EXE，提供独立 HUD、WebView2 设置与 28 个 MCP 工具。同步源码不代表安装、发布二进制或用户终验。
 
-外部 Agent 默认使用宿主模型。已完成 [BP-D-022 单次委托与四个付费模型的隔离实测](evidence/2026-12-21-mcp-saved-models.md)。使用已有的 `pilot_modes`，工具总数保持 28。真实生产表格与长时间前台输入仍待实机验收。
+| 范围 | 已有证据 | 尚未完成 |
+|---|---|---|
+| 运行时目录 | [正式分发验证](evidence/2026-12-22-catalog-vision.md#正式分发验证)。单 EXE 可用内置模型，用户可另配本地文件或订阅。 | 目录声明不保证某个账号有使用权限。 |
+| [AF-01](model-catalog-schema.md#af-01) | [宪章、指南、6 个只读资源、个人记录增改和撤销](evidence/2026-12-22-af01.md#af-01c)，宿主按 [MR-01](model-catalog-schema.md#mr-01) 检索和选型。 | 待确认正式分发。 |
+| [P12.1 / P12.2](FEATURES.md#p12) | [单步指引与局部只读问答](evidence/2026-12-22-p12.md)。 | 待多屏、快捷键与可见浮签实机验收。多步自动推进、深层菜单检索仍在需求池。 |
+| [P13.1–P13.3](FEATURES.md#p13) | [实时字幕、按住说话、指向提问与任务纠偏](evidence/2026-12-22-p13.md)。 | 待真实麦克风与在途任务接力。 |
+| **P13b** | [预热与短时复用](evidence/2026-12-22-p13b.md)。离线单测 172 项通过，3 项默认跳过，回归 14/14 组。语音自动模式优先 GPT，任务模型不变。 | 联网主对照 36 次中 29 次拿到终稿，27 次同时命中指定路径。严格断言未通过，未实现稳定 500 ms 出字。 |
 
-[八模型多步对照](evidence/2026-12-21-model-benchmark.md)已完成文件检索、Excel、SketchUp、网页人工接力四场景主测及网页复测。仅验证隔离任务。未修改默认模型、生产动作或工具总数。
+**下一步**先复核 5 次终稿超时与 2 次握手失败，验证短悬停、跨网络和连续纠偏。保留 P10/P11 的现场验收项，见[需求池](../todo.md)。本地中文识别未完成实测，当前候选没有打包离线识别模型。项目愿景中的轻量常驻目标仍适用。
 
-后续[Flash 参数对照及原生视觉测试](evidence/2026-12-21-flash-and-vision.md)已完成。已区分值遮蔽和写入核实，委托可按次指定思考档。未改默认路由。Terra 视觉工具请求 400 和豆包 2.1 视觉测试中的间歇性 404 尚未定位。豆包 Turbo 已[升级到 2.2 并完成隔离验证](evidence/2026-12-21-ark-turbo.md)，[十一模型复核](evidence/2026-12-21-fair-comparison.md)中，豆包 2.2 六图全中，Terra 和 Sol 经测试夹具改用 Responses 后六图全中。当前产品仍使用 Chat 工具接口。
+**历史对照**　[八模型办公场景](evidence/2026-12-21-model-benchmark.md)、[十一模型对照](evidence/2026-12-21-fair-comparison.md)、[浏览器与 OCR 诊断](evidence/2026-12-21-browser-and-ocr.md)反映当时版本。P11 已引入 Responses 适配和浏览器策略硬约束。当前行为以[功能与验收](FEATURES.md)为准。
 
-已核对[工作 Edge 默认选择与重复 OCR 诊断崩溃](evidence/2026-12-21-browser-and-ocr.md)。连续诊断修复已热同步并通过十次同进程验证。日常浏览器偏好仍非强制分流，本轮未改浏览器策略。
+## 1. 历史里程碑
 
-## 1. 已完成里程碑
+下列记录保留当时的技术栈、工具数和测试数据。早期 Python 命令仅适用于历史原型。
+
+<details>
+<summary>展开 P0 至 P8.3b 的历史记录</summary>
+
 
 - `[x]` **P0**：建仓、PDLC 文档、GitHub 远端、`bob_pilot.doctor`
 - `[x]` **P1**：`BP-D-005` 路线翻转、Playwright Work Profile 持久化、混合感知/HITL、确定性 `ActionGate` & 脱敏审计、双轨焦点锁 & 急停 & 防死循环、stdio FastMCP Server、零 UIA 微信副驾（实机验收通过）
@@ -121,7 +131,19 @@
 
 > **硬红线**：后台 CDP/只读探测绝不因用户动鼠标中断；保留独立 HUD 与原生设置窗（双轨同核）；截屏零落盘；微信 PC 4.0 / 飞书永久禁 UIA；严禁强杀在线 MCP 会话（使用 `.\scripts\build-rs.ps1 -Offline` 无损热替换）。
 
-## 2. 本轮交付与后续验收
+</details>
+
+## 2. 正式基线与历史验收
+
+### 运行时模型目录（正式版，2026-12-22）
+
+- [x] 按 [models.json 1.0.0](model-catalog-schema.md) 加载本地文件与可选订阅。独立版、模型设置、连接检查及 MCP 委派共用目录。内置 8 家 12 款兜底，移除原先单独生成豆包快照的步骤。
+- [x] 离线测试 134 通过、0 失败，跳过 1 项付费视觉测试。`scripts/build-rs.ps1 -Offline -CandidateOnly` 仅生成 `dist/bob-pilot-catalog-preview.exe`。隔离回环验证本地优先、匿名 GET、缓存命中、损坏回退、订阅来源隔离、慢请求 3.83 秒返回和 MCP 自检 28 工具通过。匿名订阅样本解析 13 家 29 款，未验证账号权限或付费推理。
+- [x] 思考档位候选版使用 `scripts/build-rs.ps1 -Offline -CandidateOnly -CandidateTag thinking` 生成 `dist/bob-pilot-thinking-preview.exe`。按供应商、模型和协议校验主备、探测、委派及界面预览。抽取公开目录 13 家 29 条线路，旧候选版可解析，新候选版匿名订阅曾超时回退，重试成功，缓存复读通过。27 条支持的线路共校验 111 个显式档位，另两条原生 Messages 只记录能力。Rust 离线测试 136 项通过，1 项付费测试跳过。MCP 28 工具自检通过。`node scripts/check-thinking-ui.cjs <models.json>` 在模拟 DOM 中检查了 275 次档位选择与参数预览，未进行付费推理或在线窗口替换。
+- [x] [视觉能力与目录刷新验证](evidence/2026-12-22-catalog-vision.md)已完成。新增独立候选版，验证 30 条公开线路、手动刷新、分组、未知状态与离线回退。当前测试脚本默认使用视觉候选版。
+- [x] 经确认通过 `scripts/build-rs.ps1 -Offline` 无损同步正式版。稳定安装、dist 与视觉候选版哈希一致。离线分发包包含 EXE 和独立目录快照。本机保留订阅，已刷新至 30 条。现有进程不强制重启。[正式分发验证](evidence/2026-12-22-catalog-vision.md#正式分发验证)
+
+### P8.3c 至 P9 首批
 
 - [x] **HUD** 统一原生编辑框与胶囊的物理像素边界、底色和透明度。重新唤起前同步绘制。菜单提示 Windows 实际保护的窗口数量，本机为 2/4。
 - [x] **P8.3c** 放大镜可选本机 WinRT OCR、中文包探测和流式进度。OpenAI、DeepSeek 在 `live` 档启用 SSE，工具参数收齐并验证后才进入执行阶段。
@@ -150,7 +172,7 @@
 
 - [x] Phase A 完成 HUD 控制台隔离、短组合键同批提交和按实际数量补偿、共享目标校验、正常退出收尾和最小 panic 日志。先通过 96 项测试及独立控制台对照。
 - [x] Phase B 完成前台礼让、独立暂停与停止、继续前只读对账和人工编辑保护。后台 CDP 不检查本地用户空闲时间。完成等待接力、提示与可选倒计时。最终 106 项测试、12 组回归通过，28 个 MCP 工具。
-- [ ] 用户实机终验。核对工作簿网格暴露能力、跨屏及权限切换、语音纠偏、提示和快捷键冲突。不可读的画布表格暂停后保守停写。未确认现场事故的实际组合键，未调用外部付费服务，未推送。
+- [ ] 用户实机终验。核对工作簿网格暴露能力、跨屏及权限切换、语音纠偏、提示和快捷键冲突。不可读的画布表格暂停后保守停写。该阶段未确认现场事故的实际组合键。
 
 ### P11 协议、视觉校正、浏览器硬约束与回复卡收口（BP-D-023）
 
@@ -163,11 +185,27 @@
 - [x] 全量离线单测 **125/125**、固定回归 **12/12 组**、`mcp --self-test`（28 工具）、`doctor` 与 `hud` 冒烟全部通过；`dist\bob-pilot.exe` 与安装版热同步一致（`2.52 MB`，SHA-256 `C6349BD5E0F236182E96A41165450D97DDA21930A18D9440B38CF2170F72B5BB`）。
 - [ ] 用户实机终验：`gpt-6.1-terra` / `gpt-6.2-sol` 线上 Responses 连续工具调用与回复卡不同 DPI 观感。
 
-## 3. 立即体验
+<a id="preview"></a>
+## 3. 候选版验证
+
+在仓库根目录执行。离线构建要求本机已缓存依赖。候选构建只生成单独命名的文件，跳过稳定路径同步。使用独立状态目录运行隔离检查，避免修改常用配置。
 
 ```powershell
-# 在仓库根目录执行
-.\scripts\build-rs.ps1 -Offline   # 编译/同步 Rust 单二进制到 dist\bob-pilot.exe
-.\scripts\launch-hud-rs.ps1       # 启动纯 Rust 悬浮球 HUD（优先读取 dist\bob-pilot.exe）
-.\dist\bob-pilot.exe console      # 打开原生 WebView2 高级设置窗口
+cargo test --manifest-path rust/Cargo.toml --offline
+.\scripts\regression-rs.ps1
+.\scripts\build-rs.ps1 -Offline -CandidateOnly -CandidateTag p13b
+$exe = '.\dist\bob-pilot-p13b-preview.exe'
+$before = $env:BOB_PILOT_STATE_DIR
+try {
+    $env:BOB_PILOT_STATE_DIR = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
+    & $exe guide
+    & $exe capabilities --json
+    & $exe doctor
+    & $exe mcp --self-test
+    & $exe hud --smoke-exit-ms 400
+} finally {
+    $env:BOB_PILOT_STATE_DIR = $before
+}
 ```
+
+正式同步、在线付费验证和真实前台操作须另行授权。原有 HUD 和 MCP 进程无需为源码同步退出。

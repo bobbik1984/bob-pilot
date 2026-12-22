@@ -359,12 +359,11 @@ fn paid_native_vision() {
                 continue;
             }
             if comparison {
-                if !matches!(
+                if id != provider_preset("doubao").0 && !matches!(
                     id,
                     "deepseek-flash"
                         | "qwen3.6-plus"
                         | "qwen3.8-flash"
-                        | ARK_TURBO
                         | "kimi-k3.1-pro-highspeed"
                         | "gemini-helium"
                         | "gemini-4-neon"
@@ -376,11 +375,10 @@ fn paid_native_vision() {
                     continue;
                 }
             } else if model["vision"] != true
-                || !matches!(
+                || id != provider_preset("doubao").0 && !matches!(
                     id,
                     "deepseek-flash"
                         | "qwen3.6-plus"
-                        | ARK_TURBO
                         | "kimi-k3.1-pro-highspeed"
                         | "gemini-helium"
                         | "gpt-6.1-terra"

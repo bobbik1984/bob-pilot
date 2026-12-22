@@ -2,19 +2,17 @@
 //! Verified 2026-12-21: `gpt-6.1-terra` and `gpt-6.2-sol` require `/v1/responses`
 //! when combining images and tool calls (Chat Completions returns HTTP 400).
 
-use super::{preview_thinking_params, BrainConfig};
+use super::{Catalog, BrainConfig};
 use serde_json::{json, Map, Value};
 
 /// Returns true when the configured route should use OpenAI's `/responses` endpoint.
 pub(crate) fn uses_responses_api(cfg: &BrainConfig) -> bool {
-    if cfg.provider != "openai" {
-        return false;
-    }
-    let b = cfg.base_url.trim_end_matches('/').to_ascii_lowercase();
-    if b.ends_with("/chat/completions") {
-        return false;
-    }
-    cfg.model.trim().to_ascii_lowercase().starts_with("gpt-6")
+    route(&cfg.catalog, &cfg.provider, &cfg.model, &cfg.base_url)
+}
+
+pub(super) fn route(cat:&Catalog, pid:&str, id:&str, url:&str)->bool {
+    let b=url.trim_end_matches('/').to_ascii_lowercase();
+    !b.ends_with("/chat/completions") && (b.ends_with("/responses") || cat.responses(pid,id))
 }
 
 /// Resolves the Responses API endpoint URL from a configured OpenAI base URL.
@@ -164,9 +162,8 @@ pub(crate) fn build_responses_payload(
         }
     }
 
-    let thinking = preview_thinking_params(&cfg.provider, &cfg.model, &cfg.thinking_level);
-    if let Some(effort) = thinking.get("reasoning_effort").and_then(|v| v.as_str()) {
-        obj.insert("reasoning".to_string(), json!({ "effort": effort }));
+    if let Value::Object(extra)=cfg.catalog.fields(&cfg.provider,&cfg.model,&cfg.thinking_level,true) {
+        obj.extend(extra);
     }
     if let Some(max_tok) = max_output_tokens {
         obj.insert("max_output_tokens".to_string(), json!(max_tok));
@@ -298,6 +295,7 @@ mod tests {
 
     fn test_cfg(provider: &str, model: &str, base_url: &str, thinking: &str) -> BrainConfig {
         BrainConfig {
+            catalog: crate::model_catalog::Catalog::builtin(),
             provider: provider.into(),
             model: model.into(),
             base_url: base_url.into(),

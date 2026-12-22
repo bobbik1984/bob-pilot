@@ -693,11 +693,6 @@ pub fn capture_rect_rgb(left: i32, top: i32, width: i32, height: i32) -> Result<
 }
 
 #[cfg(windows)]
-pub fn show_tutor_overlay(left: i32, top: i32, right: i32, bottom: i32, duration_ms: u64) {
-    spawn_layered_ring(left, top, right, bottom, duration_ms, false);
-}
-
-#[cfg(windows)]
 pub fn spawn_click_halo(px: i32, py: i32) {
     spawn_layered_ring(px - 24, py - 24, px + 24, py + 24, 150, true);
 }

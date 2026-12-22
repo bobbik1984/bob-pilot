@@ -4,36 +4,32 @@
 >
 > Pure-Rust single-binary (`bob-pilot.exe`, zero Python/Node/OpenCV/Playwright runtime dependencies) with Structure-first (`CDP` / `UIA` / `TSV`), pixel-on-demand (`zoom_crop`), deterministic human gates, native WebView2 settings window, and **28-tool** stdio Desktop MCP Server.
 
+## 当前源码与正式版
+
+当前源码为 **P13b 候选**。正式分发基线已支持[运行时模型目录](docs/model-catalog-schema.md)。候选增加 Agent 自助维护目录、[单步指引与指向问答](docs/FEATURES.md#p12)、[按住说话、任务纠偏与连接复用](docs/FEATURES.md#p13)。语音自动模式优先 GPT，未配置时再查 Gemini。转写独立于主力模型，使用云端服务可能计费。网络超时及真实麦克风等项目仍待验收。
+
+## Agent First 候选版
+
+只拿到一个 EXE 时，先运行 `--help`、`guide`、`constitution` 和 `capabilities --json`。宿主用自己的搜索能力核实模型，按 `catalog guide`、`catalog schema` 与 `catalog example` 生成一条记录。无需预装规则文件或下载全部模型。MCP 仍有 28 个工具，另提供 6 份只读资源。详见 [AF-01 操作与撤销](docs/model-catalog-schema.md#af-01) 和[验证记录](docs/evidence/2026-12-22-af01.md)。此功能尚未合入正式分发文件。
+
 ## 定位
 
-- **独立版（桌面悬浮球 HUD + 原生设置窗口）**：开箱即用的纯黑白灰斐波那契原子球桌宠（亚像素抗锯齿胶囊 + 原生语音输入）与无边框 `960×840` 原生 WebView2「高级设置」窗口（内置 8 家主流服务商与 21 个视觉/结构化模型矩阵）。
+- **独立版（桌面悬浮球 HUD + 原生设置窗口）**：开箱即用的纯黑白灰斐波那契原子球桌宠（亚像素抗锯齿胶囊 + 原生语音输入）与无边框 `960×840` 原生 WebView2「高级设置」窗口（通过 [models.json](docs/model-catalog-schema.md) 读取本地或订阅模型，支持离线兜底）。
 - **Agent 引用版（标准 stdio MCP Server）**：同一单二进制提供 `bob-pilot.exe mcp`（**28 工具**，无公网端口、无需配对码），可直接供 Antigravity、Codex CLI、Claude Code、Cursor、DeepSeek Harness 等自主接入调用。
 - **生态延伸**：遵循 Bob `GENOME` 软骨协议，独立演进并保留未来挂载至 Bob `1` / `X` 与 Even Realities G2 智能眼镜 HUD 的能力。
 
 ## 快速开始（纯 Rust 单二进制主力版）
 
-在仓库根目录执行（PowerShell）：
+从当前源码试用，请按[候选版步骤](docs/CURRENT_STAGE.md#preview)单独构建。候选与正式版默认共享用户配置，隔离验证时请使用独立状态目录。常规构建会同步安装路径。
+
+已有正式版 EXE 时，在文件所在目录执行以下 PowerShell 命令。只有决定安装或更新稳定路径时才执行 `init`。
 
 ```powershell
-# 0. 编译并无损热同步单二进制到 dist\ 与 %LOCALAPPDATA%\bob-pilot\bin\（不会中断在线 MCP 会话）
-.\scripts\build-rs.ps1 -Offline
-
-# 1. 新电脑一键幂等初始化（安装稳定路径 + 生成 AGENTS.md / SKILL.md + 自检）
-& "$env:LOCALAPPDATA\bob-pilot\bin\bob-pilot.exe" init
-
-# 2. 启动独立桌面悬浮球 HUD（右键 →「高级设置与模型…」打开无边框设置窗）
-.\scripts\launch-hud-rs.ps1
-
-# 3. 单独打开「高级设置」窗口（管理 8 家模型密钥、思考深度、权限与用量）
-& "$env:LOCALAPPDATA\bob-pilot\bin\bob-pilot.exe" console
-
-# 4. 让任意 AI Agent 自主读取接入契约并完成 MCP 配置
-& "$env:LOCALAPPDATA\bob-pilot\bin\bob-pilot.exe" connect --json
-
-# 5. 运行 MCP 自检与 Rust 全量单元测试
-& "$env:LOCALAPPDATA\bob-pilot\bin\bob-pilot.exe" mcp --self-test
-cargo test --manifest-path .\rust\Cargo.toml --offline
-.\scripts\regression-rs.ps1
+.\bob-pilot.exe doctor
+.\bob-pilot.exe mcp --self-test
+.\bob-pilot.exe connect --json
+.\bob-pilot.exe hud
+.\bob-pilot.exe console
 ```
 
 在 HUD 输入 `/recipe list` 或运行 `bob-pilot.exe recipe list` 可以查看本地网页配方。使用方法、批任务续做、WinRT OCR 与实时模式见[功能说明](docs/FEATURES.md)。本机测试范围及限制见[验收记录](docs/evidence/2026-12-21-p8-followup-verification.md)。

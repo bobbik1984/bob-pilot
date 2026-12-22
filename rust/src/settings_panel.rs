@@ -6,6 +6,8 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PanelCommand {
     ResumePaused,
+    AskPoint,
+    AskRegion,
     OpenAdvancedConsole,
     SetControlMode(String),
     SetWechatMode(String),
@@ -142,6 +144,8 @@ pub struct MenuLayout {
     pub toggle_stealth: PanelRect,
     pub toggle_theme: PanelRect,
     pub div2_y: i32,
+    pub row_point: PanelRect,
+    pub row_region: PanelRect,
     pub row_advanced: PanelRect,
     pub row_edge: PanelRect,
     pub row_copy: PanelRect,
@@ -211,9 +215,13 @@ pub fn compute_menu_layout(scale: f32, paused_task_present: bool) -> MenuLayout 
     let div2_y = y;
     y += s(7.0);
 
-    let act_h = s(32.0);
+    let act_h = s(29.0);
     let row_advanced = PanelRect::new(pad, y, inner_w, act_h);
     y = row_advanced.bottom() + s(1.0);
+    let half = (inner_w - s(4.0)) / 2;
+    let row_point = PanelRect::new(pad, y, half, act_h);
+    let row_region = PanelRect::new(pad + inner_w - half, y, half, act_h);
+    y = row_point.bottom() + s(1.0);
     let row_edge = PanelRect::new(pad, y, inner_w, act_h);
     y = row_edge.bottom() + s(1.0);
     let row_copy = PanelRect::new(pad, y, inner_w, act_h);
@@ -247,6 +255,7 @@ pub fn compute_menu_layout(scale: f32, paused_task_present: bool) -> MenuLayout 
         toggle_stealth,
         toggle_theme,
         div2_y,
+        row_point, row_region,
         row_advanced,
         row_edge,
         row_copy,
@@ -269,6 +278,8 @@ pub fn hover_zone_id(layout: &MenuLayout, px: i32, py: i32) -> u16 {
     if layout.toggle_pin.contains(px, py) { return 30; }
     if layout.toggle_stealth.contains(px, py) { return 31; }
     if layout.toggle_theme.contains(px, py) { return 32; }
+    if layout.row_point.contains(px, py) { return 44; }
+    if layout.row_region.contains(px, py) { return 45; }
     if layout.row_advanced.contains(px, py) { return 40; }
     if layout.row_edge.contains(px, py) { return 41; }
     if layout.row_copy.contains(px, py) { return 42; }
@@ -470,7 +481,7 @@ pub fn render_menu_bgra(buf: &mut [u8], layout: &MenuLayout, st: &MenuRenderStat
         if adv_hov { pal.accent } else { pal.accent_soft },
         1.0,
     );
-    for rect in [layout.row_edge, layout.row_copy, layout.row_clear] {
+    for rect in [layout.row_point,layout.row_region,layout.row_edge, layout.row_copy, layout.row_clear] {
         if rect.contains(st.hover_x, st.hover_y) {
             fill_round_rect_bgra(buf, bw, bh, rect, r_sm, pal.surface2, 1.0);
         }
@@ -487,7 +498,7 @@ pub fn render_menu_bgra(buf: &mut [u8], layout: &MenuLayout, st: &MenuRenderStat
 #[cfg(windows)]
 mod win32_menu {
     use super::*;
-    use crate::brain::load_console_brain_state;
+    use crate::brain::BrainConfig;
     use std::cell::RefCell;
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
@@ -667,6 +678,8 @@ mod win32_menu {
                     32 => { emit(PanelCommand::ToggleTheme); close_panel(); }
                     41 => { emit(PanelCommand::OpenWorkEdge); close_panel(); }
                     42 => { emit(PanelCommand::CopyAgentConnect); close_panel(); }
+                    44 => { emit(PanelCommand::AskPoint); close_panel(); }
+                    45 => { emit(PanelCommand::AskRegion); close_panel(); }
                     43 => { emit(PanelCommand::ClearHistory); close_panel(); }
                     50 => { emit(PanelCommand::ToggleKillSwitch); close_panel(); }
                     51 => { emit(PanelCommand::Quit); close_panel(); }
@@ -793,6 +806,8 @@ mod win32_menu {
                         );
 
                         for (r, lbl) in [
+                            (m.layout.row_point, if m.english { "Ask at point" } else { "指向提问" }),
+                            (m.layout.row_region, if m.english { "Ask region" } else { "框选提问" }),
                             (m.layout.row_edge, "打开专用工作浏览器"),
                             (m.layout.row_copy, "复制给其他 AI 接入"),
                             (m.layout.row_clear, "清空当前对话"),
@@ -825,19 +840,18 @@ mod win32_menu {
             close_panel();
             return;
         }
-        let st = load_console_brain_state(&snap.state_root);
-        let model = st["model"].as_str().unwrap_or("deepseek-flash");
-        let tl = match st["thinking_level"].as_str().unwrap_or("off") {
+        let (model, thinking, has_key) = BrainConfig::menu_summary(&snap.state_root);
+        let tl = match thinking.as_str() {
             "off" => "关思考",
             "minimal" => "极简",
             "low" => "轻思考",
             "medium" => "适中",
             "high" => "深思考",
             "xhigh" => "极致",
-            "auto" => "自动",
+            "auto" => "厂商默认",
+            "on" => "开启",
             other => other,
         };
-        let has_key = st["has_key"].as_bool().unwrap_or(false);
         let model_label = format!("{model} · {tl}");
         let layout = compute_menu_layout(snap.scale, snap.paused_task_present);
 
@@ -935,7 +949,9 @@ mod tests {
         assert_eq!(l.width, 256);
         assert!(l.height < 520, "menu should stay sleek & compact, got {}", l.height);
         assert!(l.header_card.bottom() < l.resume_btn.unwrap().y + 1);
-        assert!(l.row_advanced.bottom() <= l.row_edge.y);
+        assert!(l.row_advanced.bottom() <= l.row_point.y && l.row_region.bottom() <= l.row_edge.y);
+        assert_eq!(hover_zone_id(&l,l.row_point.x+4,l.row_point.y+4),44);
+        assert_eq!(hover_zone_id(&l,l.row_region.x+4,l.row_region.y+4),45);
         assert!(l.btn_kill.right() < l.btn_quit.x);
     }
 

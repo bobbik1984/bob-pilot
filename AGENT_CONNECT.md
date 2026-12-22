@@ -2,6 +2,10 @@
 
 > Any AI host (Antigravity, Codex CLI, Claude Code, Cursor, DeepSeek Harness, etc.) can integrate BobPilot autonomously by reading its self-describing contract directly from the binary. No network port, no pairing token, and no Python/Node/Playwright runtime are required.
 
+## Check the available version first
+
+Run `bob-pilot.exe --help` before installation. The P13b candidate also exposes `guide`, `constitution`, `capabilities --json` and six read-only MCP resources. For a model change, follow the [single-entry workflow](docs/model-catalog-schema.md#af-01). A model listing grants no permission to send screenshots or call a paid service. Use a separate state directory for isolated checks. Skip `init` and `install` when evaluating a candidate.
+
 ## 1. Locate or Bootstrap the Stable Binary
 
 The canonical per-user installation path on Windows is:

@@ -1037,10 +1037,12 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
     const ID_EDIT_INPUT: isize = 1001;
 
     enum HudUiEvent {
+        PointReady { token: Arc<AtomicBool>, result: Result<crate::guidance::Question, &'static str> },
         Progress { seq: u64, text: String },
         Finished { seq: u64, reply: AgentReply, updated_hist: Vec<(String, String)> },
         VoiceLevel { session: Arc<AtomicBool>, level: u8, heard: bool },
         VoiceTranscribing { session: Arc<AtomicBool> },
+        VoicePartial { session: Arc<AtomicBool>, text: String },
         VoiceTranscript { session: Arc<AtomicBool>, text: String },
         VoiceError { session: Arc<AtomicBool>, message: String },
     }
@@ -1083,6 +1085,15 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         lang: String,
         voice_level: u8,
         voice_heard: bool,
+        voice_preview: String,
+        voice_press: Option<(Option<u8>,Instant,Arc<AtomicBool>)>,
+        voice_point: bool,
+        voice_hold_task: bool,
+        voice_was_working: bool,
+        voice_shortcut: bool,
+        deferred_question: Option<String>,
+        push_key: Option<u8>,
+        point_key: Option<u8>,
         is_recording: bool,
         is_transcribing: bool,
         voice_stop_flag: Option<Arc<AtomicBool>>,
@@ -1116,6 +1127,9 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         working_text: String,
         last_reply_text: String,
         current_prompt: String,
+        selecting: Option<Arc<AtomicBool>>,
+        pending_question: Option<crate::guidance::Question>,
+        answering: bool,
         session: Arc<crate::hitl::Session>,
         paused_task_prompt: Option<String>,
         checkpoint: Option<crate::checkpoint::Checkpoint>,
@@ -1695,7 +1709,97 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
 
     unsafe fn apply_reply_region(_reply_hwnd: HWND, _reply_w: i32, _reply_h: i32, _scale: f32) {}
 
+    // Tap the mic for endpointing, hold it or a registered key for manual release.
+    unsafe fn start_voice(key: Option<u8>, point: bool) {
+        let Some((root,orb,q,pill,host,edit,stop,cancel,hold))=HUD_STATE.with(|c|{
+            let mut b=c.try_borrow_mut().ok()?;
+            let st=b.as_mut()?;
+            if st.is_recording || st.is_transcribing || st.deferred_question.is_some() || st.answering || st.ks.is_triggered()
+                || GetWindowTextLengthW(st.edit_hwnd)>0 || (st.selecting.is_some() && !point) {return None;}
+            let stop=Arc::new(AtomicBool::new(false));
+            let cancel=Arc::new(AtomicBool::new(false));
+            let hold=Arc::new(AtomicBool::new(true));
+            st.voice_stop_flag=Some(stop.clone());
+            st.voice_cancel_flag=Some(cancel.clone());
+            st.voice_press=Some((key,Instant::now(),hold.clone()));
+            st.voice_preview.clear();
+            st.voice_hold_task=false;
+            st.voice_point=point||st.pending_question.is_some();
+            st.voice_was_working=st.is_working;
+            st.voice_shortcut=key.is_some();
+            st.voice_heard=false;
+            st.voice_level=0;
+            st.is_recording=true;
+            st.input_visible=true;
+            Some((st.state_root.clone(),st.orb_hwnd as isize,st.event_queue.clone(),st.input_hwnd,st.edit_host_hwnd,st.edit_hwnd,stop,cancel,hold))
+        }) else{return};
+        let pref=load_prefs(&root).voice_route;
+        let system=matches!(pref.as_str(),"auto"|"batch") &&
+            crate::speech::Route::select(&root,&pref).is_none() &&
+            matches!(crate::brain::resolve_voice_backend(&root),crate::brain::VoiceBackend::SystemDictation);
+        if system && !point && key.is_none() {
+            HUD_STATE.with(|c|{if let Ok(mut b)=c.try_borrow_mut(){if let Some(st)=b.as_mut(){cancel_voice(st)}}});
+            show_focused_input(pill,host,edit);
+            let host=host as isize;
+            std::thread::spawn(move||{
+                let lock=crate::safety::DesktopWriterLock::new(&root);
+                let Ok(_guard)=lock.try_acquire("hud_dictation") else{return};
+                let _=crate::win32_desktop::start_dictation(host,&KillSwitch::new(&root));
+            });
+            return;
+        }
+        // Never move keyboard focus on a hold shortcut, particularly during a correction.
+        ShowWindow(orb as HWND,SW_SHOWNOACTIVATE);
+        ShowWindow(pill,SW_SHOWNOACTIVATE);
+        ShowWindow(host,SW_SHOWNOACTIVATE);
+        repaint_voice();
+        std::thread::spawn(move||{
+            let post=move |ev|{
+                if let Ok(mut guard)=q.lock(){guard.push_back(ev)}
+                PostMessageW(orb as HWND,WM_HUD_EVENT,0,0);
+            };
+            let preview=post.clone();
+            let tag=cancel.clone();
+            let response=if system {Err("voice_unconfigured".to_owned())} else {
+                crate::speech::listen(&root,&stop,&cancel,&hold,
+                    |level,heard|post(HudUiEvent::VoiceLevel{session:cancel.clone(),level,heard}),
+                    move|text|preview(HudUiEvent::VoicePartial{session:tag.clone(),text}),
+                    ||post(HudUiEvent::VoiceTranscribing{session:cancel.clone()}))
+            };
+            post(match response{
+                Ok(text)=>HudUiEvent::VoiceTranscript{session:cancel,text},
+                Err(message)=>HudUiEvent::VoiceError{session:cancel,message},
+            });
+        });
+    }
+
+    fn poll_voice(st:&mut HudState,esc:bool,down:impl Fn(u8)->bool) {
+        if !st.is_recording && !st.is_transcribing {return}
+        if esc || st.is_stopped {
+            if st.voice_point {discard_selection(st)}
+            cancel_voice(st);
+            return
+        }
+        if !st.is_recording {return}
+        if let Some((key,since,hold))=&st.voice_press {
+            if !down(key.unwrap_or(1)) {
+                if !crate::speech::release_sends(key.is_some(),since.elapsed().as_millis()){
+                    hold.store(false,Ordering::Release);
+                } else if let Some(stop)=&st.voice_stop_flag{
+                    stop.store(true,Ordering::Release);
+                    st.is_recording=false;
+                    st.is_transcribing=true;
+                }
+                st.voice_press=None;
+            }
+        }
+    }
+
     fn cancel_voice(st: &mut HudState) {
+        st.voice_preview.clear();
+        st.voice_press=None;
+        st.deferred_question=None;
+        st.voice_point=false;
         if let Some(vc) = st.voice_cancel_flag.take() {
             vc.store(true, Ordering::Release);
         }
@@ -1717,7 +1821,58 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         });
     }
 
+    fn discard_selection(st: &mut HudState) {
+        if let Some(token) = st.selecting.take() { token.store(true, Ordering::Release); }
+        st.pending_question = None;
+        st.deferred_question=None;
+    }
+
+    // Hotkey 3 freezes immediately. Hotkey 4 selects a rectangle. Menu 5 waits for a click.
+    unsafe fn begin_ask(kind: usize) {
+        let Some((token, queue, orb, ks)) = HUD_STATE.with(|cell| {
+            let mut b = cell.try_borrow_mut().ok()?;
+            let st = b.as_mut()?;
+            if st.is_working || st.paused_task_prompt.is_some() || st.is_recording
+                || st.is_transcribing || st.ks.is_triggered() || GetWindowTextLengthW(st.edit_hwnd)>0 {
+                return None;
+            }
+            discard_selection(st);
+            st.voice_point=false;
+            let token = Arc::new(AtomicBool::new(false));
+            st.selecting = Some(token.clone());
+            Some((token, st.event_queue.clone(), st.orb_hwnd as isize, st.ks.clone()))
+        }) else {
+            windows_sys::Win32::UI::WindowsAndMessaging::FlashWindow(
+                HUD_STATE.with(|c|c.try_borrow().ok()?.as_ref().map(|s|s.orb_hwnd)).unwrap_or(std::ptr::null_mut()), 1);
+            return;
+        };
+        crate::guidance::dismiss();
+        let instant = matches!(kind,3|6).then(|| crate::guidance::pointer()
+            .and_then(|p| crate::guidance::freeze(p, None, &ks.input_gate())));
+        if kind==6 && matches!(&instant,Some(Ok(_))) {
+            if let Some(key)=HUD_STATE.with(|c|c.try_borrow().ok()?.as_ref()?.point_key) {
+                start_voice(Some(key),true);
+            }
+        }
+        std::thread::spawn(move || {
+            let result = instant.unwrap_or_else(|| {
+                crate::guidance::pick(kind == 4, &token, &ks).and_then(|(p,r)| {
+                    if token.load(Ordering::Acquire) || ks.is_triggered() { return Err("cancelled"); }
+                    crate::guidance::freeze(p, r, &ks.input_gate())
+                })
+            }).and_then(|f| crate::guidance::prepare(f, &ks.input_gate()));
+            if token.load(Ordering::Acquire) {return;}
+            if let Ok(mut q) = queue.lock() {
+                q.push_back(HudUiEvent::PointReady { token, result });
+            }
+            PostMessageW(orb as HWND, WM_HUD_EVENT, 0, 0);
+        });
+    }
+
     fn stop_task(st: &mut HudState) {
+        crate::guidance::dismiss();
+        discard_selection(st);
+        st.answering = false;
         st.session.stop();
         st.request_seq = st.request_seq.wrapping_add(1);
         if let Some(flag) = st.cancel_flag.take() {
@@ -1735,6 +1890,11 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
     }
 
     fn pause_task(st: &mut HudState) {
+        crate::guidance::dismiss();
+        if st.answering || st.pending_question.is_some() || st.selecting.is_some() {
+            stop_task(st);
+            return;
+        }
         if !st.is_working {
             return;
         }
@@ -1842,6 +2002,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 root: std::path::PathBuf,
                 orb_h_raw: isize,
                 session: Arc<crate::hitl::Session>,
+                question: Option<crate::guidance::Question>,
                 checkpoint: Option<crate::checkpoint::Checkpoint>,
                 hist_arc: Arc<Mutex<Vec<(String, String)>>>,
                 q_arc: Arc<Mutex<VecDeque<HudUiEvent>>>,
@@ -1853,6 +2014,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         let mode = HUD_STATE.with(|cell| {
             let mut b = cell.try_borrow_mut().ok()?;
             let st = b.as_mut()?;
+            if st.selecting.is_some() || st.answering || (resume && (st.pending_question.is_some() || st.is_recording || st.is_transcribing)) { return None; }
             // A typed correction or explicit resume supersedes an earlier voice request.
             cancel_voice(st);
             // Live mid-task steering: if a task is already running, feed the user's hint
@@ -1895,7 +2057,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             let cancel = Arc::new(AtomicBool::new(false));
             st.cancel_flag = Some(cancel.clone());
             st.is_working = true;
-            st.current_prompt = trimmed.clone();
+            st.answering = st.pending_question.is_some();
+            st.current_prompt = if st.answering { String::new() } else { trimmed.clone() };
             st.paused_task_prompt = None;
             st.working_text = "正在思考下一步…".to_string();
             Some(SubmitMode::Spawn {
@@ -1904,6 +2067,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 root: st.state_root.clone(),
                 orb_h_raw: st.orb_hwnd as isize,
                 session: st.session.clone(),
+                question: st.pending_question.take(),
                 checkpoint: st.checkpoint.take().filter(|_| resume),
                 hist_arc: st.history.clone(),
                 q_arc: st.event_queue.clone(),
@@ -1927,6 +2091,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 orb_h_raw,
                 session,
                 checkpoint,
+                question,
                 hist_arc,
                 q_arc,
                 steer_arc,
@@ -1966,7 +2131,9 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                             r
                         }
                         Ok(diff) => {
-                            if let Some(cp) = checkpoint {
+                            if let Some(q) = question {
+                                crate::brain::delegate::point(&root, q, &trimmed, &cancel, &transport)
+                            } else if let Some(cp) = checkpoint {
                                 crate::brain::resume_batch(&root, cp, &cancel, &mut local_hist)
                             } else {
                                 let goal = if resume {
@@ -2121,8 +2288,20 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             let cue = if st.is_recording || st.is_transcribing {
                 let level = ["·", "▂", "▂▄", "▂▄▆", "▂▄▆█"][st.voice_level.min(4) as usize];
                 let hint = crate::voice::cue(&st.lang, st.is_transcribing, st.voice_heard);
-                voice_hint = if st.is_recording { format!("{level} {hint}") } else { hint.into() };
+                let hint = if st.voice_press.is_some() && st.is_recording {
+                    if st.lang.starts_with("en") {"Release to send · Esc cancels"} else {"松开发送 · Esc 取消"}
+                } else { hint };
+                voice_hint = if !st.voice_preview.is_empty(){
+                    let start=st.voice_preview.chars().count().saturating_sub(22);
+                    format!("{level} {}",st.voice_preview.chars().skip(start).collect::<String>())
+                } else if st.is_recording { format!("{level} {hint}") } else { hint.into() };
                 voice_hint.as_str()
+            } else if st.pending_question.is_some() || st.selecting.is_some() || st.answering {
+                let en = st.lang.starts_with("en");
+                if st.answering { if en { "Answering…" } else { "正在解答局部问题…" } }
+                else if st.selecting.is_some() { if en { "Checking region…" } else { "正在检查选区…" } }
+                else if st.pending_question.as_ref().is_some_and(|q|q.expired()) { if en { "Expired · Esc to clear" } else { "选区过期 · Esc 清除" } }
+                else if en { "Ask about crop · Esc cancels" } else { "局部提问 · Esc 取消" }
             } else if st.is_working {
                 if st.working_text.is_empty() {
                     "运行中 · 直接输入可随时纠偏…"
@@ -2190,13 +2369,20 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     return 0;
                 }
                 if wparam == 0x1B {
+                    let mut clear_question = false;
                     let hide_reply = HUD_STATE.with(|cell| {
                         let mut hide = None;
                         if let Ok(mut b) = cell.try_borrow_mut() {
                             if let Some(st) = b.as_mut() {
                                 if st.is_recording || st.is_transcribing {
+                                    if st.voice_point {discard_selection(st);clear_question=true;}
                                     cancel_voice(st);
                                     InvalidateRect(st.edit_hwnd, std::ptr::null(), 1);
+                                } else if st.pending_question.is_some() || st.selecting.is_some() {
+                                    discard_selection(st);
+                                    clear_question = true;
+                                    st.reply_visible = false;
+                                    hide = Some(st.reply_hwnd);
                                 } else if st.is_working || st.paused_task_prompt.is_some() {
                                     stop_task(st);
                                 } else if st.reply_visible {
@@ -2207,6 +2393,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                         }
                         hide
                     });
+                    if clear_question { SetWindowTextW(hwnd, wide("").as_ptr()); }
+                    crate::guidance::dismiss();
                     repaint_voice();
                     if let Some(rp) = hide_reply {
                         ShowWindow(rp, SW_HIDE);
@@ -2322,7 +2510,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     CancelWork(Arc<AtomicBool>),
                     StopVoice(Arc<AtomicBool>),
                     CancelVoice,
-                    StartVoice { root: std::path::PathBuf, orb_raw: isize, q: Arc<Mutex<VecDeque<HudUiEvent>>>, edit_h: HWND, input_h: HWND },
+                    StartVoice,
                     None,
                 }
                 let act = HUD_STATE.with(|cell| {
@@ -2331,6 +2519,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     let bc = send_btn_circle(st.input_w, st.input_h, st.scale);
                     let mc = mic_btn_circle(st.input_w, st.input_h, st.scale);
                     if pt_in_circle(x as f32, y as f32, mc) {
+                        if st.selecting.is_some() || st.answering { return Some(InputClick::None); }
                         use crate::voice::MicAction;
                         match crate::voice::mic_action(st.is_recording, st.voice_heard, st.is_transcribing) {
                             MicAction::Cancel => {
@@ -2345,13 +2534,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                             }
                             MicAction::Start => {}
                         }
-                        return Some(InputClick::StartVoice {
-                            root: st.state_root.clone(),
-                            orb_raw: st.orb_hwnd as isize,
-                            q: st.event_queue.clone(),
-                            edit_h: st.edit_hwnd,
-                            input_h: st.input_hwnd,
-                        });
+                        return Some(InputClick::StartVoice);
                     }
                     if pt_in_circle(x as f32, y as f32, bc) {
                         let len = GetWindowTextLengthW(st.edit_hwnd);
@@ -2390,68 +2573,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                             sf.store(true, Ordering::Release);
                             repaint_voice();
                         }
-                        InputClick::StartVoice { root, orb_raw, q, edit_h, input_h } => {
-                            let host = windows_sys::Win32::UI::WindowsAndMessaging::GetParent(edit_h);
-                            show_focused_input(input_h, host, edit_h);
-                            match crate::brain::resolve_voice_backend(&root) {
-                                crate::brain::VoiceBackend::SystemDictation => {
-                                    // Zero-cost fallback: launch Windows built-in Win+H dictation directly into edit_hwnd.
-                                    let host = host as isize;
-                                    std::thread::spawn(move || {
-                                        let lock = crate::safety::DesktopWriterLock::new(&root);
-                                        let Ok(_guard) = lock.try_acquire("hud_dictation") else { return; };
-                                        let ks = KillSwitch::new(&root);
-                                        let _ = crate::win32_desktop::start_dictation(host, &ks);
-                                    });
-                                }
-                                _ => {
-                                    let sf = Arc::new(AtomicBool::new(false));
-                                    let cf = Arc::new(AtomicBool::new(false));
-                                    HUD_STATE.with(|c| {
-                                        if let Ok(mut b) = c.try_borrow_mut() {
-                                            if let Some(st) = b.as_mut() {
-                                                st.voice_level = 0;
-                                                st.voice_heard = false;
-                                                st.is_recording = true;
-                                                st.is_transcribing = false;
-                                                st.voice_stop_flag = Some(sf.clone());
-                                                st.voice_cancel_flag = Some(cf.clone());
-                                            }
-                                        }
-                                    });
-                                    repaint_voice();
-                                    std::thread::spawn(move || {
-                                        let report = |level, heard| {
-                                            if let Ok(mut guard) = q.lock() {
-                                                guard.push_back(HudUiEvent::VoiceLevel { session: cf.clone(), level, heard });
-                                            }
-                                            PostMessageW(orb_raw as HWND, WM_HUD_EVENT, 0, 0);
-                                        };
-                                        let ev = match crate::voice::record_voice_wav(&sf, &cf, 25, report) {
-                                            Ok(_) if cf.load(Ordering::Acquire) => return,
-                                            Ok(wav) => {
-                                                if let Ok(mut guard) = q.lock() {
-                                                    guard.push_back(HudUiEvent::VoiceTranscribing { session: cf.clone() });
-                                                }
-                                                PostMessageW(orb_raw as HWND, WM_HUD_EVENT, 0, 0);
-                                                if cf.load(Ordering::Acquire) { return; }
-                                                match crate::voice::transcribe_wav(&root, &wav) {
-                                                    Ok(text) => HudUiEvent::VoiceTranscript { session: cf.clone(), text },
-                                                    Err(e) => HudUiEvent::VoiceError { session: cf.clone(), message: e },
-                                                }
-                                            }
-                                            Err(e) => HudUiEvent::VoiceError { session: cf.clone(), message: e },
-                                        };
-                                        if let Ok(mut guard) = q.lock() {
-                                            guard.push_back(ev);
-                                        }
-                                        unsafe {
-                                            PostMessageW(orb_raw as HWND, WM_HUD_EVENT, 0, 0);
-                                        }
-                                    });
-                                }
-                            }
-                        }
+                        InputClick::StartVoice => start_voice(None,false),
                     }
                 }
                 0
@@ -2555,10 +2677,12 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
     }
 
     unsafe fn request_shutdown() {
+        crate::guidance::dismiss();
         crate::input_guard::INPUT.close();
         HUD_STATE.with(|cell| {
             if let Ok(mut b) = cell.try_borrow_mut() {
                 if let Some(st) = b.as_mut() {
+                    discard_selection(st);
                     st.session.stop();
                     if let Some(flag) = &st.cancel_flag {
                         flag.store(true, Ordering::SeqCst);
@@ -2640,6 +2764,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 let mut inv_input: Option<(HWND, HWND)> = None;
                 let mut finished: Option<ReplyFinished> = None;
                 let mut save_hist: Option<(std::path::PathBuf, Vec<(String, String)>)> = None;
+                let mut voice_draft = None;
+                let mut point_focus = None;
                 let mut voice_submit: Option<String> = None;
                 HUD_STATE.with(|cell| {
                     let Ok(mut state) = cell.try_borrow_mut() else {
@@ -2648,8 +2774,52 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     if let Some(st) = state.as_mut() {
                         for ev in events {
                             match ev {
+                                HudUiEvent::PointReady { token, result } => {
+                                    if !st.selecting.as_ref().is_some_and(|t|Arc::ptr_eq(t,&token)) {continue;}
+                                    st.selecting = None;
+                                    inv_input = Some((st.edit_hwnd,st.input_hwnd));
+                                    if st.ks.is_triggered() || st.is_working {cancel_voice(st); continue;}
+                                    if result.is_err() && st.voice_point {cancel_voice(st);}
+                                    let en = st.lang.starts_with("en");
+                                    let body = match result {
+                                        Ok(q) => {
+                                            let message = if en { "Only this crop will be sent on submit. Esc cancels." }
+                                                else { "提交问题时仅发送这张局部图。Esc 取消。" };
+                                            let body = format!("{}\n{}",q.note,message);
+                                            st.pending_question = Some(q);
+                                            st.input_visible = true;
+                                            if st.voice_point {
+                                                voice_submit=st.deferred_question.take();
+                                            } else {
+                                                point_focus = Some((st.input_hwnd,st.edit_host_hwnd,st.edit_hwnd));
+                                            }
+                                            body
+                                        }
+                                        Err("cancelled") => continue,
+                                        Err(reason) => {
+                                            let message = if en { "No image sent. Select a smaller, unobstructed, non-sensitive region." }
+                                                else { "未发送图片。请避开敏感信息与遮挡，重新选择小范围。" };
+                                            format!("{message} ({reason})")
+                                        }
+                                    };
+                                    st.last_reply_text = body.clone();
+                                    st.reply_scroll_y = 0;
+                                    st.reply_chrome_alpha = 0.0;
+                                    st.reply_fade_alpha = 236.0;
+                                    st.reply_auto_hide_secs = if st.pending_question.is_some(){90}else{8};
+                                    st.reply_shown_at = Some(Instant::now());
+                                    st.reply_visible = true;
+                                    finished = Some(ReplyFinished {reply_hwnd:st.reply_hwnd,font_ui:st.font_ui,
+                                        body,reply_w:st.reply_w,scale:st.scale,state_root:st.state_root.clone()});
+                                }
                                 HudUiEvent::VoiceLevel { session, level, heard } => {
                                     if st.is_recording && voice_session_current(st.voice_cancel_flag.as_ref(), &session) {
+                                        // A deliberate correction shortcut protects the running task
+                                        // at local speech onset, without waiting for a WAN round trip.
+                                        if heard && st.is_working && !st.voice_point && crate::speech::freeze_preview(st.voice_shortcut,"") {
+                                            pause_task(st);
+                                            st.voice_hold_task=true;
+                                        }
                                         st.voice_level = level;
                                         st.voice_heard = heard;
                                         inv_input = Some((st.edit_hwnd, st.input_hwnd));
@@ -2662,6 +2832,16 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                     st.voice_stop_flag = None;
                                     inv_input = Some((st.edit_hwnd, st.input_hwnd));
                                 }
+                                HudUiEvent::VoicePartial { session, text } => {
+                                    if !voice_session_current(st.voice_cancel_flag.as_ref(),&session) {continue;}
+                                    if st.is_working && !st.answering && !st.voice_point &&
+                                        crate::speech::freeze_preview(false,&text) {
+                                        pause_task(st);
+                                        st.voice_hold_task=true;
+                                    }
+                                    st.voice_preview=crate::state::sanitize_text(&text);
+                                    inv_input=Some((st.edit_hwnd,st.input_hwnd));
+                                }
                                 HudUiEvent::VoiceTranscript { session, text } => {
                                     if !voice_session_current(st.voice_cancel_flag.as_ref(), &session) { continue; }
                                     st.is_recording = false;
@@ -2669,10 +2849,36 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                     st.voice_stop_flag = None;
                                     st.voice_cancel_flag = None;
                                     inv_input = Some((st.edit_hwnd, st.input_hwnd));
-                                    if is_stop_phrase(&text) {
-                                        stop_task(st);
-                                    } else if !text.trim().is_empty() {
-                                        voice_submit = Some(text);
+                                    st.voice_press=None;
+                                    st.voice_preview.clear();
+                                    use crate::speech::{intent,Intent};
+                                    let command=intent(&text);
+                                    if st.ks.is_triggered() || text.trim().is_empty() {continue}
+                                    if st.voice_point {
+                                        // A missed or cancelled crop must never become a general task.
+                                        if st.pending_question.is_some(){voice_submit=Some(text)}
+                                        else if st.selecting.is_some(){st.deferred_question=Some(text)}
+                                    } else if crate::speech::ambiguous(&text) {
+                                        if st.is_working {pause_task(st)}
+                                        voice_draft=Some((st.edit_hwnd,text));
+                                    } else {
+                                        use crate::speech::{decide,Decision};
+                                        match decide(command,st.voice_hold_task,st.paused_task_prompt.is_some(),st.voice_was_working,st.is_working) {
+                                            Decision::Stop=>stop_task(st),
+                                            Decision::Hold=>{
+                                                if st.is_working {pause_task(st)}
+                                                if let Some(orig)=st.paused_task_prompt.as_mut(){
+                                                    st.working_text=if st.lang.starts_with("en") {"Paused · Confirm to resume"} else {"已暂停 · 确认后继续"}.into();
+                                                    if command!=Intent::Resume && !matches!(text.trim_matches(['。','！','!',' ']),"暂停"|"等一下"|"稍等"|"停一下"|"pause"){
+                                                        st.checkpoint=None;
+                                                        orig.push_str("\n");orig.push_str(&text);
+                                                    }
+                                                }
+                                            }
+                                            Decision::Resume=>voice_submit=Some("resume".into()),
+                                            Decision::Submit=>voice_submit=Some(text),
+                                            Decision::Discard=>{}
+                                        }
                                     }
                                 }
                                 HudUiEvent::VoiceError { session, message } => {
@@ -2682,6 +2888,9 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                     st.voice_stop_flag = None;
                                     st.voice_cancel_flag = None;
                                     inv_input = Some((st.edit_hwnd, st.input_hwnd));
+                                    st.voice_press=None;
+                                    st.voice_preview.clear();
+                                    if st.voice_point {discard_selection(st);}
                                     if message != "cancelled" {
                                         let message = crate::voice::user_error(&st.lang, &message);
                                         st.last_reply_text = message.clone();
@@ -2727,6 +2936,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                             ),
                                         )],
                                     ));
+                                    st.answering = false;
                                     st.is_working = false;
                                     st.working_text.clear();
                                     st.cancel_flag = None;
@@ -2784,6 +2994,13 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     paint_reply_card_now();
                     ShowWindow(f.reply_hwnd, SW_SHOWNOACTIVATE);
                 }
+                if let Some((edit,text))=voice_draft {
+                    if GetWindowTextLengthW(edit)==0 {SetWindowTextW(edit,wide(&text).as_ptr());}
+                }
+                if let Some((pill,host,edit)) = point_focus {
+                    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                    show_focused_input(pill,host,edit);
+                }
                 if let Some(vtxt) = voice_submit {
                     submit_prompt(vtxt);
                 }
@@ -2807,8 +3024,23 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 HUD_STATE.with(|cell| {
                     let Ok(mut state) = cell.try_borrow_mut() else { return; };
                     if let Some(st) = state.as_mut() {
+                        if st.is_recording || st.is_transcribing {
+                            let down=|key:u8|windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(key as i32)<0;
+                            let was=(st.is_recording,st.is_transcribing,st.voice_press.is_some());
+                            poll_voice(st,down(0x1b),down);
+                            if was!=(st.is_recording,st.is_transcribing,st.voice_press.is_some()) {
+                                repaint_pill=true;
+                                InvalidateRect(st.edit_hwnd,std::ptr::null(),1);
+                            }
+                        }
                         if wparam == TIMER_SYNC {
                             st.is_stopped = st.ks.is_triggered();
+                            if let Some(q)=st.pending_question.as_mut() {
+                                if (q.expired() || st.is_stopped) && !q.png.is_empty() {
+                                    q.png = Vec::new();
+                                    InvalidateRect(st.edit_hwnd,std::ptr::null(),1);
+                                }
+                            }
                             let esc=st.paused_task_prompt.is_some() && windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x1b)<0;
                             if esc || st.is_stopped && (st.is_working || st.paused_task_prompt.is_some()){stop_task(st)}
                             st.menu_open = is_panel_open();
@@ -2892,7 +3124,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                             }
 
                             if st.input_visible {
-                                let keep_input = st.pin_input || st.paused_task_prompt.is_some()
+                                let keep_input = st.pin_input || st.paused_task_prompt.is_some() || st.pending_question.is_some()
                                     || over_orb
                                     || over_close
                                     || gap_corridor
@@ -2915,6 +3147,10 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                 let hover_changed = next_send_hover != st.send_hovered || next_mic_hover != st.mic_hovered;
                                 st.input_active = next_active;
                                 st.send_hovered = next_send_hover;
+                                if next_mic_hover && !st.mic_hovered && !st.is_recording && !st.is_transcribing
+                                    && !st.answering && GetWindowTextLengthW(st.edit_hwnd)==0 {
+                                    crate::speech::prewarm(st.state_root.clone());
+                                }
                                 st.mic_hovered = next_mic_hover;
 
                                 if keep_input {
@@ -3058,6 +3294,15 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 1
             }
             WM_HOTKEY => {
+                if wparam==5 {
+                    if let Some(key)=HUD_STATE.with(|c|c.try_borrow().ok()?.as_ref()?.push_key){start_voice(Some(key),false);}
+                    return 0;
+                }
+                if wparam==6 {begin_ask(6);return 0;}
+                if matches!(wparam,3|4) {
+                    begin_ask(wparam);
+                    return 0;
+                }
                 if wparam == 2 {
                     if HUD_STATE.with(|c| {
                         c.try_borrow().is_ok_and(|b| {
@@ -3086,6 +3331,9 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                         let st = b.as_mut()?;
                         let vis = IsWindowVisible(st.orb_hwnd) != 0;
                         if vis {
+                            crate::guidance::dismiss();
+                            if st.selecting.is_some() { discard_selection(st); }
+                            if let Some(q)=st.pending_question.as_mut() { q.png=Vec::new(); }
                             Some(HotkeyAction::Hide {
                                 orb: st.orb_hwnd,
                                 input: st.input_hwnd,
@@ -3315,7 +3563,10 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                 submit_prompt("继续".into());
                             }
                         }
+                        PanelCommand::AskPoint => begin_ask(5),
+                        PanelCommand::AskRegion => begin_ask(4),
                         PanelCommand::SetControlMode(m) => {
+                            crate::guidance::dismiss();
                             set_pref("control_mode", &m);
                             HUD_STATE.with(|cell| {
                                 if let Ok(mut b) = cell.try_borrow_mut() {
@@ -3471,6 +3722,10 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             }
             WM_DESTROY => {
                 close_panel();
+                UnregisterHotKey(hwnd, 5);
+                UnregisterHotKey(hwnd, 6);
+                UnregisterHotKey(hwnd, 3);
+                UnregisterHotKey(hwnd, 4);
                 UnregisterHotKey(hwnd, 2);
                 UnregisterHotKey(hwnd, HOTKEY_TOGGLE);
                 HUD_STATE.with(|cell| {
@@ -3711,6 +3966,11 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             lang: prefs.lang.clone(),
             voice_level: 0,
             voice_heard: false,
+            voice_preview: String::new(),
+            voice_press: None, voice_point: false, voice_hold_task: false,voice_was_working:false,
+            voice_shortcut:false, deferred_question: None,
+            push_key: prefs.push_key.bytes().next(),
+            point_key: prefs.ask_key.bytes().next(),
             is_recording: false,
             is_transcribing: false,
             voice_stop_flag: None,
@@ -3744,6 +4004,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             working_text: String::new(),
             last_reply_text: String::new(),
             current_prompt: String::new(),
+            selecting: None, pending_question: None, answering: false,
             session: Default::default(),
             paused_task_prompt: None,
             checkpoint: None,
@@ -3793,6 +4054,16 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             MOD_ALT | MOD_NOREPEAT | windows_sys::Win32::UI::Input::KeyboardAndMouse::MOD_CONTROL,
             0x20,
         );
+        let push_mod=MOD_ALT|MOD_NOREPEAT|windows_sys::Win32::UI::Input::KeyboardAndMouse::MOD_CONTROL;
+        if let Some(key)=prefs.push_key.bytes().next().filter(|_|prefs.push_key!=prefs.ask_key){
+            let _ = RegisterHotKey(orb_hwnd,5,push_mod,key as u32);
+        }
+        if let Some(&key) = prefs.ask_key.as_bytes().first() {
+            let _ = RegisterHotKey(orb_hwnd,6,push_mod,key as u32);
+            use windows_sys::Win32::UI::Input::KeyboardAndMouse::MOD_SHIFT;
+            let _ = RegisterHotKey(orb_hwnd,3,MOD_ALT|MOD_NOREPEAT,key as u32);
+            let _ = RegisterHotKey(orb_hwnd,4,MOD_ALT|MOD_SHIFT|MOD_NOREPEAT,key as u32);
+        }
         let _ = RegisterHotKey(orb_hwnd, HOTKEY_TOGGLE, MOD_ALT | MOD_NOREPEAT, 0x20);
         SetTimer(orb_hwnd, TIMER_ANIM, 33, None);
         SetTimer(orb_hwnd, TIMER_SYNC, 400, None);

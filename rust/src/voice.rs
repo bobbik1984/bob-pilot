@@ -132,6 +132,20 @@ pub fn cue(lang: &str, transcribing: bool, heard: bool) -> &'static str {
 
 /// Keep raw service errors and possible transcript fragments off the HUD.
 pub fn user_error(lang: &str, error: &str) -> String {
+    if error.starts_with("voice_") {
+        let en=lang.starts_with("en");
+        let brief=match (error,en){
+            ("voice_unconfigured",true)=>"Configure the selected voice provider or choose batch mode.",
+            ("voice_unconfigured",false)=>"请配置所选语音通道，或切换到整段转写。",
+            ("voice_budget",true)=>"Voice budget reached.",
+            ("voice_budget",false)=>"已达到语音预算上限。",
+            ("voice_limit",true)=>"Recording limit reached. Nothing submitted.",
+            ("voice_limit",false)=>"录音达到时长上限，未提交指令。",
+            (_,true)=>"Live transcription unavailable. No command sent. Check your connection or choose batch mode.",
+            (_,false)=>"实时转写失败，未提交指令。请检查网络或改用整段转写。",
+        };
+        return brief.into();
+    }
     let code = error
         .strip_prefix("WinHTTP request failed (code ")
         .and_then(|e| e.strip_suffix(')'))
@@ -238,6 +252,8 @@ mod winmm_rec {
         cancel_flag: &Arc<AtomicBool>,
         max_secs: u64,
         mut on_level: impl FnMut(u8, bool),
+        hold: &AtomicBool,
+        mut feed: impl FnMut(&[i16]),
     ) -> Result<Vec<u8>, String> {
         let sample_rate = 16_000u32;
         let chunk_samples = 1_600usize; // 100ms per chunk
@@ -299,13 +315,14 @@ mod winmm_rec {
         let mut recorded: Vec<i16> = Vec::with_capacity(sample_rate as usize * 8);
         let mut gate = SpeechGate::default();
         let mut last_level = (0, false);
+        let mut forwarded=0;
         let mut next_idx = 0usize;
 
         while started.elapsed() < max_dur {
             if cancel_flag.load(Ordering::Relaxed) {
                 break;
             }
-            if stop_flag.load(Ordering::Acquire) || gate.endpoint(started.elapsed().as_secs()) {
+            if stop_flag.load(Ordering::Acquire) || (!hold.load(Ordering::Acquire) && gate.endpoint(started.elapsed().as_secs())) {
                 break;
             }
 
@@ -325,6 +342,12 @@ mod winmm_rec {
                         on_level(level, gate.heard);
                     }
                     recorded.extend_from_slice(&chunk);
+                    // No audio upload before actual speech. Retain a short pre-roll.
+                    if gate.heard {
+                        if forwarded==0 {forwarded=recorded.len().saturating_sub(chunk_samples*5);}
+                        for block in recorded[forwarded..].chunks(chunk_samples) { feed(block); }
+                        forwarded=recorded.len();
+                    }
                 }
                 // Re-queue buffer for continuous capture.
                 hdrs[next_idx].dw_bytes_recorded = 0;
@@ -341,12 +364,24 @@ mod winmm_rec {
         unsafe {
             waveInStop(hwi);
             waveInReset(hwi);
+            // Drain the last partial block on key-up before unpreparing the headers.
+            if gate.heard && stop_flag.load(Ordering::Acquire) && !cancel_flag.load(Ordering::Acquire) {
+                for offset in 0..num_bufs {
+                    let i=(next_idx+offset)%num_bufs;
+                    let bytes=(hdrs[i].dw_bytes_recorded as usize).min(chunk_bytes);
+                    if bytes==0 {break}
+                    let tail=raw_bufs[i][..bytes].chunks_exact(2).map(|x|i16::from_le_bytes([x[0],x[1]])).collect::<Vec<_>>();
+                    recorded.extend_from_slice(&tail);
+                    feed(&tail);
+                }
+            }
             for h in hdrs.iter_mut() {
                 waveInUnprepareHeader(hwi, h.as_mut(), hdr_size);
             }
             waveInClose(hwi);
         }
 
+        if started.elapsed()>=max_dur && hold.load(Ordering::Acquire) {return Err("voice_limit".into())}
         if !gate.should_transcribe(recorded.len(), cancel_flag.load(Ordering::Acquire)) {
             return Err("cancelled".into());
         }
@@ -370,11 +405,11 @@ pub fn record_voice_wav(
 /// Transcribes mono WAV bytes using user-configured OpenAI Whisper or Gemini audio chat endpoint.
 pub fn transcribe_wav(state_root: &Path, wav_bytes: &[u8]) -> Result<String, String> {
     match resolve_voice_backend(state_root) {
-        VoiceBackend::OpenAi { base_url, api_key } => {
+        VoiceBackend::OpenAi { base_url, model, api_key } => {
             let endpoint = format!("{}/audio/transcriptions", base_url.trim_end_matches('/'));
             let boundary = "----BobPilotVoiceBoundary7f9a";
             let ct = format!("multipart/form-data; boundary={boundary}");
-            let body = build_multipart_wav(boundary, "whisper-1", wav_bytes);
+            let body = build_multipart_wav(boundary, &model, wav_bytes);
             let (status, raw) = winhttp_post_bytes(&endpoint, &api_key, &ct, &body, 45_000)?;
             if !(200..300).contains(&status) {
                 let snippet: String = sanitize_text(&raw).chars().take(180).collect();

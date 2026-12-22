@@ -2,7 +2,7 @@
 //! Enforces strict Host validation (anti-DNS-rebinding) and per-session random bearer token.
 
 use crate::brain::{
-    curated_model_catalog, load_console_brain_state, ping_model_connectivity,
+    load_console_brain_state, ping_model_connectivity,
     save_console_brain_config, save_provider_key_slot,
 };
 use crate::mcp::build_connect_spec;
@@ -647,8 +647,8 @@ fn compute_mcp_latency_stats(entries: &[Value]) -> Value {
 }
 
 fn build_console_state(state_root: &Path) -> Value {
-    let brain = load_console_brain_state(state_root);
-    let catalog = curated_model_catalog();
+    let mut brain = load_console_brain_state(state_root);
+    let catalog = brain["catalog"].take();
     let prefs = load_prefs(state_root);
     let budget = read_budget_status(state_root);
     let ks = KillSwitch::new(state_root).status();
@@ -732,6 +732,10 @@ fn handle_connection(stream: &mut TcpStream, state_root: &Path, port: u16, token
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/api/state") => {
             write_json(stream, 200, &build_console_state(state_root));
+        }
+        ("POST", "/api/catalog/refresh") => {
+            let catalog = crate::model_catalog::refresh_view(state_root);
+            write_json(stream, 200, &json!({"ok":true, "catalog":catalog}));
         }
         ("POST", "/api/brain") => match save_console_brain_config(state_root, &body_json) {
             Ok(brain) => write_json(stream, 200, &json!({ "ok": true, "brain": brain })),
@@ -857,6 +861,13 @@ mod tests {
         // Missing token -> 401
         let r_unauth = send_raw(&format!("GET /api/state HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", handle.port));
         assert!(r_unauth.starts_with("HTTP/1.1 401"), "got: {r_unauth}");
+
+        let refresh = format!("POST /api/catalog/refresh HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Length: 2\r\n", handle.port);
+        assert!(send_raw(&format!("{refresh}\r\n{{}}")).starts_with("HTTP/1.1 401"));
+        let result = send_raw(&format!("{refresh}X-BobPilot-Token: {}\r\n\r\n{{}}", handle.token));
+        assert!(result.starts_with("HTTP/1.1 200"));
+        assert!(result.contains("\"refresh_status\":\"disabled\""));
+        assert!(!result.contains("key_hint"));
 
         // Authorized HTML
         let r_html = send_raw(&format!("GET /?token={} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", handle.token, handle.port));

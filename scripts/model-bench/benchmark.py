@@ -17,9 +17,8 @@ NAMES = ('MiniMax-M4', 'deepseek-flash', 'qwen3.8-flash', 'glm-5.4',
 
 
 def comparison_models():
-    # Keep the legacy default group unchanged. Match the compiled Ark snapshot.
-    preset = (ROOT/'rust/src/brain/ark_preset.rs').read_text(encoding='utf-8')
-    turbo = re.search(r'ARK_TURBO: &str = "([a-z0-9-]+)"', preset)[1]
+    preset = json.loads((ROOT/'rust/src/models.default.json').read_text(encoding='utf-8'))
+    turbo = preset['providers']['doubao']['default_model']
     return NAMES + ('qwen3.6-plus', 'kimi-k3.1-pro-highspeed', turbo)
 
 

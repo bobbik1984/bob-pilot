@@ -1,6 +1,8 @@
 param(
     [switch]$Offline,
     [switch]$SkipBuild,
+    [switch]$CandidateOnly,
+    [ValidateSet("catalog","thinking","vision","af01","af01b","af01c","p12","p13","p13b")][string]$CandidateTag = "catalog",
     [switch]$KillHud
 )
 
@@ -46,6 +48,9 @@ function Sync-ExeSafe {
 }
 
 # Never kill live `bob-pilot.exe mcp` sessions; optionally stop only non-MCP HUD processes.
+if ($CandidateOnly -and ($SkipBuild -or $KillHud)) {
+    throw "CandidateOnly requires a fresh build and cannot stop a HUD."
+}
 if ($KillHud) {
     $HudProcs = Get-CimInstance Win32_Process -Filter "Name = 'bob-pilot.exe'" -ErrorAction SilentlyContinue |
         Where-Object { $_.CommandLine -notmatch '\bmcp\b' }
@@ -100,6 +105,12 @@ if (-not (Test-Path -LiteralPath $DistDir)) {
     New-Item -ItemType Directory -Path $DistDir -Force | Out-Null
 }
 
+if ($CandidateOnly) {
+    $Preview = Join-Path $DistDir "bob-pilot-$CandidateTag-preview.exe"
+    Copy-Item -LiteralPath $SourceExe -Destination $Preview -Force
+    Write-Host "Candidate only: $Preview"
+    return
+}
 Sync-ExeSafe -Source $SourceExe -Dest $DistExe
 
 $StableExe = $null

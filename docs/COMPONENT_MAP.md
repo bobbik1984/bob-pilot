@@ -7,11 +7,15 @@
 | 路径 | 职责 | 当前状态 |
 |---|---|---|
 | `rust/src/main.rs` | 单二进制 CLI 入口（`hud` / `console` / `mcp` / `init` / `install` / `connect` / `doctor` / `daemon` / `recipe` / `ask` / `status`） | `implemented` |
-| `rust/src/hud.rs` | 原生 Win32 旋转斐波那契原子球桌宠、亚像素抗锯齿胶囊与原生输入区分开绘制、Win11 DWM 圆角回复卡、纯黑白灰配色、实时纠偏与语音入口 | `implemented` |
+| `rust/src/voice.rs`、`speech.rs`、`speech/socket.rs`、`speech/session.rs`、`speech/bench.rs` | P13 WinMM 采集、WinHTTP 双通道、预热与单连接复用、字幕合并、对话控制与显式付费合成测试。HUD 和原生设置窗负责入口 | 候选 |
+| `rust/src/guidance.rs`、`guidance/native.rs` | P12 标注几何、穿透浮签、框选、窗口与敏感区域核对。HUD 在 `settings_panel.rs` 提供入口，`brain/delegate.rs` 处理无工具问答 | 候选 |
+| `rust/src/hud.rs` | 原生 Win32 旋转斐波那契原子球桌宠、亚像素抗锯齿胶囊与原生输入区分开绘制、分层窗口 SDF 圆角回复卡、纯黑白灰配色、实时纠偏与语音入口 | `implemented` |
 | `rust/src/settings_panel.rs` | `256px` 宽纯黑白灰极简右键菜单（双缓冲 SDF 渲染、中文思考档位、直达原生高级设置窗口） | `implemented` |
 | `rust/src/console.rs` + `rust/src/console.html` | 无边框 DPI 自适应 `960×840` 原生 Win32 + 内嵌 WebView2「高级设置」窗口（桌宠所属或独立启动、隔离 `console_webview_data`、回环 `127.0.0.1` + `Host` 校验 + 128-bit Token、纯黑白灰白领友好中文文案） | `implemented` |
-| `scripts/sync-ark-preset.ps1` → `rust/src/brain/ark_preset.rs` | 维护者从共享注册表导入豆包 Turbo 的 ID、别名和标准价。用 `-Check` 只读校验，`-Registry` 可指定源文件。跨系列需复核协议。运行和离线编译只使用仓内快照 | `implemented` |
-| `rust/src/brain.rs` | 纯 WinHTTP BYOK 客户端、8 家服务商 21 模型 SSOT 视觉/思考矩阵、思考档位精准映射、缓存友好分段摘要、单任务限额、按供应商和来源隔离的手动连通性探测 | `implemented` |
+| `rust/src/agent.rs`、`rust/src/agent/` | 随 EXE 查询的宪章、指南、能力与 MCP 只读资源 | `candidate` |
+| `rust/src/model_catalog/personal.rs`、`rust/src/model_catalog/personal/` | AF-01 单条规范、校验、个人增量合并与回退 | `candidate` |
+| `rust/src/model_catalog.rs`、`rust/src/model_catalog/subscription.rs`、`rust/src/models.default.json` | [运行时模型目录](model-catalog-schema.md)，本地优先、匿名订阅、按地址隔离的原子缓存、三跳迁移和最小兜底 | `implemented` |
+| `rust/src/brain.rs` | 纯 WinHTTP BYOK 客户端、运行时目录快照与视觉权限、思考档位精准映射、缓存友好分段摘要、单任务限额、按供应商和来源隔离的手动连通性探测 | `implemented` |
 | `rust/src/brain/delegate.rs` | 接收 MCP 单次文本委托，按独立版配置解析模型引用，检查授权和预算，收敛错误并记录用量 | `implemented` |
 | `rust/src/mcp.rs` | **28 工具**原生 stdio JSON-RPC 2.0 MCP Server（含 `initialize.instructions`、`connect --json`、`mcp --self-test`、`pilot_doctor` 能力矩阵、`SKILL.md` 生成与 `duration_ms` 遥测） | `implemented` |
 | `rust/src/input_guard.rs` | 在途输入计数、关闭屏障和短写逆序补偿 | `implemented` |
@@ -21,7 +25,7 @@
 | `rust/src/ocr.rs` | Windows 本地 OCR、中文语言检测、超时及降级 | `implemented` |
 | `rust/src/sse.rs` | SSE 跨包解码、分片工具参数校验与用量合并 | `implemented` |
 | `rust/src/recipe.rs` | 本地 v1 配方校验、受控回放与逐步回执 | `implemented` |
-| `scripts/regression-rs.ps1` | 10 组固定离线回归，缺项或失败时退出非零 | `implemented` |
+| `scripts/regression-rs.ps1` | 14 组固定离线回归，缺项或失败时退出非零 | `implemented` |
 | `rust/src/receipt.rs` | 独立版与 MCP 共用的五档 `execution_status`、批动作计数和嵌套文本脱敏 | `implemented` |
 | `rust/src/win32_desktop.rs` | DPIv2 桌面捕获、ROI 差分、贝塞尔光标与 `Bob` AI 悬浮光标、礼让等待、UIPI 检测、**L1 线上表格批读批填（`sheet_read_tsv`/`sheet_fill_cells`）**、`desktop_batch`、**L3 `desktop_zoom_crop`**、隐私剪贴板、无自动化标记浏览器启动 | `implemented` |
 | `rust/src/uia_html.rs` | **L2 纯 Rust Win32 UIA 伪 HTML**（`windows 0.61.3` `CacheRequest`、`CachedIsPassword` 硬隐藏、500ms 硬超时、60s 慢窗口断路器、微信/飞书硬排除） | `implemented` |
@@ -54,6 +58,6 @@
 | `src/bob_pilot/perception/shallow_uia.py` | 隔离浅层 UIA 子进程 | `legacy` |
 | `src/bob_pilot/executor/web_executor.py` | Playwright 网页执行器 | `legacy` |
 | `src/bob_pilot/mcp_server/server.py` | FastMCP Server（已修 asyncio 线程隔离，不再作为主力入口） | `legacy` |
-| `policies/default_policy.yaml` | `schema_version: 2` 安全策略 | `active` |
+| `policies/default_policy.yaml` | 策略基线。硬禁集合与 `rust/src/safety.rs` 离线对照，运行时由 Rust 裁决 | `reference` |
 | `tests/test_*.py` | Python 原型回归测试 | `legacy` |
 | `docs/evidence/` | 脱敏验证与实机验收证据 | `active` |
