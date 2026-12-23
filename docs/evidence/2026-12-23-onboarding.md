@@ -5,10 +5,15 @@
 
 2026-12-23 按授权将已验收的 Starter 提升为正式版。通过 `scripts/build-rs.ps1 -Offline` 热同步，未强停 MCP。桌宠启动脚本优先使用稳定安装路径，未安装时使用仓库分发文件。旧版分发、试用包和候选已移出分发目录，保留回滚备份。
 
+[GitHub Release P22d](https://github.com/bobbik1984/bob-pilot/releases/tag/p22d) 使用标签对应的 Rust 源码（`f68cac9`）。发布脚本通过 `--remap-path-prefix` 将本机构建目录和依赖来源映射成相对路径。下方 Starter 候选保留原验收哈希。正式分发以本表为准。
+
+- 打包前检查 UTF-8 和 UTF-16LE 路径。旧 EXE 的 112 处用户目录引用在新 EXE 中为 0。旧程序与 4 个含路径的测试样本均被拦截，相对路径样本通过。
+- 发布后匿名下载 EXE 和 ZIP，逐字节比对本地分发文件，两者均一致。复测使用独立配置，未终止正在运行的 MCP 会话。
+
 | 交付物 | 字节 | SHA-256 |
 | --- | ---: | --- |
-| `dist/bob-pilot.exe`、稳定安装与正式 ZIP 内 EXE | 3,439,104 | `c84dea3f48f30b64b27c6b10db25cf3fbaf109158d4f9dde4671b1e47fa9a131` |
-| `dist/bob-pilot-0.2.0-windows-x64.zip` | 1,519,780 | `c81abc411f8e4001560e044f13efd13e0c4aa1e3bd988e417e2ae48ccfae4001` |
+| `dist/bob-pilot.exe`、稳定安装与正式 ZIP 内 EXE | 3,431,936 | `38cb3ff49f6469a9ff5135be2bc7f027708f9263d3dd45bcd95ad3cdff45b101` |
+| `dist/bob-pilot-0.2.0-windows-x64.zip` | 1,519,033 | `d3dad3e50ee8faa66a068187c6eb82b04d713f696fb49b38f3de05f5339b1f8f` |
 
 - 离线复测 229 项通过、10 项默认忽略。另行执行 2 项 WebView2 测试均通过，回归 20/20 组 124 项，无编译警告。
 - 两处程序均通过 11 档图标验证。稳定安装与正式包内程序的 MCP 自检（28 个工具）、doctor、400 ms HUD 冒烟退出码均为 0。另验证启动脚本指向稳定路径，隔离运行后正常退出。

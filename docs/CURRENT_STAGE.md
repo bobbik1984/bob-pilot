@@ -1,6 +1,6 @@
 # BobPilot — 当前阶段与施工合同（CURRENT_STAGE）
 
-**当前正式版为 [P22d](evidence/2026-12-23-onboarding.md#release)**，2026-12-23 将 Starter 候选原样同步到本机稳定安装和分发目录。纯 Rust 单 EXE，独立 HUD、WebView2 设置与 28 个 MCP 工具。229 项离线测试通过，10 项默认忽略，其中两项 WebView2 测试单独通过。20/20 组回归通过。当前无独立候选。
+**当前正式版为 [P22d](evidence/2026-12-23-onboarding.md#release)**，2026-12-23 使用同一份 Rust 源码重新构建，发布时将本机编译路径映射为相对路径。[GitHub Release](https://github.com/bobbik1984/bob-pilot/releases/tag/p22d) 与本机稳定安装的 EXE 一致。纯 Rust 单 EXE，独立 HUD、WebView2 设置与 28 个 MCP 工具。229 项离线测试通过，10 项默认忽略，其中两项 WebView2 测试单独通过。20/20 组回归通过。当前无独立候选。
 
 - [单 EXE 启动和设置](evidence/2026-12-23-onboarding.md)。首次正常启动可自动生成基础 `models.json` 并引导连接模型。选择「稍后设置」后，重启直接进入桌宠。中心圆点缓慢明暗变化表示待配置，点击小球或输入框提示即可继续。
 - [外观修正](evidence/2026-12-23-console-frame.md)让高级设置的窗口边缘跟随主题，图标背景透明，箭头与左上圆点沿对角线对齐。

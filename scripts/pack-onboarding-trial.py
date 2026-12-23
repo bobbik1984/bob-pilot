@@ -2,6 +2,7 @@
 from argparse import ArgumentParser
 from hashlib import sha256
 from pathlib import Path
+import re
 from zipfile import ZipFile, ZIP_DEFLATED
 
 DIST = Path(__file__).resolve().parents[1] / "dist"
@@ -43,6 +44,20 @@ RELEASE_EXE = DIST / "bob-pilot.exe"
 RELEASE_ZIP = DIST / "bob-pilot-0.2.0-windows-x64.zip"
 
 
+def check_build_paths(exe):
+    # Check both narrow and wide literals, including artifacts built by another user.
+    markers = [str(Path.home()), str(DIST.parent), "/.cargo/", "/registry/src/", "/.rustup/"]
+    lowered = exe.lower()
+    for marker in markers:
+        normalized = marker.lower().replace("\\", "/")
+        for path in {normalized, normalized.replace("/", "\\")}:
+            if any(path.encode(enc) in lowered for enc in ("utf-8", "utf-16le")):
+                raise ValueError("Local build path detected. Rebuild with scripts/build-rs.ps1.")
+    for data in (lowered, lowered.replace(b"\x00", b"")):
+        if re.search(rb"[a-z]:[\\/]users[\\/]", data):
+            raise ValueError("Windows profile path detected. Rebuild with scripts/build-rs.ps1.")
+
+
 def main():
     parser = ArgumentParser()
     parser.add_argument("--release", action="store_true")
@@ -53,6 +68,7 @@ def main():
     guide = (title + GUIDE).replace("\n", "\r\n").encode("utf-8-sig")
     if not exe.startswith(b"MZ"):
         raise ValueError("Expected a Windows executable")
+    check_build_paths(exe)
     with ZipFile(package, "w", ZIP_DEFLATED, compresslevel=9) as out:
         out.writestr("bob-pilot.exe", exe)
         out.writestr("初次使用.txt", guide)

@@ -6,6 +6,8 @@
 
 ## 当前源码与正式版
 
+[下载 Windows x64 ZIP（含中文说明）](https://github.com/bobbik1984/bob-pilot/releases/download/p22d/bob-pilot-0.2.0-windows-x64.zip) · [只下载 EXE](https://github.com/bobbik1984/bob-pilot/releases/download/p22d/bob-pilot.exe) · [发布说明与文件校验](https://github.com/bobbik1984/bob-pilot/releases/tag/p22d)
+
 当前正式版 **[P22d](docs/evidence/2026-12-23-onboarding.md#release)**。Windows x64 只需双击 `bob-pilot.exe`。首次运行自动生成基础模型目录，引导选择服务商、模型和自己的 API Key。选「稍后设置」后可以直接进入桌宠，小球静止且中心点缓慢明暗变化时，点小球即可继续设置。已有配置沿用原设置。
 
 [P22c.1](docs/evidence/2026-12-23-console-frame.md) 修正了高级设置暗色窗口的亮边，改用[透明底图标](docs/assets/bob-pilot-icon-transparent.png)，箭头与左上圆点对齐。

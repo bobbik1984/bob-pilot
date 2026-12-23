@@ -68,6 +68,41 @@ if ($KillHud) {
     }
 }
 
+# Use the same target directory for path remapping and artifact discovery.
+$Meta = & cargo metadata --offline --format-version 1 --no-deps --manifest-path $ManifestPath | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw "Cannot resolve Cargo build paths." }
+
+function Get-ReleaseRustFlags {
+    # Encode each argument separately so spaces in local paths are preserved.
+    $Flags = @()
+    if ($env:CARGO_ENCODED_RUSTFLAGS) {
+        $Flags += $env:CARGO_ENCODED_RUSTFLAGS.Split([char]31)
+    } elseif ($env:RUSTFLAGS) {
+        $Flags += $env:RUSTFLAGS -split '\s+' | Where-Object { $_ }
+    }
+    $CargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".cargo" }
+    $Sysroot = & rustc --print sysroot
+    if ($LASTEXITCODE -ne 0) { throw "Cannot resolve Rust sysroot." }
+    # rustc uses the last matching prefix. Keep the most specific mappings last.
+    $Paths = [ordered]@{}
+    $Paths[$HOME] = "home"
+    $Paths[$RepoRoot] = "."
+    $Paths[$Sysroot] = "toolchain"
+    $Paths[$Meta.target_directory] = "target"
+    $Paths[$CargoHome] = "cargo"
+    $Registry = Join-Path $CargoHome "registry\src"
+    if (Test-Path -LiteralPath $Registry) {
+        foreach ($Index in (Get-ChildItem -LiteralPath $Registry -Directory)) {
+            $Paths[$Index.FullName] = "deps"
+        }
+    }
+    foreach ($Path in $Paths.Keys) {
+        $Flags += "--remap-path-prefix=$Path=$($Paths[$Path])"
+        $Flags += "--remap-path-prefix=$($Path.Replace('\','/'))=$($Paths[$Path])"
+    }
+    return ($Flags -join [char]31)
+}
+
 if (-not $SkipBuild) {
     $CargoArgs = @("build", "--manifest-path", $ManifestPath)
     if (-not $DebugCandidate) { $CargoArgs += "--release" }
@@ -75,7 +110,13 @@ if (-not $SkipBuild) {
         $CargoArgs += "--offline"
     }
     Write-Host "Running: cargo $($CargoArgs -join ' ')"
-    & cargo @CargoArgs
+    $PreviousFlags = $env:CARGO_ENCODED_RUSTFLAGS
+    try {
+        if (-not $DebugCandidate) { $env:CARGO_ENCODED_RUSTFLAGS = Get-ReleaseRustFlags }
+        & cargo @CargoArgs
+    } finally {
+        $env:CARGO_ENCODED_RUSTFLAGS = $PreviousFlags
+    }
     if ($LASTEXITCODE -ne 0) {
         Write-Error "cargo build failed with exit code $LASTEXITCODE"
         exit $LASTEXITCODE
@@ -84,14 +125,10 @@ if (-not $SkipBuild) {
 
 # Resolve target directory dynamically via cargo metadata so global config.toml overrides work cleanly.
 $SourceExe = $null
-$MetaJson = & cargo metadata --format-version 1 --no-deps --manifest-path $ManifestPath 2>$null
-if ($LASTEXITCODE -eq 0 -and $MetaJson) {
-    $Meta = $MetaJson | ConvertFrom-Json
-    if ($Meta.target_directory) {
-        $Candidate = Join-Path $Meta.target_directory "$ProfileDir\bob-pilot.exe"
-        if (Test-Path -LiteralPath $Candidate) {
-            $SourceExe = $Candidate
-        }
+if ($Meta.target_directory) {
+    $Candidate = Join-Path $Meta.target_directory "$ProfileDir\bob-pilot.exe"
+    if (Test-Path -LiteralPath $Candidate) {
+        $SourceExe = $Candidate
     }
 }
 
