@@ -26,7 +26,8 @@ $sheet = [Drawing.Bitmap]::new(760,300)
 $g = [Drawing.Graphics]::FromImage($sheet)
 try {
     $g.Clear([Drawing.Color]::WhiteSmoke)
-    $g.FillRectangle([Drawing.Brushes]::MidnightBlue,380,0,380,300)
+    $taskbar = [Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(18,18,18))
+    try { $g.FillRectangle($taskbar,380,0,380,300) } finally { $taskbar.Dispose() }
     $count = [BitConverter]::ToUInt16($ico,4)
     $x = 47
     for ($i=0; $i -lt $count; $i++) {
@@ -41,6 +42,13 @@ try {
         $bytes = [byte[]]::new($len)
         [Runtime.InteropServices.Marshal]::Copy($ptr,$bytes,0,$len)
         if ([Convert]::ToBase64String($bytes) -cne [Convert]::ToBase64String($ico,$off,$len)) { throw "Payload $n differs" }
+        $stream = [IO.MemoryStream]::new($bytes)
+        $sprite = [Drawing.Bitmap]::new($stream)
+        try {
+            if ($sprite.GetPixel($n/4,$n/2).A -ne 0 -or $sprite.GetPixel($n/2,$n/2).A -ne 255) {
+                throw "Expected a transparent gap and opaque pointer at size $n"
+            }
+        } finally { $sprite.Dispose(); $stream.Dispose() }
         $h = [BobIconProbe]::LoadImage($mod,[IntPtr]1,1,$n,$n,0)
         if (!$h.ToInt64()) { throw "Windows could not load $n" }
         $icon = [Drawing.Icon]::FromHandle($h)
@@ -56,5 +64,5 @@ try {
         } finally { $icon.Dispose(); [void][BobIconProbe]::DestroyIcon($h) }
     }
     if ($Preview) { $sheet.Save($Preview,[Drawing.Imaging.ImageFormat]::Png) }
-    "PASS $count embedded icons, bytes and native sizes"
+    "PASS $count embedded icons, bytes, transparency and native sizes"
 } finally { $g.Dispose(); $sheet.Dispose(); [void][BobIconProbe]::FreeLibrary($mod) }

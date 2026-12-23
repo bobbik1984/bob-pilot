@@ -2,6 +2,10 @@
 
 > 当前活动状态只看 [docs/CURRENT_STAGE.md](docs/CURRENT_STAGE.md)。
 
+## P22c.1 外观修正
+
+- [x] 高级设置缩放边缘跟随深浅主题，任务栏图标去除圆底，箭头与左上圆点对齐。[正式分发与验证](docs/evidence/2026-12-23-console-frame.md)。
+
 ## P22c 正式版与鼠标归位
 
 - [x] [正式分发](docs/evidence/2026-12-23-p22c.md#p22c-release)。P21 至 P22c 随单 EXE 发布，稳定安装、分发文件和离线包内 EXE 均与候选一致。真人语音与延迟优化留给 P13 专项。

@@ -3,7 +3,7 @@ name: &project_name bob-pilot
 stage: dev
 current_phase: P22
 current_candidate: null
-release_baseline: P22c
+release_baseline: P22c.1
 overall_percent: 99
 updated_at: "2026-12-23"
 
@@ -295,6 +295,11 @@ milestones: &milestones
     title: "P22c 正式版与连续物理操作后归还鼠标"
     status: done
     evidence: docs/evidence/2026-12-23-p22c.md
+
+  - id: P22c.1
+    title: "高级设置主题边缘与透明图标修正"
+    status: done
+    evidence: docs/evidence/2026-12-23-console-frame.md
 
 # 复用现有字段，供 project_aligner 和通用看板读取。
 project: {id: *project_id, name: *project_name}

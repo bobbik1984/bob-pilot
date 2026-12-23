@@ -57,39 +57,23 @@ fn mark() -> Option<&'static Mark> {
         if (info.width, info.height) != (256, 256) || info.color_type != png::ColorType::Rgba {
             return None;
         }
-        let pixel = |x: usize, y: usize| {
-            let p = (y * 256 + x) * 4;
-            [bytes[p + 2], bytes[p + 1], bytes[p]]
-        };
-        let ink = pixel(128, 128);
-        let paper = pixel(60, 128);
+        // The taskbar mark has light glyphs on transparent pixels with a dark
+        // contour. Recover their coverage and keep the desktop pointer dark.
+        let bgra = |p: &[u8]| [p[2], p[1], p[0]];
+        let paper = bgra(&bytes[(128 * 256 + 128) * 4..]);
+        let ink = bgra(bytes.chunks_exact(4).filter(|p| p[3] == 255).min_by_key(|p| p[0])?);
         let span = paper[2].checked_sub(ink[2])?.max(1);
         let mut mask = vec![0; 256 * 256];
-        let mut queue = vec![(128, 128)];
-        while let Some((x, y)) = queue.pop() {
-            if !(80..196).contains(&x) || !(72..196).contains(&y) {
-                continue;
-            }
-            let index = y * 256 + x;
-            if mask[index] != 0 {
-                continue;
-            }
-            let density = paper[2].saturating_sub(pixel(x, y)[2]).min(span);
-            if density < 8 {
-                continue;
-            }
-            mask[index] = (density as u32 * 255 / span as u32) as u8;
-            queue.extend([(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)]);
-        }
-        // Keep the original logo dots, discarding the white plate, its
-        // antialiased edge and the arrow. The click target stays visible.
         let mut dots = vec![0; 256 * 256];
-        for (i, dot) in dots.iter_mut().enumerate() {
+        for (i, p) in bytes.chunks_exact(4).enumerate() {
+            let density = p[0].saturating_sub(ink[2]).min(span);
+            let coverage = (density as u32 * p[3] as u32 / span as u32) as u8;
             let (x, y) = (i % 256, i / 256);
-            let r2 = (x as i32 - 128).pow(2) + (y as i32 - 128).pow(2);
-            if (74 * 74..126 * 126).contains(&r2) && bytes[4 * i + 3] == 255 {
-                let density = paper[2].saturating_sub(pixel(x, y)[2]).min(span);
-                *dot = (density as u32 * 255 / span as u32) as u8;
+            // The radial gap between the arrow and the eight dots is transparent.
+            if (x as i32 - 128).pow(2) + (y as i32 - 128).pow(2) < 74 * 74 {
+                mask[i] = coverage;
+            } else {
+                dots[i] = coverage;
             }
         }
         Some(Mark {
@@ -139,7 +123,7 @@ pub(super) fn render(art: Artwork, buf: &mut [u8], size: usize) -> bool {
         return false;
     }
     let (mask, left, top, scale) = match art {
-        Artwork::Arrow => (&m.mask, 74, 69, 16),
+        Artwork::Arrow => (&m.mask, 74, 74, 16),
         // Sample a 272 px square with transparent padding for the light rim.
         Artwork::Dots => (&m.dots, -8, -8, 34),
     };
@@ -185,6 +169,29 @@ pub(super) fn render(art: Artwork, buf: &mut [u8], size: usize) -> bool {
         }
     }
     true
+}
+
+#[test]
+fn taskbar_mark_has_a_clear_gap_and_diagonal_pointer() {
+    let png = include_bytes!(concat!(env!("OUT_DIR"), "/pilot-mark.png"));
+    let mut reader = png::Decoder::new(&png[..]).read_info().unwrap();
+    let mut rgba = vec![0; reader.output_buffer_size()];
+    reader.next_frame(&mut rgba).unwrap();
+    let alpha = |x: usize, y: usize| rgba[(y * 256 + x) * 4 + 3];
+    assert_eq!(alpha(58, 58), 255);
+    assert_eq!(alpha(81, 81), 0);
+    assert_eq!(alpha(60, 128), 0);
+    let m = mark().unwrap();
+    assert!(m.ink[2] < m.paper[2]);
+    let mut diff = 0u64;
+    let mut total = 0u64;
+    for (i, &a) in m.mask.iter().enumerate() {
+        let reflected = m.mask[(i % 256) * 256 + i / 256];
+        diff += a.abs_diff(reflected) as u64;
+        total += a as u64;
+    }
+    // Permit subpixel antialiasing differences, not a visibly tilted arrow.
+    assert!(diff * 100 < total, "diagonal mismatch: {diff}/{total}");
 }
 
 #[test]

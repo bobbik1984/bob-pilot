@@ -224,7 +224,9 @@
 | P14.4 后台读取 | `pilot_desktop_capture_window` 和指定窗口的 `pilot_desktop_zoom_crop` 检查 `capture_source`。后台图像来自 `windows_graphics_capture`。只代表该窗口已渲染的内容，不能推断未展开会话。 |
 | P14.5 交还原窗 | 临时访问用 `temporary=true`。如 `return_saved=true`，MCP 在同一连接用被访问的 hwnd 和 `restore_previous=true` 交还一次。独立版连续临时访问多个窗口时，成功收尾后尝试回到最初的窗口。用户接管、目标身份变化和中止时放弃交还。 |
 
-Windows EXE、桌宠窗口类和原生设置窗共用八点圆环与无尾浅弧箭头。11 种尺寸随 EXE 一起分发，无需另放 ICO。桌宠仍显示动态球体。[图标预览](assets/bob-pilot-preview.png) · [候选验证与未验边界](evidence/2026-12-22-p14.md#p14c)
+Windows EXE、桌宠窗口类和原生设置窗共用八点圆环与无尾浅弧箭头。11 种尺寸随 EXE 一起分发，无需另放 ICO。桌宠仍显示动态球体。[P22c 及此前图标](assets/bob-pilot-preview.png) · [候选验证与未验边界](evidence/2026-12-22-p14.md#p14c)
+
+P22c.1 将八个圆点之间及箭头周围改为透明，箭头沿左上圆点与中心连线对称。原生高级设置的缩放边缘与页面背景同步切换深浅色。[透明图标预览](assets/bob-pilot-icon-transparent.png) · [窗口与资源验证](evidence/2026-12-23-console-frame.md)
 
 <a id="reliability-acceptance"></a>
 ## 办公任务可靠性 · 候选验收标准

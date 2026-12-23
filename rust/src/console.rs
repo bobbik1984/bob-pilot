@@ -112,6 +112,8 @@ const WIN_CMD_DRAG: usize = 1;
 const WIN_CMD_MINIMIZE: usize = 2;
 const WIN_CMD_TOGGLE_MAX: usize = 3;
 const WIN_CMD_CLOSE: usize = 4;
+#[cfg(windows)]
+const WIN_CMD_THEME: usize = 5;
 
 #[cfg(windows)]
 static CONSOLE_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
@@ -178,7 +180,7 @@ pub fn open_console_for_owner(state_root: &Path, owner: isize) -> Result<String,
 #[cfg(windows)]
 mod win32_native {
     use super::*;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::sync::mpsc;
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2Controller,
@@ -191,8 +193,12 @@ mod win32_native {
     use windows::Win32::Foundation::{E_POINTER, HWND as WinHwnd, RECT as WinRect};
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-    use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
-    use windows_sys::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject};
+    use windows_sys::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    };
+    use windows_sys::Win32::Graphics::Gdi::{
+        FillRect, GetStockObject, InvalidateRect, SetDCBrushColor, DC_BRUSH, HDC,
+    };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, VK_LBUTTON};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -203,7 +209,7 @@ mod win32_native {
         HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, MSG, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SW_MAXIMIZE,
         SW_MINIMIZE, SW_RESTORE, SW_SHOW, WM_CLOSE, WM_DESTROY, WM_NCCALCSIZE, WM_NCHITTEST,
         WM_NCLBUTTONDOWN, WM_SIZE, WNDCLASSW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP,
-        WS_SYSMENU, WS_THICKFRAME,
+        WM_ERASEBKGND, WS_CLIPCHILDREN, WS_SYSMENU, WS_THICKFRAME,
     };
 
     #[repr(C)]
@@ -226,6 +232,106 @@ mod win32_native {
 
     thread_local! {
         static CONTROLLER: RefCell<Option<ICoreWebView2Controller>> = const { RefCell::new(None) };
+        static DARK_FRAME: Cell<bool> = const { Cell::new(true) };
+    }
+
+    // Keep the exposed resize strip in the same palette as the WebView.
+    // The window class survives a close/reopen, so it must not own a theme brush.
+    fn frame_color(dark: bool) -> u32 {
+        if dark { 0x0A0A0A } else { 0xFAFAFA }
+    }
+
+    #[test]
+    fn resize_strip_matches_webview_in_both_themes() {
+        let (dark, light) = CONSOLE_HTML.split_once("html[data-theme=\"light\"]").unwrap();
+        for (is_dark, rules) in [(true, dark), (false, light)] {
+            let [r, g, b, _] = frame_color(is_dark).to_le_bytes();
+            assert!(rules.contains(&format!("--bg-root: #{r:02x}{g:02x}{b:02x};")));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires an interactive Windows desktop with WebView2"]
+    fn native_frame_follows_the_theme_and_reopens() {
+        use std::sync::atomic::AtomicBool;
+        use std::time::Instant;
+        use windows_sys::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            KillTimer, SetTimer, SetWindowPos, SWP_NOMOVE, SWP_NOZORDER,
+        };
+        // Use the real WebView button on its STA thread. No system input.
+        static TOGGLE: AtomicBool = AtomicBool::new(false);
+        unsafe extern "system" fn tick(_: HWND, _: u32, _: usize, _: u32) {
+            if !TOGGLE.swap(false, Ordering::Relaxed) { return; }
+            CONTROLLER.with(|cell| {
+                if let Some(wv) = cell.borrow().as_ref().and_then(|c| c.CoreWebView2().ok()) {
+                    let _ = wv.ExecuteScript(w!("document.getElementById('themeToggleBtn')?.click()"), None);
+                }
+            });
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let server = start_console_listener(root.to_path_buf()).unwrap();
+        let wait = |check: &dyn Fn() -> bool| {
+            let start = Instant::now();
+            while !check() {
+                assert!(start.elapsed() < Duration::from_secs(12), "frame check timed out");
+                std::thread::sleep(Duration::from_millis(80));
+            }
+        };
+        for initial_dark in [true, false] {
+            let url = server.url();
+            let path = root.to_owned();
+            let ui = std::thread::spawn(move || unsafe {
+                let timer = SetTimer(std::ptr::null_mut(), 0, 60, Some(tick));
+                let result = run_native_webview_window(&path, &url, 0);
+                KillTimer(std::ptr::null_mut(), timer);
+                result
+            });
+            wait(&is_console_window_open);
+            let h = CONSOLE_HWND.load(Ordering::Relaxed) as HWND;
+            let check_edges = |dark: bool| unsafe {
+                let mut rect: RECT = std::mem::zeroed();
+                GetClientRect(h, &mut rect);
+                let (w, height) = (rect.right, rect.bottom);
+                let dc = GetDC(h);
+                let colors = [(2,height/2),(w-3,height/2),(w/2,2),(w/2,height-3)]
+                    .map(|(x,y)| GetPixel(dc,x,y));
+                ReleaseDC(h, dc);
+                colors == [frame_color(dark); 4]
+            };
+            wait(&|| check_edges(initial_dark));
+            std::thread::sleep(Duration::from_millis(1500));
+            for _ in 0..12 {
+                if (load_prefs(root).theme != "light") != initial_dark { break; }
+                if !ui.is_finished() {
+                    TOGGLE.store(true, Ordering::Relaxed);
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            assert_ne!(load_prefs(root).theme != "light", initial_dark);
+            wait(&|| check_edges(!initial_dark));
+            unsafe {
+                SetWindowPos(h, std::ptr::null_mut(), 0, 0, 810, 620, SWP_NOMOVE | SWP_NOZORDER);
+                wait(&|| check_edges(!initial_dark));
+                SendMessageW(h, WM_WIN_CMD, WIN_CMD_TOGGLE_MAX, 0);
+                wait(&|| IsZoomed(h) != 0);
+                SendMessageW(h, WM_WIN_CMD, WIN_CMD_TOGGLE_MAX, 0);
+                wait(&|| IsZoomed(h) == 0 && check_edges(!initial_dark));
+                PostMessageW(h, WM_CLOSE, 0, 0);
+            }
+            ui.join().unwrap().unwrap();
+        }
+    }
+
+    unsafe fn apply_frame_theme(hwnd: HWND, dark: bool) {
+        DARK_FRAME.set(dark);
+        let enabled = i32::from(dark);
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE as u32, &enabled as *const _ as _, 4);
+        // The page already draws its own subtle separator. Older Windows can
+        // ignore this attribute; the native resize area is painted separately.
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR as u32, &DWMWA_COLOR_NONE as *const _ as _, 4);
+        InvalidateRect(hwnd, std::ptr::null(), 1);
     }
 
     fn wide(s: &str) -> Vec<u16> {
@@ -246,6 +352,15 @@ mod win32_native {
 
     unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         match msg {
+            WM_ERASEBKGND => {
+                let dc = wparam as HDC;
+                let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                GetClientRect(hwnd, &mut rc);
+                let previous = SetDCBrushColor(dc, frame_color(DARK_FRAME.get()));
+                FillRect(dc, &rc, GetStockObject(DC_BRUSH));
+                SetDCBrushColor(dc, previous);
+                1
+            }
             WM_NCCALCSIZE => {
                 if wparam != 0 && IsZoomed(hwnd) != 0 {
                     let params = &mut *(lparam as *mut NcCalcSizeParams);
@@ -295,6 +410,12 @@ mod win32_native {
             }
             m if m == WM_WIN_CMD => {
                 match wparam {
+                    WIN_CMD_THEME => {
+                        let dark = lparam != 0;
+                        if DARK_FRAME.get() != dark {
+                            apply_frame_theme(hwnd, dark);
+                        }
+                    }
                     WIN_CMD_DRAG => {
                         if (GetAsyncKeyState(VK_LBUTTON as i32) as u16 & 0x8000) != 0 {
                             ReleaseCapture();
@@ -340,7 +461,6 @@ mod win32_native {
         }
         let prefs = load_prefs(state_root);
         let is_dark = prefs.theme != "light";
-        let bg_colorref: u32 = if is_dark { 0x0A0A0A } else { 0xFAFAFA };
         let m = crate::win32_desktop::get_screen_metrics();
         let (x, y, w, h) = compute_centered_console_rect(m.primary_width, m.primary_height, m.scale);
 
@@ -353,7 +473,6 @@ mod win32_native {
             let cls = wide("BobPilotConsoleNativeWin");
             let title = wide("BobPilot · 高级设置");
             let hinst = GetModuleHandleW(std::ptr::null());
-            let bg_brush = CreateSolidBrush(bg_colorref);
             let wc = WNDCLASSW {
                 style: 0,
                 lpfnWndProc: Some(wnd_proc),
@@ -362,13 +481,13 @@ mod win32_native {
                 hInstance: hinst,
                 hIcon: crate::hud::window_icon(),
                 hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
-                hbrBackground: bg_brush,
+                hbrBackground: std::ptr::null_mut(),
                 lpszMenuName: std::ptr::null(),
                 lpszClassName: cls.as_ptr(),
             };
             RegisterClassW(&wc);
 
-            let style = WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU;
+            let style = WS_POPUP | WS_THICKFRAME | WS_CLIPCHILDREN | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU;
             // The HUD has no taskbar button. Only a separately launched
             // console should have one. Keep the native, resizable WebView2.
             let hwnd = CreateWindowExW(
@@ -383,7 +502,6 @@ mod win32_native {
                 std::ptr::null(),
             );
             if hwnd.is_null() {
-                DeleteObject(bg_brush);
                 CoUninitialize();
                 return Err("CreateWindowExW failed".to_string());
             }
@@ -401,6 +519,7 @@ mod win32_native {
             let _ = DwmSetWindowAttribute(hwnd, 33, &corner_pref as *const _ as *const _, 4);
             let margins = DwmMargins { cx_left: 1, cx_right: 1, cy_top: 1, cy_bottom: 1 };
             let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+            apply_frame_theme(hwnd, is_dark);
 
             ShowWindow(hwnd, SW_SHOW);
             SetForegroundWindow(hwnd);
@@ -432,7 +551,6 @@ mod win32_native {
                 Ok(e) => e,
                 Err(msg) => {
                     windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd);
-                    DeleteObject(bg_brush);
                     CoUninitialize();
                     return Err(msg);
                 }
@@ -461,7 +579,6 @@ mod win32_native {
                 Ok(c) => c,
                 Err(msg) => {
                     windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd);
-                    DeleteObject(bg_brush);
                     CoUninitialize();
                     return Err(msg);
                 }
@@ -490,7 +607,6 @@ mod win32_native {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
-            DeleteObject(bg_brush);
             CoUninitialize();
         }
         Ok(())
@@ -653,6 +769,19 @@ fn build_console_state(state_root: &Path) -> Value {
     let mut brain = load_console_brain_state(state_root);
     let catalog = brain["catalog"].take();
     let prefs = load_prefs(state_root);
+    // renderAll() uses this same preference on each refresh, including changes
+    // made from the HUD. Only the window thread may repaint the native frame.
+    #[cfg(windows)]
+    {
+        let hwnd = CONSOLE_HWND.load(Ordering::Relaxed) as windows_sys::Win32::Foundation::HWND;
+        if !hwnd.is_null() {
+            unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
+                    hwnd, WM_WIN_CMD, WIN_CMD_THEME, (prefs.theme != "light") as isize,
+                );
+            }
+        }
+    }
     let budget = read_budget_status(state_root);
     let ks = KillSwitch::new(state_root).status();
     let agents_md = load_agents_md(state_root);

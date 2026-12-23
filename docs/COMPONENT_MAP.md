@@ -11,7 +11,7 @@
 | `rust/src/traversal.rs`、`rust/src/cdp_list.js`、`rust/src/uia_html.rs` | 任务内列表范围和身份，后两者负责页面与窗口适配。JS 编入 EXE，由目标网页现有运行环境执行 | P20b |
 | `rust/src/receipt.rs`、`rust/src/hitl.rs` | 批动作统计、前台保护、暂停范围、任务摘要与悬停提示 | P20b |
 | `rust/src/win32_desktop/navigation.rs`、`navigation/taskbar.rs` | 前台核验、通用图标和标签匹配、自动隐藏边缘、多屏分组与临时交还 | P20b |
-| `rust/build.rs`、`rust/assets/bob-pilot.ico` | Windows MSVC 构建时写入应用图标资源。HUD 和设置窗共享资源。源图与[尺寸预览](assets/bob-pilot-preview.png)在 `docs/assets/`，开发工具为 `scripts/pack-icon.ps1` 和 `scripts/check-icon.ps1` | P20b |
+| `rust/build.rs`、`rust/assets/bob-pilot.ico` | Windows MSVC 构建时写入应用图标资源。HUD 和设置窗共享资源。`scripts/pack-icon.ps1` 定义透明图标的对称轮廓并生成 ICO，`scripts/check-icon.ps1` 验证 EXE 嵌入资源并生成[尺寸预览](assets/bob-pilot-icon-transparent.png) | P20b |
 | `rust/src/main.rs` | 单二进制 CLI 入口（`hud` / `console` / `mcp` / `init` / `install` / `connect` / `doctor` / `daemon` / `recipe` / `ask` / `status`） | `implemented` |
 | `rust/src/voice.rs`、`speech.rs`、`speech/socket.rs`、`speech/session.rs`、`speech/bench.rs` | P13 WinMM 采集、WinHTTP 双通道、预热与单连接复用、字幕合并、对话控制与显式付费合成测试。HUD 和原生设置窗负责入口 | P20b |
 | `rust/src/brain/readback.rs` | 对照窗口、进程与当轮请求中的图片，区分 UIA 超时回退和未恢复的读取失败 | P20b |
