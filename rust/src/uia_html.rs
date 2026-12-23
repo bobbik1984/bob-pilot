@@ -29,6 +29,40 @@ pub struct RawUiaNode {
     pub is_password: bool,
 }
 
+// A navigation button alone is not a login wall. Only page text or a dialog
+// with an explicit demand, or a sign-in label next to a secret field, qualifies.
+fn login_demand(kind: i32, label: &str) -> bool {
+    matches!(kind, 50020 | 50026 | 50032) && matches!(
+        label.trim().trim_end_matches(['。', '.', '！', '!']).to_ascii_lowercase().as_str(),
+        "请登录" | "请先登录" | "请扫码登录" | "扫码登录" | "登录后继续" | "请登录后继续" |
+        "登录后查看" | "请登录后查看" | "sign in to continue" | "please sign in" | "login required"
+    )
+}
+
+fn browser_login_wall(nodes: &[RawUiaNode]) -> bool {
+    let visible = || nodes.iter().filter(|n| !n.is_offscreen && n.rect.2 > n.rect.0 && n.rect.3 > n.rect.1);
+    let secret = visible().any(|n| n.is_password);
+    visible().any(|n| !n.is_password && (login_demand(n.control_type_id, &n.name)
+        || secret && n.control_type_id == 50000 && matches!(
+            n.name.trim().to_ascii_lowercase().as_str(), "登录" | "登陆" | "sign in" | "log in" | "login"
+        )))
+}
+
+#[test]
+fn browser_login_prompt_excludes_header_and_hidden_dialog() {
+    let node = |kind, label: &str| RawUiaNode {
+        control_type_id: kind, name: label.into(), rect: (1,1,80,20),
+        is_offscreen:false, is_password:false
+    };
+    let button = node(50000, "登录");
+    assert!(!browser_login_wall(std::slice::from_ref(&button)));
+    let mut qr = node(50020, "请扫码登录");
+    assert!(browser_login_wall(std::slice::from_ref(&qr)));
+    qr.is_offscreen = true;
+    assert!(!browser_login_wall(&[qr]));
+    assert!(browser_login_wall(&[button, RawUiaNode { is_password:true, ..node(50004, "") }]));
+}
+
 /// Maps Win32 UIA ControlTypeId to compact HTML tag name & interactivity flag.
 pub fn uia_tag_and_interactive(control_type_id: i32) -> (&'static str, bool) {
     match control_type_id {
@@ -272,7 +306,7 @@ pub fn inspect_window_pseudo_html(hwnd_opt: Option<isize>, max_nodes: usize, gat
         std::thread::spawn(move||{
             if get_window_info(Some(hwnd)).is_some_and(|w|w.pid==pid && !is_uia_forbidden_process(&w.process_name)){
                 let mut ids=Vec::new();
-                let _=tx.send(collect_uia_nodes_win32(hwnd, MAX_DESCENDANTS_FETCH,shallow,None,scanning.then_some(&mut ids)).map(|nodes|(nodes,ids)));
+                let _=tx.send(collect_uia_nodes_win32(hwnd, MAX_DESCENDANTS_FETCH,shallow,None,false,scanning.then_some(&mut ids)).map(|nodes|(nodes,ids)));
             }
         });
         rx.recv_timeout(Duration::from_millis(ms))
@@ -292,6 +326,11 @@ pub fn inspect_window_pseudo_html(hwnd_opt: Option<isize>, max_nodes: usize, gat
     }
     match result {
         Ok(Ok((nodes,ids))) => {
+            if crate::hitl::browser_process(&info.process_name) && browser_login_wall(&nodes) {
+                if let Some(task) = crate::hitl::current() {
+                    return task.wait_for_login(info.hwnd, info.pid);
+                }
+            }
             let mut out = build_pseudo_html(&info.process_name, &info.title, info.bbox(), &nodes, max_nodes);
             if let Some(obj) = out.as_object_mut() {
                 obj.insert("hwnd".into(), json!(info.hwnd));
@@ -341,6 +380,7 @@ fn collect_uia_nodes_win32(
     cap: usize,
     shallow: bool,
     mut frame: Option<&mut crate::hitl::Frame>,
+    browser: bool,
     mut shell_ids: Option<&mut Vec<u64>>,
 ) -> Result<Vec<RawUiaNode>, String> {
     use windows::Win32::Foundation::HWND;
@@ -376,7 +416,7 @@ fn collect_uia_nodes_win32(
             };
             let _ = cache_req.AddProperty(UIA_AutomationIdPropertyId);
             let _ = cache_req.AddProperty(UIA_HasKeyboardFocusPropertyId);
-            if frame.is_none() {
+            if frame.is_none() || browser {
                 let _ = cache_req.AddProperty(UIA_NamePropertyId);
             }
             cache_req
@@ -413,6 +453,13 @@ fn collect_uia_nodes_win32(
                         if is_password {
                             f.blocked = true;
                             f.sensitive = true;
+                            continue;
+                        }
+                        if browser && matches!(ctype,50020|50026|50032)
+                            && el.CachedName().is_ok_and(|n| login_demand(ctype,&n.to_string())) {
+                            f.blocked = true;
+                            f.sensitive = true;
+                            f.login = true;
                             continue;
                         }
                         if ctype==50019 {
@@ -604,7 +651,7 @@ pub fn modal(hwnd: isize) -> bool {
     }
 }
 
-fn address(mut col: usize, row: usize) -> String {
+pub(crate) fn address(mut col: usize, row: usize) -> String {
     let mut letters = String::new();
     while col != 0 {
         col -= 1;
@@ -670,14 +717,16 @@ pub fn handoff_frame(hwnd: isize, pid: u32, gate: &ActionGate) -> Option<crate::
         .is_privacy_blacklisted(&win.process_name, &win.title)
         .is_some()
         || secret_hint(&win.title);
-    if modal(hwnd) || private || win.is_elevated {
+    frame.login = crate::hitl::login_title(&win.process_name, &win.title);
+    if frame.login || modal(hwnd) || private || win.is_elevated {
         frame.blocked = true;
         frame.sensitive = true;
         return Some(frame);
     }
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let browser = crate::hitl::browser_process(&win.process_name);
     std::thread::spawn(move || {
-        let observed = collect_uia_nodes_win32(hwnd, 384, false, Some(&mut frame),None);
+        let observed = collect_uia_nodes_win32(hwnd, MAX_DESCENDANTS_FETCH, false, Some(&mut frame),browser,None);
         let _ = tx.send(observed.ok().map(|_| frame));
     });
     match rx.recv_timeout(std::time::Duration::from_millis(650)) {
@@ -704,7 +753,7 @@ pub(crate) fn guide_nodes(hwnd:isize,pid:u32,gate:&ActionGate)->Option<Vec<RawUi
         || gate.is_privacy_blacklisted(&w.process_name,&w.title).is_some(){return None}
     let (tx,rx)=std::sync::mpsc::channel();
     std::thread::spawn(move ||{
-        let _=tx.send(collect_uia_nodes_win32(hwnd,MAX_DESCENDANTS_FETCH,false,None,None));
+        let _=tx.send(collect_uia_nodes_win32(hwnd,MAX_DESCENDANTS_FETCH,false,None,false,None));
     });
     match rx.recv_timeout(Duration::from_millis(UIA_HARD_TIMEOUT_MS)){
         Ok(result)=>result.ok(),
@@ -719,7 +768,7 @@ pub(crate) fn shell_nodes(hwnd:isize,pid:u32)->Option<Vec<(RawUiaNode,u64)>>{
     let _=std::thread::Builder::new().name("taskbar-uia".into()).spawn(move||{
         if crate::win32_desktop::get_window_info(Some(hwnd)).is_some_and(|w| w.pid==pid && w.process_name.eq_ignore_ascii_case("explorer.exe")) {
             let mut ids=Vec::new();
-            let nodes=collect_uia_nodes_win32(hwnd,400,false,None,Some(&mut ids));
+            let nodes=collect_uia_nodes_win32(hwnd,400,false,None,false,Some(&mut ids));
             let _=tx.send(nodes.map(|v|v.into_iter().zip(ids).collect()));
         }
     });

@@ -370,7 +370,7 @@ tr:hover td { background: var(--bg-secondary); }
           <div class="row-inline" style="padding-top:4px">
             <label style="display:inline-flex;gap:6px;align-items:center;margin:0;cursor:pointer"><input type="checkbox" id="prefPin"> 固定显示输入框</label>
             <label><input type="checkbox" id="prefAutoResume"><span id="autoResumeLabel"></span></label>
-            <label style="display:inline-flex;gap:6px;align-items:center;margin:0;cursor:pointer"><input type="checkbox" id="prefStealth"> 截屏时隐藏自身</label>
+            <label style="display:inline-flex;gap:6px;align-items:center;margin:0;cursor:pointer"><input type="checkbox" id="prefMouseOnly"><span id="mouseOnlyLabel"></span></label>
           </div>
         </div>
       </div>
@@ -644,9 +644,11 @@ function renderAll() {
     "Hover connects without recording. Live streams speech after activation. Esc cancels submission. Default hold shortcuts are Ctrl+Alt+V for instructions and Ctrl+Alt+Q for a crop question." :
     "悬停麦克风时仅预连接，主动录音后检测到人声才上传。Esc 取消提交。默认按住 Ctrl+Alt+V 说指令，Ctrl+Alt+Q 指向提问。";
   document.getElementById("prefAutoResume").checked = !!STATE.prefs?.auto_resume;
-  document.getElementById("autoResumeLabel").textContent = STATE.prefs?.lang?.startsWith("en") ? "Resume 2s after verification" : "验证处理完成后倒计时 2 秒自动继续";
+  document.getElementById("autoResumeLabel").textContent = STATE.prefs?.lang?.startsWith("en") ? "Resume 2s after verification (sign-in stays manual)" : "验证完成后倒计时 2 秒自动继续（登录仍需手动继续）";
   document.getElementById("prefPin").checked = !!STATE.prefs?.pin_input;
-  document.getElementById("prefStealth").checked = !!STATE.prefs?.stealth_capture;
+  document.getElementById("prefMouseOnly").checked = !!STATE.prefs?.mouse_only;
+  document.getElementById("mouseOnlyLabel").textContent = voiceEnglish ?
+    "Mouse only · release global shortcuts (Esc still stops)" : "鼠标优先，释放全局快捷键（保留 Esc 急停）";
   const ks = STATE.kill_switch || {};
   const ksb = document.getElementById("ksBadge");
   ksb.textContent = ks.triggered ? ("已急停: " + (ks.reason || "")) : "运行正常";
@@ -928,8 +930,21 @@ document.getElementById("voiceRoute").onchange = async e => {
   if(r.ok) STATE.prefs.voice_route = r.prefs.voice_route;
 };
 document.getElementById("prefAutoResume").onchange = async e => { await api("/api/prefs", "POST", { auto_resume:e.target.checked }); };
-document.getElementById("prefPin").onchange = async e => { await api("/api/prefs", "POST", { pin_input: e.target.checked }); toast("已保存"); };
-document.getElementById("prefStealth").onchange = async e => { await api("/api/prefs", "POST", { stealth_capture: e.target.checked }); toast("已保存"); };
+for (const [id,key] of [["prefPin","pin_input"],["prefMouseOnly","mouse_only"]]) {
+  document.getElementById(id).onchange = async e => {
+    const input=e.target, prior=!!STATE.prefs?.[key];
+    input.disabled=true;
+    try {
+      const result=await api("/api/prefs","POST",{[key]:input.checked});
+      if(!result.ok || result.prefs[key]!==input.checked) throw new Error();
+      STATE.prefs[key]=input.checked;
+      toast(STATE.prefs.lang?.startsWith("en")?"Saved":"已保存");
+    } catch {
+      input.checked=prior;
+      toast(STATE.prefs.lang?.startsWith("en")?"Could not save":"保存失败");
+    } finally { input.disabled=false; }
+  };
+}
 document.getElementById("ksTriggerBtn").onclick = async () => { await api("/api/kill-switch", "POST", { mode: "trigger", reason: "console_manual" }); await refresh(); toast("已触发急停"); };
 document.getElementById("ksResetBtn").onclick = async () => { await api("/api/kill-switch", "POST", { mode: "reset" }); await refresh(); toast("已解除急停"); };
 document.getElementById("saveAgentsBtn").onclick = async () => { await api("/api/agents-md", "POST", { content: document.getElementById("agentsEditor").value }); toast("AGENTS.md 已保存"); };

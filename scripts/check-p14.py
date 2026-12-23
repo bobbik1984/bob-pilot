@@ -98,7 +98,12 @@ def metrics(handle):
 def run(exe):
     print(platform.version(), hashlib.sha256(Path(exe).read_bytes()).hexdigest(),
           "monitors",ctypes.windll.user32.GetSystemMetrics(80))
-    n = int(sys.argv[2]) if len(sys.argv)>2 else 0
+    n = int(sys.argv[2]) if len(sys.argv)>2 and sys.argv[2].isdigit() else 0
+    if "--secondary" in sys.argv:
+        import win32api, win32gui
+        ctypes.windll.user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
+        work = next(d["Work"] for d in (win32api.GetMonitorInfo(m) for m,_,_ in win32api.EnumDisplayMonitors()) if not d["Flags"] & 1)
+        assert work[2]-work[0]>=720 and work[3]-work[1]>=620
     mixed = n >= 1000
     root = tk.Tk()
     back, front = ("Fixture " + uuid4().hex for _ in range(2))
@@ -148,6 +153,21 @@ def run(exe):
                 root.update()
                 time.sleep(.01)
             w=windows()
+            if "--secondary" in sys.argv:
+                # Tk may resize again after WM_DPICHANGED. Stabilize both frames before binding.
+                for attempt in range(3):
+                    for title,offset,width,height in [(back,220,320,240),(front,160,440,360)]:
+                        win32gui.MoveWindow(w[title]["hwnd"],work[0]+offset,work[1]+offset,width,height,True)
+                        root.update()
+                    for _ in range(30):
+                        root.update()
+                        time.sleep(.015)
+                    w=windows()
+                    if all(abs(w[k]["right"]-w[k]["left"]-width)<30 for k,width in [(front,440),(back,320)]):
+                        break
+                for row in w.values():
+                    assert work[0]<=row["left"]<row["right"]<=work[2] and work[1]<=row["top"]<row["bottom"]<=work[3]
+                print("secondary",w[back]["left"],w[back]["top"])
             read_only="--read-only" in sys.argv
             if w[back]["is_foreground"] and not read_only:
                 # A launcher can foreground the Tk root after mapping the cover.
@@ -222,6 +242,12 @@ def run(exe):
                 # The small orange popup misses all five legacy sample points.
                 cover.overrideredirect(True)
                 cover.geometry("28x26+318+350")
+                if "--secondary" in sys.argv:
+                    root.update()
+                    h=win32gui.GetParent(cover.winfo_id()) or cover.winfo_id()
+                    win32gui.MoveWindow(h,a["left"]+98,a["top"]+130,28,26,True)
+                    root.update()
+                    assert win32gui.WindowFromPoint((a["left"]+108,a["top"]+140)) in [h,cover.winfo_id()]
                 cover.attributes("-topmost",True)
                 root.update()
                 time.sleep(.3)
@@ -242,6 +268,22 @@ def run(exe):
             print("return",res.get("status"))
             assert res["ok"] and windows()[front]["is_foreground"]
             assert not call("focus_window",hwnd=target,restore_previous=True)["ok"]
+            if "--takeover" in sys.argv:
+                assert windows()[front]["is_foreground"]
+                res=call("focus_window",hwnd=target,temporary=True)
+                assert res.get("return_saved") and windows()[back]["is_foreground"]
+                other=tk.Toplevel(root)
+                other.title("Fixture "+uuid4().hex)
+                other.geometry("270x140+410+260")
+                other.update()
+                other.focus_force()
+                root.update()
+                takeover=ctypes.windll.user32.GetAncestor(other.winfo_id(),2)
+                assert takeover and ctypes.windll.user32.GetForegroundWindow()==takeover
+                refused=call("focus_window",hwnd=target,restore_previous=True)
+                assert not refused["ok"] and refused["execution_status"]=="not_executed"
+                assert ctypes.windll.user32.GetForegroundWindow()==takeover
+                print("PASS focus takeover",refused.get("return_reason"),refused["status"])
             print("P14 OK")
         finally:
             p.stdin.close()

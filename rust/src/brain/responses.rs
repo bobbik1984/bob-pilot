@@ -184,6 +184,11 @@ pub(crate) fn normalize_responses_output(resp: &Value) -> Result<Value, String> 
         return Err(format!("Responses API error: {msg}"));
     }
 
+    if resp["status"]=="incomplete" && resp["incomplete_details"]["reason"]!="max_output_tokens"
+        || resp["status"].as_str().is_some_and(|s| !matches!(s,"completed"|"incomplete")) {
+        return Err("response_not_completed".into());
+    }
+    let mut calls=std::collections::HashSet::new();
     let mut texts: Vec<String> = Vec::new();
     let mut tool_calls: Vec<Value> = Vec::new();
 
@@ -213,7 +218,13 @@ pub(crate) fn normalize_responses_output(resp: &Value) -> Result<Value, String> 
                         Some(other) => serde_json::to_string(other).unwrap_or_else(|_| "{}".into()),
                         None => "{}".into(),
                     };
-                    if !name.is_empty() {
+                    if resp["status"]!="completed" || item["status"].as_str().is_some_and(|s|s!="completed")
+                        || name.is_empty() || call_id.is_empty() || !calls.insert(call_id)
+                        || item.get("arguments").is_none()
+                        || !serde_json::from_str::<Value>(&arguments).is_ok_and(|v|v.is_object()) {
+                        return Err("invalid_response_tool_call".into());
+                    }
+                    {
                         tool_calls.push(json!({
                             "id": call_id,
                             "type": "function",
@@ -414,4 +425,16 @@ mod tests {
         let norm_t = normalize_responses_output(&trunc).unwrap();
         assert_eq!(norm_t["choices"][0]["finish_reason"], "length");
     }
+}
+
+#[test]
+fn reject_unfinished_invalid_and_duplicate_calls() {
+    let call=json!({"type":"function_call","name":"desktop_click","call_id":"a","arguments":"{}"});
+    for status in ["incomplete","failed","cancelled","in_progress"] {
+        assert!(normalize_responses_output(&json!({"status":status,"output":[call]})).is_err());
+    }
+    assert!(normalize_responses_output(&json!({"status":"completed","output":[call,call]})).is_err());
+    let mut bad=call;
+    bad["arguments"]=json!("[]");
+    assert!(normalize_responses_output(&json!({"status":"completed","output":[bad]})).is_err());
 }

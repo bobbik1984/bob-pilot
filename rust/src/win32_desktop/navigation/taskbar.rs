@@ -70,6 +70,7 @@ fn reveal(
     ks: &KillSwitch,
     cancel: Option<&AtomicBool>,
     trace: &mut Value,
+    pointer: &mut Handoff<'_>,
 ) -> Result<Option<(WindowInfo, Hit)>, String> {
     let Some(edge) = auto_edge(s) else {
         return Ok(None);
@@ -89,9 +90,7 @@ fn reveal(
         Ok(())
     };
     guard(origin)?;
-    if unsafe { SetCursorPos(edge.0, edge.1) } == 0 {
-        return Err("input_failed".into());
-    }
+    pointer.jump(origin, edge)?;
     trace["auto_hide_hover"] = json!(true);
     let start = Instant::now();
     let mut last = None;
@@ -115,9 +114,6 @@ fn reveal(
         last = Some(rect);
     }
     guard(edge)?;
-    unsafe {
-        SetCursorPos(origin.0, origin.1);
-    }
     Ok(None)
 }
 fn shell_class(hwnd: isize, preview: bool) -> bool {
@@ -309,6 +305,7 @@ fn click(
     old: isize,
     ks: &KillSwitch,
     cancel: Option<&AtomicBool>,
+    pointer: &mut Handoff<'_>,
 ) -> Result<(), String> {
     let (x, y) = norm_to_screen_pixel(hit.rect, 500.0, 500.0);
     let valid = || {
@@ -322,7 +319,7 @@ fn click(
             && matches_now(w)
     };
     wait_for_user_idle(ks, cancel, 0)?;
-    let res = checked_click(
+    let res = click_with_pointer(
         old,
         hit.rect,
         500.,
@@ -332,6 +329,7 @@ fn click(
         ks,
         cancel,
         Some(&valid),
+        pointer,
     );
     if res["ok"] != true {
         return Err(res["status"].as_str().unwrap_or("input_failed").to_owned());
@@ -371,6 +369,7 @@ pub(super) fn activate(
         trace["shell_result"] = json!("ambiguous_title");
         return Ok(false);
     }
+    let mut pointer = Handoff::new(ks, cancel);
     let mut parent = None;
     let mut old = prev;
     for preview in [false, true] {
@@ -396,7 +395,7 @@ pub(super) fn activate(
         }
         if !preview && choice.is_none() {
             if let Some(s) = options.iter().find(|s| auto_edge(s).is_some()) {
-                choice = reveal(s, w, old, ks, cancel, trace)?;
+                choice = reveal(s, w, old, ks, cancel, trace, &mut pointer)?;
             }
         }
         let Some((shell, hit)) = choice else {
@@ -419,7 +418,7 @@ pub(super) fn activate(
         } else {
             "taskbar_label"
         });
-        if let Err(e) = click(&shell, w, &hit, preview, old, ks, cancel) {
+        if let Err(e) = click(&shell, w, &hit, preview, old, ks, cancel, &mut pointer) {
             if e == "guide_target_changed" {
                 trace["shell_result"] = json!(if preview {
                     "thumbnail_recheck_failed"

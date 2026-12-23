@@ -6,7 +6,15 @@
 
 ## 当前源码与正式版
 
-当前正式版为 **[P20b](docs/evidence/2026-12-22-office-reliability.md#p20b-release)**，包含慢速 [Logo 操作指针](docs/assets/bob-pilot-cursor.png)与[八点点击反馈](docs/assets/bob-pilot-click-dots.png)。支持[运行时模型目录](docs/model-catalog-schema.md)。本版包括 Agent 自助维护目录、[多步向导、单步协作与指向问答](docs/FEATURES.md#p12)、[按住说话、任务纠偏与连接复用](docs/FEATURES.md#p13)。语音自动模式优先 GPT，未配置时再查 Gemini。转写独立于主力模型，使用云端服务可能计费。网络超时及真实麦克风等项目仍待验收。
+当前正式版 **[P22c](docs/evidence/2026-12-23-p22c.md#p22c-release)** 在操作结束后将鼠标还到接管前的位置。你接手移动过鼠标时，会保留新的位置。
+
+[P22b](docs/evidence/2026-12-23-p22b.md)支持截图和录屏展示桌宠。悬停点左上角「−」收进任务栏，点任务栏图标还原。识别登录拦截后会暂停，选择「我来登录」或「不用登录」。处理完点小球、输入“继续”，也可以点麦克风说“继续”。
+
+[P22](docs/evidence/2026-12-23-p22.md)增加双屏验收、账号模型核对与实验性单轮音频管道。用 `account-models openai` 或 `account-models deepseek` 主动查询已配置的官方账号。结果仅列本地目录命中项和总数，不能确认赠金抵扣。
+
+本版整合 [P21 办公改进](docs/evidence/2026-12-22-p21.md)，包括桌面 Excel 续填、网页表格读回、鼠标模式和语音建连调整。
+
+沿用 [P20b](docs/evidence/2026-12-22-office-reliability.md#p20b-release) 的慢速 [Logo 操作指针](docs/assets/bob-pilot-cursor.png)与[八点点击反馈](docs/assets/bob-pilot-click-dots.png)。支持[运行时模型目录](docs/model-catalog-schema.md)。本版包括 Agent 自助维护目录、[多步向导、单步协作与指向问答](docs/FEATURES.md#p12)、[按住说话、任务纠偏与连接复用](docs/FEATURES.md#p13)。语音自动模式优先 GPT，未配置时再查 Gemini。转写独立于主力模型，使用云端服务可能计费。语音输入后续单独优化，网络超时及真实麦克风等项目仍待验收。
 
 ## Agent First
 

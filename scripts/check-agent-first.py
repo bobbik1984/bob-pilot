@@ -53,6 +53,8 @@ def main(candidate: Path) -> None:
         assert not (state / "SKILL.md").exists()
         connect = json.loads(call("connect", "--json"))
         assert connect["agent_contract"] == caps
+        assert caps["explicit_account_query"]["automatic"] is False
+        assert caps["voice_dialog"]["tools"] is False and caps["voice_dialog"]["microphone"] is False
         assert Path(connect["transport"]["command"]) == exe
         doctor = json.loads(call("doctor"))
         assert doctor["ok"]
@@ -69,6 +71,14 @@ def main(candidate: Path) -> None:
         assert len(replies) == len(requests)
         assert "resources" in replies[0]["result"]["capabilities"]
         assert [t["name"] for t in replies[1]["result"]["tools"]] == caps["mcp"]["tools"]
+        tools = {t["name"]:t["annotations"]["readOnlyHint"] for t in replies[1]["result"]["tools"]}
+        assert len(tools)==28 and sum(tools.values())==10
+        assert not any(tools[k] for k in ("pilot_modes","pilot_sheet_read_tsv","pilot_desktop_click","pilot_kill_switch"))
+        requests = [("initialize", {})]+[("tools/call",dict(name="pilot_modes",arguments={"handoff":op})) for op in ("status","pause","stop")]
+        stream="".join(json.dumps(dict(jsonrpc="2.0",id=i,method=m,params=p))+"\n" for i,(m,p) in enumerate(requests))
+        for raw,mode in zip(call("mcp",data=stream).splitlines()[1:],["Running","Paused","Stopped"],strict=True):
+            card=json.loads(json.loads(raw)["result"]["content"][0]["text"])["companion_card"]
+            assert card["read_only"] and len(card["lines"])==3 and card["lines"][1]==mode
         assert [r["name"] for r in replies[2]["result"]["resources"]] == uris
         contents = [r["result"]["contents"][0]["text"] for r in replies[3:-1]]
         assert contents[2].strip() == guide and json.loads(contents[5])["catalog"]["selection"] == selection

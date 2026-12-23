@@ -1,30 +1,35 @@
 # BobPilot — 当前阶段与施工合同（CURRENT_STAGE）
 
-**当前正式版为 [P20b](evidence/2026-12-22-office-reliability.md#p20b-release)，包含 AF-01、P12e、P13b、P14c、办公任务可靠性更新和八点点击反馈。** 采用纯 Rust 单 EXE，提供独立 HUD、WebView2 设置与 28 个 MCP 工具。已同步本机稳定安装，尚未覆盖的实机场景继续跟踪。
+**当前正式版为 [P22c](evidence/2026-12-23-p22c.md#p22c-release)**，2026-12-23 已同步本机稳定安装和离线包。纯 Rust 单 EXE，独立 HUD、WebView2 设置与 28 个 MCP 工具。219 项离线测试通过，8 项按条件忽略，20/20 组回归通过。当前无独立候选。
+
+- [鼠标归位](evidence/2026-12-23-p22c.md)在连续物理操作后将指针还到原位，用户移动、暂停或停止时不抢回。
+- [桌宠与登录接力](evidence/2026-12-23-p22b.md)支持截图录屏、最小化和任务栏恢复。登录拦截时可选择自行登录或尝试访客路径，继续前先复核原步骤。
+- [双屏与宿主](evidence/2026-12-23-p22.md)覆盖双屏教学、公开表格筛选复原、账号可见模型、工具副作用提示与伴随屏只读状态。语音首字与连接可靠性未达标。
+- [办公任务](evidence/2026-12-22-p21.md)包括窗口绑定的 Excel 对账、网页名称框批读、剪贴板保护、Responses 流式收尾和鼠标模式。
 
 | 范围 | 已有证据 | 尚未完成 |
 |---|---|---|
 | 运行时目录 | [正式分发验证](evidence/2026-12-22-catalog-vision.md#正式分发验证)。单 EXE 可用内置模型，用户可另配本地文件或订阅。 | 目录声明不保证某个账号有使用权限。 |
-| [AF-01](model-catalog-schema.md#af-01) | [宪章、指南、6 个只读资源、个人记录增改和撤销](evidence/2026-12-22-af01.md#af-01c)，宿主按 [MR-01](model-catalog-schema.md#mr-01) 检索和选型。 | 宿主接入与个人维护流程继续实机复核。 |
-| [P12.1 / P12.2](FEATURES.md#p12) | [单步指引与局部只读问答](evidence/2026-12-22-p12.md)。 | 待多屏、快捷键与可见浮签实机验收。 |
-| [P12.3 / P12d](FEATURES.md#p12) | [多步自动推进、菜单路径、鼠标单步协作](evidence/2026-12-22-p12d.md)。离线 181 项通过、3 项跳过，15/15 组回归。 | 已分开验证 UIA 读取和三步浮签换位。真实前台组合流程、鼠标取消和代点仍需验收。 |
-| **P20b** | [取帧压力、动态列表、表格、提交、协作和语音对照](evidence/2026-12-22-office-reliability.md)。 | 真实工作表切换、多屏、完整 HUD 交接、真人语音待确认。 |
-| **P14c** | [图标、任务栏与交还复测](evidence/2026-12-22-p14.md#p14c)通过。单屏实测分组、自动回退、连续访问后交还及身份变化拒绝。 | 待跨应用、自动隐藏任务栏、多屏 DPI 与用户接管复核。 |
+| [AF-01](model-catalog-schema.md#af-01) | [宪章、指南、6 个只读资源、个人记录增改和撤销](evidence/2026-12-22-af01.md#af-01c)，宿主按 [MR-01](model-catalog-schema.md#mr-01) 检索和选型。 | [隔离宿主与个人目录复核已过](evidence/2026-12-22-p21.md)，Bob 主工程挂载另计。 |
+| [P12.1 / P12.2](FEATURES.md#p12) | [单步指引与局部只读问答](evidence/2026-12-22-p12.md)。 | 双屏浮签与合成视觉问答见 P22，真实应用的局部范围待核。 |
+| [P12.3 / P12d](FEATURES.md#p12) | [多步自动推进、菜单路径、鼠标单步协作](evidence/2026-12-22-p12d.md)。离线 181 项通过、3 项跳过，15/15 组回归。 | 双屏前台 UIA、换位、穿透、同名拒绝和取消已过。原生菜单联动已过，真人代点待验。 |
+| **P20b** | [取帧压力、动态列表、表格、提交、协作和语音对照](evidence/2026-12-22-office-reliability.md)。 | 临时 Excel 切表与双屏已测，完整 HUD 交接、真人语音待确认。 |
+| **P14c** | [图标、任务栏与交还复测](evidence/2026-12-22-p14.md#p14c)通过。单屏实测分组、自动回退、连续访问后交还及身份变化拒绝。 | 双屏切换与归还已测，自动隐藏任务栏和实际接管待核。 |
 | **P12e** | [窗口控件超时与截图回退](evidence/2026-12-22-p12e.md)。离线 183 项通过、3 项跳过，16/16 组回归。 | 待用户在原应用复核可见范围与读取准确性。 |
 | [P13.1–P13.3](FEATURES.md#p13) | [实时字幕、按住说话、指向提问与任务纠偏](evidence/2026-12-22-p13.md)。 | 待真实麦克风与在途任务接力。 |
 | **P13b** | [预热与短时复用](evidence/2026-12-22-p13b.md)。离线单测 172 项通过，3 项默认跳过，回归 14/14 组。语音自动模式优先 GPT，任务模型不变。 | 联网主对照 36 次中 29 次拿到终稿，27 次同时命中指定路径。严格断言未通过，未实现稳定 500 ms 出字。 |
 
-**下一步**　按 [P20 实测缺口](#p14d)进行授权现场验收。完整规划见[提升路线与依赖](DEVELOPMENT_ROUTE.md#reliability-plan)，可观察判据见[验收标准](FEATURES.md#reliability-acceptance)。P10、P11、P12、P13 与 AF-01 的原有现场验收继续保留在[需求池](../todo.md)。本地中文识别尚未实测，正式版未打包离线模型。
+**下一步**　语音输入优化留作独立专项。Bob 连接器和 G2 伴随屏仍待联调，参见[接入建议](ARCHITECTURE.md#bob-g2)。按 [P20 实测缺口](#p14d)继续现场验收。完整规划见[提升路线与依赖](DEVELOPMENT_ROUTE.md#reliability-plan)，可观察判据见[验收标准](FEATURES.md#reliability-acceptance)。P10、P11、P12、P13 的剩余现场验收继续保留在[需求池](../todo.md)。本地中文识别尚未实测，正式版未打包离线模型。
 
 **历史对照**　[八模型办公场景](evidence/2026-12-21-model-benchmark.md)、[十一模型对照](evidence/2026-12-21-fair-comparison.md)、[浏览器与 OCR 诊断](evidence/2026-12-21-browser-and-ocr.md)反映当时版本。P11 已引入 Responses 适配和浏览器策略硬约束。当前行为以[功能与验收](FEATURES.md)为准。
 
 <a id="p14d"></a>
 ## P20 办公任务 · P14d 与 P15–P20
 
-- 正式版采用圆点候选 `dist/bob-pilot-p20b-dots-preview.exe`，复现候选时使用 `-CandidateOnly -CandidateTag p20b-dots`，保留原 P20b 和慢速候选。参见[圆点预览](assets/bob-pilot-click-dots.png)。
+- P20b 发布时采用圆点候选 `dist/bob-pilot-p20b-dots-preview.exe`，复现候选时使用 `-CandidateOnly -CandidateTag p20b-dots`，保留原 P20b 和慢速候选。参见[圆点预览](assets/bob-pilot-click-dots.png)。
 - 主线见[提升路线](DEVELOPMENT_ROUTE.md#reliability-plan)。先用 P14c 对照，再以 P14d 验证有界取帧，生成 P20 后以 P20a 复核，P20b 改用 [Logo 小箭头](assets/bob-pilot-cursor.png)。点击时引导动画不移动系统指针，仅在落点与安全归还时移动。候选保留独立文件名，禁止安装脚本误覆盖正式版。
 - 执行层仅证明已观测的对象和结果。消息重要性由宿主或独立版模型判断。UIA 没有可信清单时不给百分比。表格读回不能证明保存，网页提交需独立回执。发生通信异常时禁止自动补发。
-- [实测记录](evidence/2026-12-22-office-reliability.md)与[需求池](../todo.md)列出剩余验证。优先核对真实业务窗口和桌面工作表身份，之后验证真人语音与多屏。切换服务器、安装、重启和推送均不在本次候选范围。
+- [实测记录](evidence/2026-12-22-office-reliability.md)与[需求池](../todo.md)列出剩余验证。本轮只授权公开人口表、合成数据和临时 Excel。真人语音放在最后。切换服务器、安装、重启和推送均不在本次候选范围。
 
 **验收与停止**　采用[共同验收规则](FEATURES.md#accept-bench)。离线部分保持 0 编译警告、0 测试失败、既有回归组全部通过及 28 个 MCP 工具。保留微信 PC 4.0 与飞书零 UIA、内存取帧、输入门禁和只读后台并行。真实桌面操作、付费请求和正式分发各按原授权范围执行。发生错误目标访问、接管后追加输入或崩溃立即停止相关用例，不重放，退回保留的 P14c 候选并停止问题路径。将实际结果追加至脱敏验收记录。缺少多屏或自动隐藏环境时，允许在隔离夹具推进 B 的只读部分，现场验收继续挂起。
 
@@ -80,7 +85,7 @@
   - `security/policy.py` + `ui/server.py` + `ui/static/index.html`：新增 `wechat_mode`（`readonly` / `draft_assist` / `interactive_confirm`）三档开关并接入设置抽屉；UIA / Hook / 读库 / 后台轮询永久禁用
 - `[x]` **P7 Phase 1（纯 Rust 单二进制 `bob-pilot.exe` v0.2.0，见 `BP-D-013`）**：
   - `rust/`（离线 LTO+strip 编译产物体积 **1.47 MB**，`1,538,560` bytes，零 Python/WebView2/Electron 依赖）
-  - 原生 Win32 逐像素透明旋转斐波那契原子球 HUD（`hud.rs`，`UpdateLayeredWindow` + `Alt+Space` + 右键菜单切换模式/微信档位/急停/隐身/打开原版 Edge）
+  - 原生 Win32 逐像素透明旋转斐波那契原子球 HUD（`hud.rs`，`UpdateLayeredWindow` + `Alt+Space` + 右键菜单切换模式/微信档位/急停/最小化/打开原版 Edge）
   - SID 锁定 Windows Named Pipe 单实例守护进程（`ipc.rs` + `runtime.lock`）+ 与 Python 完全互通的 `kill_switch.json` / `desktop_writer.lock` / `hud_prefs.json` / `audit.jsonl`（`state.rs` + `safety.rs`）
   - 纯 Win32 DPIv2 桌面执行与视觉引擎（`win32_desktop.rs`：截屏/ROI 局部差分/贝塞尔鼠标/Calm Guard/Unicode 打字/穿透光环与 Tutor 框/隐私剪贴板/无自动化标记 Edge 启动器）
   - 19 工具原生 stdio JSON-RPC 2.0 MCP Server（`mcp.rs`）+ 一键启动脚本 `scripts/launch-hud-rs.ps1`
@@ -92,10 +97,10 @@
   - `rust/src/brain.rs`：默认推荐 `deepseek-flash`（1214+，关闭长思考 `thinking.type="disabled"`，国内免代理直连）+ 可选授权兜底 `gpt-6.1-terra`（`allow_fallback=false` 默认不跨渠道切换）；缓存友好固定前缀 + 达到阈值分段摘要压缩；按缓存命中计费（`\$0.003/1M`）并审计记录实际返回 `reported_model` 与单任务限额（`25` 步 / `180s` / `\$0.20`）
   - `rust/src/win32_desktop.rs`：新增 `browser_open_url`（直接复用用户日常 Edge/Chrome 新开标签页，不传 `--user-data-dir` 与 `--enable-automation`）；隔离工作窗改为持久化 `edge_agent_profile`；新增 UIPI 管理员提权窗口检测（`is_window_elevated`）明确中文提示
   - `rust/src/state.rs`：`HudPrefs` 新增 `pin_input`（默认 `false`）与 `knowledge_registry`；自动生成并只读热加载 `%LOCALAPPDATA%\bob-pilot\AGENTS.md`；近期 6 轮会话经 `sanitize_text` 脱敏持久化至 `memory/recent_chat.json`；白名单环境变量 Key 引用（`env:VAR_NAME`，绝不私扫 `.env`）；纯 Rust 只读 `kb_lookup_projects`（屏蔽 `.env`/密钥/Cookie）
-  - `rust/src/hud.rs`：输入框默认隐藏（仅留纯小球 0 遮挡），鼠标移到小球上不抢焦点平滑浮现（含过渡走廊 + 离开 1.2s 自动收起 + `Alt+Space` 键盘聚焦 + 右键「固定显示输入框」与「打开工作规范 (AGENTS.md)」）；HUD 三窗默认开启 `WDA_EXCLUDEFROMCAPTURE` 截屏隐身
+  - `rust/src/hud.rs`：输入框默认隐藏（仅留纯小球 0 遮挡），鼠标移到小球上不抢焦点平滑浮现（含过渡走廊 + 离开 1.2s 自动收起 + `Alt+Space` 键盘聚焦 + 右键「固定显示输入框」与「打开工作规范 (AGENTS.md)」）。P22b 按 BP-D-028 移除截屏排除
   - 单测：**27/27 通过**；Release LTO 单二进制 **1.64 MB**（`1,724,416` bytes）
 - `[x]` **P8.1.5（互不干扰包：AI 专属光标 + 礼让暂停/橙球一键继续 + 纯 Rust 后台 CDP 网页桥）**：
-  - `rust/src/win32_desktop.rs`：纯软件 SDF 渲染青蓝色 `Bob` AI 专属悬浮光标（带深色 `"AI"` 铭牌，`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE` + `WDA_EXCLUDEFROMCAPTURE` 不污染截图），操作完成后自动将物理光标归位至用户原处；新增 `wait_for_user_idle`（`GetLastInputInfo` ≥ 800ms 礼让等待，自动排除自身注入时间戳 `LAST_AGENT_INPUT_TICK`）
+  - `rust/src/win32_desktop.rs`：悬浮光标后续改为小箭头与八点反馈，P22b 允许录屏显示，操作完成后自动将物理光标归位至用户原处；新增 `wait_for_user_idle`（`GetLastInputInfo` ≥ 800ms 礼让等待，自动排除自身注入时间戳 `LAST_AGENT_INPUT_TICK`）
   - `rust/src/cdp.rs`（零新增 crate 依赖，纯 `std` + SHA-1 + RFC 6455）：仅限回环（`127.0.0.1`/`localhost`）连接持久化工作 Edge `edge_agent_profile`（`:9222`），自动拉起并执行后台 `web_bg_open` / `web_bg_snapshot` / `web_bg_click` / `web_bg_type`（零抢鼠标、零抢焦点，拦截高危点击与密码/支付输入框）
   - `rust/src/brain.rs` + `rust/src/safety.rs`：接入 4 个 `web_bg_*` 工具（`observe`/`tutor` 仅允许只读 `web_bg_snapshot`）；遇到 `paused_user_busy` / `human_takeover` / `focus_lost` 立即结构化暂停（`paused_for_user=true`）并写入明确继续上下文；清理未使用的 `compute_usage_cost_usd` 告警
   - `rust/src/hud.rs`：新增暖橙金色 `OrbState::Paused` 呼吸态与输入框提示，用户左键点击橙色小球（或右键菜单「▶ 继续暂停的任务」）即可一键接续刚才中断的任务
@@ -206,13 +211,13 @@
 <a id="preview"></a>
 ## 3. 候选版验证
 
-在仓库根目录执行。离线构建要求本机已缓存依赖。候选构建只生成单独命名的文件，跳过稳定路径同步。使用独立状态目录运行隔离检查，避免修改常用配置。
+下列命令复现 P22c 发布前的候选。后续开发请另设候选标签，避免覆盖该验证文件。在仓库根目录执行。离线构建要求本机已缓存依赖。候选构建只生成单独命名的文件，跳过稳定路径同步。使用独立状态目录运行隔离检查，避免修改常用配置。
 
 ```powershell
 cargo test --manifest-path rust/Cargo.toml --offline
 .\scripts\regression-rs.ps1
-.\scripts\build-rs.ps1 -Offline -CandidateOnly -CandidateTag p20b-dots
-$exe = '.\dist\bob-pilot-p20b-dots-preview.exe'
+.\scripts\build-rs.ps1 -Offline -CandidateOnly -CandidateTag p22c
+$exe = '.\dist\bob-pilot-p22c-preview.exe'
 $before = $env:BOB_PILOT_STATE_DIR
 try {
     $env:BOB_PILOT_STATE_DIR = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
@@ -228,4 +233,4 @@ try {
 }
 ```
 
-经允许，可在交互桌面执行 `python -B -X utf8 scripts/check-p14.py dist/bob-pilot-p20b-dots-preview.exe`。该开发夹具需要 Tk 与 Pillow，生成两扇临时窗口并通过候选 MCP 读图、切换与归还。另见[任务栏实测命令](evidence/2026-12-22-p14.md#p14c)，会实际移动鼠标并切换窗口。正式同步、在线付费验证和真实前台操作须另行授权。原有 HUD 和 MCP 进程无需为源码同步退出。
+经允许，可在交互桌面执行 `python -B -X utf8 scripts/check-p14.py dist/bob-pilot-p22c-preview.exe`。该开发夹具需要 Tk 与 Pillow，生成两扇临时窗口并通过候选 MCP 读图、切换与归还。另见[任务栏实测命令](evidence/2026-12-22-p14.md#p14c)，会实际移动鼠标并切换窗口。正式同步、在线付费验证和真实前台操作须另行授权。原有 HUD 和 MCP 进程无需为源码同步退出。

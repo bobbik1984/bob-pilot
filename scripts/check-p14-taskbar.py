@@ -1,4 +1,4 @@
-"""Opt-in live Explorer test. Only BobPilot drives input; Tk owns the disposable targets."""
+"""Opt-in live Explorer test. Tk owns disposable targets. --takeover simulates a one-pixel user movement."""
 import ctypes
 import json
 import os
@@ -62,22 +62,31 @@ def standalone(exe, env, targets, pump):
     assert not ({"hwnd", "title", "process_name"} & returns[0].keys())
 
 
-def require_idle():
+def require_idle(timeout=0):
     # Never start a fresh case in the middle of user input.
     data=(ctypes.c_uint32*2)(8,0)
-    assert ctypes.windll.user32.GetLastInputInfo(ctypes.byref(data))
-    idle=(ctypes.windll.kernel32.GetTickCount()-data[1]) & 0xffffffff
-    if idle<3000:
-        raise SystemExit("SKIP active user before fixture")
+    end = time.monotonic() + timeout
+    while True:
+        assert ctypes.windll.user32.GetLastInputInfo(ctypes.byref(data))
+        idle=(ctypes.windll.kernel32.GetTickCount()-data[1]) & 0xffffffff
+        if idle>=3000:
+            return
+        if time.monotonic() >= end:
+            raise SystemExit("SKIP active user before fixture")
+        time.sleep(.2)
 
 
 def run(exe, grouped, direct, second, ambiguous):
-    require_idle()
+    require_idle(45 if "--wait-idle" in sys.argv else 0)
     suffix = uuid4().hex[:8]
     assert ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
         "Local.WindowTest." + suffix) == 0
+    source = None
     root = None
     counts = [0, 0]
+    moved = []
+    wheel = []
+    take_over = False
 
     def pointer():
         xy = (ctypes.c_long * 2)()
@@ -91,7 +100,21 @@ def run(exe, grouped, direct, second, ambiguous):
         def click():
             counts[idx] += 1
             btn.configure(text="Checked")
+            if take_over and not moved:
+                import win32gui
+                def nudge():
+                    point=pointer()
+                    assert point and win32gui.GetForegroundWindow()==target
+                    x,y=point
+                    dst=(x+1,y)
+                    for spot in (point,dst):
+                        assert win32gui.GetAncestor(win32gui.WindowFromPoint(spot),2)==target
+                    assert not ctypes.windll.user32.GetAsyncKeyState(1)&0x8000
+                    assert pointer()==point and ctypes.windll.user32.SetCursorPos(*dst)
+                    moved.append(dst)
+                root.after(120,nudge)
         btn = tk.Button(win, text="Check", command=click)
+        btn.bind("<MouseWheel>",lambda event:wheel.append(event.delta))
         btn.pack(expand=True, fill="both")
         win.update()
         return win.title()
@@ -164,8 +187,33 @@ def run(exe, grouped, direct, second, ambiguous):
                 root.iconify()
                 pump(.55)
             pump(.5)
+            if "--pointer" in sys.argv:
+                # A generated origin with a stable title. Never try to return
+                # to a changing document in the user's application.
+                require_idle()
+                source=subprocess.Popen([sys.executable,"-B","-X","utf8",__file__,"--source",suffix],
+                    stdin=subprocess.PIPE,stdout=subprocess.PIPE,encoding="utf-8",
+                    creationflags=subprocess.CREATE_NO_WINDOW)
+                start=(int(source.stdout.readline()),source.pid)
+                pump(.4)
+                if observe()[0]!=start:
+                    require_idle()
+                    # Click the blank synthetic origin only if fully exposed.
+                    import win32api,win32gui,win32process
+                    l,t,r,b=win32gui.GetWindowRect(start[0])
+                    point=((l+r)//2,(t+b)//2)
+                    def exposed():
+                        return win32gui.GetAncestor(win32gui.WindowFromPoint(point),2)==start[0] and win32process.GetWindowThreadProcessId(start[0])[1]==source.pid
+                    assert exposed()
+                    win32api.SetCursorPos(point)
+                    pump(.15)
+                    assert pointer()==point and exposed()
+                    assert not any(win32api.GetAsyncKeyState(k)&0x8000 for k in (1,2,16,17,18,91,92))
+                    win32api.mouse_event(2,0,0)
+                    win32api.mouse_event(4,0,0)
+                    pump(1.8)
             orig,windows=observe()
-            if orig != start and orig is not None and orig[1] == os.getpid():
+            if "--pointer" not in sys.argv and orig != start and orig is not None and orig[1] == os.getpid():
                 # Some launchers give the fixture the foreground on creation.
                 # Only return from our own fixture to the exact pre-test window.
                 rows=call("list_windows",max_windows=100)["windows"]
@@ -196,12 +244,17 @@ def run(exe, grouped, direct, second, ambiguous):
                 assert not res.get("completed_inputs") and counts==[0,0] and observe()[0]==orig
                 print("PASS same-title group refused before input")
                 return
+            origin=pointer()
+            assert origin
             res=call("focus_window",**args)
             pump(.32)
             if not res.get("ok"):
                 # The fixture's own event counters are still available after a pause.
                 print("stopped without business click",counts)
                 raise AssertionError(res.get("status"))
+            if "--pointer" in sys.argv:
+                assert pointer()==origin, "taskbar left pointer behind"
+                print("PASS taskbar returned to original pixel")
             active,_=observe()
             print("correct target",active==(target,os.getpid()))
             assert res["ok"] and active==(target,os.getpid()) and res.get("return_saved")
@@ -211,6 +264,28 @@ def run(exe, grouped, direct, second, ambiguous):
             pump(.22)
             print("fixture clicks",counts)
             assert counts==([0,1] if second else [1,0]) and observe()[0]==active
+            if "--pointer" in sys.argv:
+                assert pointer()==origin
+                assert call("scroll",hwnd=target,x_norm=450,y_norm=600,dy=120)["ok"]
+                pump(.18)
+                assert pointer()==origin and len(wheel)==1
+                assert call("drag",hwnd=target,x1_norm=300,y1_norm=560,x2_norm=640,y2_norm=620)["ok"]
+                pump(.18)
+                assert pointer()==origin and observe()[0]==active
+                print("PASS click, wheel and drag returned to original pixel")
+                before=sum(counts)
+                steps=[dict(op="click",x_norm=300,y_norm=500),dict(op="sleep",ms=550)]
+                if "--takeover" in sys.argv:
+                    take_over=True
+                    assert call("batch",hwnd=target,steps=steps)["ok"]
+                    assert len(moved)==1 and pointer()==moved[0] and sum(counts)==before+1
+                    print("PASS external one-pixel move retained, no snap back")
+                    return
+                steps.append(dict(op="click",x_norm=630,y_norm=500))
+                assert call("batch",hwnd=target,steps=steps)["ok"]
+                pump(.18)
+                assert sum(counts)==before+2 and pointer()==origin
+                print("PASS two-click batch returned to original pixel")
             if "--changed" in sys.argv:
                 # The same HWND now represents a different document. Do not take focus away.
                 (sibling if second else root).title("Changed " + suffix)
@@ -230,6 +305,8 @@ def run(exe, grouped, direct, second, ambiguous):
             returned=observe()[0]==orig
             print("original restored",returned)
             assert back["ok"] and returned and back["hwnd"]==orig[0]
+            if "--pointer" in sys.argv:
+                assert pointer()==origin
             assert not call("focus_window",hwnd=target,restore_previous=True)["ok"]
             assert observe()[0]==orig
             if direct:
@@ -238,12 +315,31 @@ def run(exe, grouped, direct, second, ambiguous):
         finally:
             if root is not None:
                 root.destroy()
+            if source is not None:
+                source.stdin.close()
+                source.wait(timeout=5)
             p.stdin.close()
             code=p.wait(timeout=5)
             assert code==0
 
 
-if __name__=="__main__":
+if __name__=="__main__" and sys.argv[1:2]==["--source"]:
+    assert ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Local.Source."+sys.argv[2])==0
+    host=tk.Tk()
+    host.title("Pointer origin "+sys.argv[2])
+    host.geometry("300x150+230+530")
+    tk.Label(host,text="Pointer return test").pack(expand=True)
+    host.update()
+    print(ctypes.windll.user32.GetAncestor(host.winfo_id(),2),flush=True)
+    done=threading.Event()
+    def listen():
+        sys.stdin.read()
+        done.set()
+    threading.Thread(target=listen,daemon=True).start()
+    while not done.wait(.01):
+        host.update()
+    host.destroy()
+elif __name__=="__main__":
     run(str(Path(sys.argv[1]).resolve(strict=True)),
         bool({"--group","--second","--ambiguous","--standalone"}.intersection(sys.argv)),
         "--taskbar" in sys.argv,"--second" in sys.argv,"--ambiguous" in sys.argv)

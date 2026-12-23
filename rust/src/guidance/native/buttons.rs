@@ -180,7 +180,6 @@ impl Buttons {
             if hwnd.is_null() {
                 return None;
             }
-            SetWindowDisplayAffinity(hwnd, 0x11);
             self.window = Some(Overlay(hwnd));
         }
         let hwnd = self.window.as_ref()?.0;

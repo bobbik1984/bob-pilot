@@ -79,14 +79,14 @@ pub struct HudPrefs {
     pub ask_key: String,
     pub voice_route: String,
     pub push_key: String,
+    #[serde(default)]
+    pub mouse_only: bool,
     pub control_mode: String,
     pub resource_mode: String,
     pub browser_mode: String,
     pub wechat_mode: String,
     pub pin_input: bool,
     pub auto_resume: bool,
-    #[serde(default)]
-    pub capture_stealth: bool,
     pub knowledge_registry: String,
 }
 
@@ -102,13 +102,13 @@ impl Default for HudPrefs {
             ask_key: "Q".into(),
             voice_route: "auto".into(),
             push_key: "V".into(),
+            mouse_only:false,
             control_mode: "copilot".to_string(),
             resource_mode: "balanced".to_string(),
             browser_mode: "auto".to_string(),
             wechat_mode: "readonly".to_string(),
             pin_input: false,
             auto_resume: false,
-            capture_stealth: false,
             knowledge_registry: String::new(),
         }
     }
@@ -192,9 +192,7 @@ impl HudPrefs {
         if let Some(v) = map.get("pin_input").and_then(|v| v.as_bool()) {
             p.pin_input = v;
         }
-        if let Some(v) = map.get("capture_stealth").and_then(|v| v.as_bool()) {
-            p.capture_stealth = v;
-        }
+        p.mouse_only=map.get("mouse_only").and_then(Value::as_bool).unwrap_or(false);
         if let Some(v) = map.get("knowledge_registry").and_then(|v| v.as_str()) {
             p.knowledge_registry = v.trim().to_string();
         }
@@ -228,6 +226,9 @@ pub fn save_prefs_patch(root: &Path, patch: &Map<String, Value>) -> Result<HudPr
     for (k, v) in patch {
         map.insert(k.clone(), v.clone());
     }
+    // Retire both historical spellings on the next ordinary preference write.
+    map.remove("capture_stealth");
+    map.remove("stealth_capture");
     let prefs = HudPrefs::from_json_map(&map);
     if let Some(v) = serde_json::to_value(&prefs).ok().and_then(|v| v.as_object().cloned()) {
         for (k, val) in v {
@@ -621,12 +622,6 @@ mod tests {
         let saved: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(saved.get("custom_key").and_then(|v| v.as_str()), Some("keep_me"));
         assert!(!prefs.pin_input);
-        assert!(!prefs.capture_stealth);
-        for mode in [true,false] {
-            patch.insert("capture_stealth".into(),json!(mode));
-            save_prefs_patch(td.path(),&patch).unwrap();
-            assert_eq!(load_prefs(td.path()).capture_stealth,mode);
-        }
     }
 
     #[test]
@@ -700,5 +695,23 @@ fn point_shortcuts_are_opt_out_and_survive_mode_updates() {
         patch.insert("control_mode".into(),json!("tutor"));
         save_prefs_patch(td.path(),&patch).unwrap();
         assert_eq!(load_prefs(td.path()).ask_key,expected);
+    }
+}
+
+#[test]
+fn mouse_and_capture_preferences_have_one_authority() {
+    let td=tempfile::tempdir().unwrap();
+    let root=td.path();
+    assert!(!load_prefs(root).mouse_only);
+    for key in ["capture_stealth","stealth_capture"] {
+        let path=root.join("hud_prefs.json");
+        fs::write(&path,json!({(key):true,"mouse_only":true,"extra":7}).to_string()).unwrap();
+        assert!(load_prefs(root).mouse_only);
+        let patch=json!({"pin_input":true, (key):true});
+        let p=save_prefs_patch(root,patch.as_object().unwrap()).unwrap();
+        assert!(p.pin_input && p.mouse_only);
+        let stored:Value=serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(stored["extra"],7);
+        assert!(stored.get(key).is_none());
     }
 }

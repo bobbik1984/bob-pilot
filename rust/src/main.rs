@@ -125,6 +125,15 @@ fn main() {
             }
             Ok(())
         }
+        #[cfg(windows)]
+        "voice-dialog" => speech::dialog::run(&state_root,&args[1..]),
+        #[cfg(windows)]
+        "account-models" if args.len()==2 => {
+            let report=brain::account_models(&state_root,&args[1]);
+            println!("{report}");
+            if report["ok"] != true { std::process::exit(2); }
+            Ok(())
+        }
         "doctor" => {
             let mut report = mcp::build_doctor_report(&state_root);
             report["env_keys_detected"] = json!(state::detect_env_api_keys());
@@ -405,6 +414,12 @@ fn main() {
             );
             println!(
                 "  mcp [--print-config|--self-test]  Run stdio JSON-RPC 2.0 MCP server (28 tools)"
+            );
+            println!(
+                "  voice-dialog --model ID --pcm-stdio  One paid Gemini speech turn, 16k in / 24k out, no tools"
+            );
+            println!(
+                "  account-models openai|deepseek  Explicit official GET, local catalog matches only"
             );
             println!(
                 "  doctor                    Probe DPIv2, screen metrics, native Edge, SID pipe"

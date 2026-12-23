@@ -1,5 +1,5 @@
 //! Pure Win32 per-pixel alpha Spinning Fibonacci Orb HUD with top-right hover-only
-//! Close (×) badge + SDF anti-aliased glass single-pill input + rounded reply card
+//! Minimize (−) and close (×) badges + SDF anti-aliased glass single-pill input + rounded reply card
 //! (zero WebView2, zero Electron, zero click fall-through, Win10 & Win11 compatible).
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,6 +14,7 @@ pub enum OrbState {
 pub struct CloseBtnRender {
     pub alpha: f32,
     pub hovered: bool,
+    pub minimize_hovered: bool,
 }
 
 /// Pure geometry helper: orb center `(cx, cy)` inside `(stage_w, stage_h)`.
@@ -33,6 +34,15 @@ pub fn orb_close_button(stage_w: u32, stage_h: u32, orb_size: u32, scale: f32) -
     let close_cy = cy - base_r * 0.78;
     (close_cx, close_cy, btn_r)
 }
+
+// Opposite shoulders keep the exit target away from the minimize target.
+pub fn orb_minimize_button(w:u32,h:u32,size:u32,scale:f32) -> (f32,f32,f32) {
+    let (x,y,r)=orb_close_button(w,h,size,scale);
+    (w as f32-x,y,r)
+}
+
+#[derive(Clone,Copy,PartialEq,Eq,Debug)]
+enum OrbButton { Minimize, Close }
 
 /// Pure geometry helper: returns `(cx, cy, r)` for the circular send/stop button
 /// mathematically concentric with the pill's right semicircular cap.
@@ -79,6 +89,8 @@ fn voice_session_current(
     !event.load(std::sync::atomic::Ordering::Acquire)
         && current.is_some_and(|s| std::sync::Arc::ptr_eq(s, event))
 }
+
+mod login;
 
 fn is_stop_phrase(text: &str) -> bool {
     matches!(
@@ -425,7 +437,7 @@ fn draw_side_button(
     bg: (f32, f32, f32),
     border: (f32, f32, f32),
     glyph: (f32, f32, f32),
-    is_stop_icon: bool,
+    button: OrbButton,
 ) {
     if alpha <= 0.02 {
         return;
@@ -436,8 +448,6 @@ fn draw_side_button(
     let y1 = (cy + r + 2.0).ceil().min((h - 1) as f32) as i32;
 
     let inner_r = (r - 1.0).max(1.0);
-    let sq_half = r * 0.34;
-    let sq_round = (r * 0.10).max(0.8);
     let x_half = r * 0.31;
     let x_stroke = (r * 0.10).max(0.9);
 
@@ -463,11 +473,9 @@ fn draw_side_button(
             }
 
             // Glyph on top
-            let g_cov = if is_stop_icon {
-                let dx = (fx - cx).abs() - (sq_half - sq_round);
-                let dy = (fy - cy).abs() - (sq_half - sq_round);
-                let sd = dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - sq_round;
-                (0.6 - sd).clamp(0.0, 1.0)
+            let g_cov = if button == OrbButton::Minimize {
+                let d = dist_to_segment(fx, fy, cx - r*0.40, cy, cx + r*0.40, cy);
+                (x_stroke + 0.55 - d).clamp(0.0, 1.0)
             } else {
                 let d1 = dist_to_segment(fx, fy, cx - x_half, cy - x_half, cx + x_half, cy + x_half);
                 let d2 = dist_to_segment(fx, fy, cx - x_half, cy + x_half, cx + x_half, cy - x_half);
@@ -698,7 +706,7 @@ pub fn render_input_pill(
 }
 
 /// Pure software premultiplied-BGRA renderer for the 64-dot 3D Fibonacci sphere centered in
-/// `(stage_w, stage_h)` plus optional hover-only small Close (×) badge at its top-right shoulder.
+/// `(stage_w, stage_h)` plus hover-only minimize and close controls.
 pub fn render_orb_frame(
     buf: &mut [u8],
     stage_w: u32,
@@ -821,14 +829,19 @@ pub fn render_orb_frame(
 
     if close_btn.alpha > 0.02 {
         let (kx, ky, kr) = orb_close_button(stage_w, stage_h, orb_size, scale);
-        let (close_bg, close_border, close_glyph) = if close_btn.hovered {
-            ((220.0, 68.0, 68.0), (255.0, 148.0, 148.0), (255.0, 255.0, 255.0))
-        } else if dark_mode {
+        let neutral = if dark_mode {
             ((36.0, 44.0, 58.0), (96.0, 112.0, 138.0), (226.0, 232.0, 240.0))
         } else {
             ((245.0, 248.0, 253.0), (176.0, 189.0, 210.0), (51.0, 65.0, 85.0))
         };
-        draw_side_button(buf, w, h, kx, ky, kr, close_btn.alpha, close_bg, close_border, close_glyph, false);
+        let (mx,my,mr) = orb_minimize_button(stage_w,stage_h,orb_size,scale);
+        let (bg,border,glyph)=neutral;
+        let (fill,ink)=if close_btn.minimize_hovered {(glyph,bg)} else {(bg,glyph)};
+        draw_side_button(buf,w,h,mx,my,mr,close_btn.alpha,fill,border,ink,OrbButton::Minimize);
+        let (fill,rim,ink)=if close_btn.hovered {
+            ((220.0, 68.0, 68.0), (255.0, 148.0, 148.0), (255.0, 255.0, 255.0))
+        } else { neutral };
+        draw_side_button(buf,w,h,kx,ky,kr,close_btn.alpha,fill,rim,ink,OrbButton::Close);
     }
 }
 
@@ -979,7 +992,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
     } else {
         None
     };
-    use crate::brain::{run_agent_turn, AgentReply, WinHttpTransport};
+    use crate::brain::{run_agent_turn_with_handoff, AgentReply, WinHttpTransport};
     use crate::safety::KillSwitch;
     use crate::settings_panel::{
         close_panel, is_panel_open, open_or_toggle_panel, PanelCommand, PanelOpenSnapshot,
@@ -1019,20 +1032,52 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         GetCursorPos, GetMessageW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
         IsWindowVisible, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassW,
         SendMessageW, SetCursor, SetForegroundWindow, SetLayeredWindowAttributes, SetTimer,
-        SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
+        GetWindowLongPtrW, GWL_EXSTYLE, IsIconic, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
         TranslateMessage, UpdateLayeredWindow, EN_CHANGE, ES_AUTOHSCROLL, GWLP_WNDPROC,
         HWND_TOPMOST, IDC_ARROW, IDC_HAND, LWA_ALPHA, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-        SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, ULW_ALPHA, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP,
+        SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, ULW_ALPHA, SW_SHOWMINNOACTIVE, WS_EX_APPWINDOW, WM_APP, WM_SIZE, SIZE_RESTORED,
         WM_CHAR, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN,
         WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
         WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SETFONT, WM_TIMER, WNDCLASSW,
         WS_CHILD, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
     };
 
+    use crate::hitl::LoginChoice;
     const TIMER_ANIM: usize = 1;
     const TIMER_SYNC: usize = 2;
     const TIMER_SMOKE: usize = 3;
     const HOTKEY_TOGGLE: i32 = 1;
+
+    unsafe fn release_shortcuts(hwnd: HWND) {
+        for id in 1..=6 { UnregisterHotKey(hwnd, id); }
+    }
+    unsafe fn set_shortcuts(hwnd: HWND,p:&crate::state::HudPrefs,root:&std::path::Path)->u8 {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOD_SHIFT,MOD_CONTROL};
+        let mut active=0u8;
+        let mut conflicts=0;
+        if !p.mouse_only {
+            let alt=MOD_ALT|MOD_NOREPEAT;
+            let mut register=|id:i32,mods,key| {
+                if RegisterHotKey(hwnd,id,mods,key)!=0 { active|=1u8<<id; }
+                else {conflicts+=1;}
+            };
+            register(HOTKEY_TOGGLE,alt,0x20);
+            register(2,alt|MOD_CONTROL,0x20);
+            if let Some(key)=p.ask_key.bytes().next(){
+                register(3,alt,key as u32);
+                register(4,alt|MOD_SHIFT,key as u32);
+                register(6,alt|MOD_CONTROL,key as u32);
+            }
+            if let Some(key)=p.push_key.bytes().next(){
+                if p.push_key!=p.ask_key {register(5,alt|MOD_CONTROL,key as u32);}
+                else {conflicts+=1;}
+            }
+        }
+        crate::state::AuditLogger::new(root).record("hud_shortcuts",
+            json!({"mouse_only":p.mouse_only,"registered":active.count_ones(),"conflicts":conflicts}));
+        active
+    }
+    const WM_HUD_RESTORE: u32 = WM_APP + 72;
     const WM_HANDOFF: u32 = WM_APP + 63;
     const WM_HUD_EVENT: u32 = WM_APP + 10;
 
@@ -1078,9 +1123,9 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         drag_moved: bool,
         drag_down_pt: POINT,
         drag_win_pt: POINT,
-        close_btn_pressed: bool,
+        pressed_button: Option<OrbButton>,
         close_btn_alpha: f32,
-        close_hovered: bool,
+        hovered_button: Option<OrbButton>,
         input_active: bool,
         send_hovered: bool,
         mic_hovered: bool,
@@ -1095,6 +1140,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         voice_shortcut: bool,
         deferred_question: Option<String>,
         push_key: Option<u8>,
+        mouse_only:bool,
+        active_keys:u8,
         point_key: Option<u8>,
         is_recording: bool,
         is_transcribing: bool,
@@ -1116,7 +1163,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         last_sim_t: f32,
         last_frame: Instant,
         dark_mode: bool,
-        stealth: bool,
+        minimized: bool,
         pin_input: bool,
         input_visible: bool,
         input_idle_since: Option<Instant>,
@@ -1133,6 +1180,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         pending_question: Option<crate::guidance::Question>,
         answering: bool,
         session: Arc<crate::hitl::Session>,
+        login_press: Option<(u64, LoginChoice, usize)>,
         paused_task_prompt: Option<String>,
         checkpoint: Option<crate::checkpoint::Checkpoint>,
         control_mode: String,
@@ -1255,6 +1303,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 st.reply_w = st.input_w;
                 (st.reply_content_h, st.reply_h) =
                     measure_reply_metrics(st.reply_hwnd, ui, &st.last_reply_text, st.reply_w, scale);
+                st.reply_h += login_footer(st);
                 st.reply_scroll_y = 0;
             }
             st.display = area;
@@ -1329,6 +1378,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
     }
 
     unsafe fn apply_layout(s: LayoutSnapshot) {
+        if minimized() {return;}
         SetWindowPos(s.orb_hwnd, HWND_TOPMOST, s.orb_x, s.orb_y, s.stage_w, s.stage_h, SWP_NOACTIVATE);
         SetWindowPos(s.input_hwnd, HWND_TOPMOST, s.in_x, s.in_y, s.input_w, s.input_h, SWP_NOACTIVATE);
         SetWindowPos(s.edit_host_hwnd, HWND_TOPMOST, s.eh_x, s.eh_y, s.edit_w, s.edit_h, SWP_NOACTIVATE);
@@ -1355,20 +1405,90 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
     /// Native Win11 GPU-antialiased rounded corners (no 1-bit SetWindowRgn stair-stepping!).
     unsafe fn apply_window_regions(_st: &HudState) {}
 
-    // Some Windows builds reject exclusion on per-pixel layered surfaces.
-    // Verify every top-level window instead of echoing the requested toggle.
-    unsafe fn capture_protected(hwnd: HWND) -> bool {
-        let mut actual = 0;
-        windows_sys::Win32::UI::WindowsAndMessaging::GetWindowDisplayAffinity(hwnd, &mut actual) != 0
-            && actual == WDA_EXCLUDEFROMCAPTURE
+    fn orb_button(st:&HudState, x:f32, y:f32) -> Option<OrbButton> {
+        if st.close_btn_alpha <= 0.15 { return None; }
+        let hit=|geometry| pt_in_circle(x,y,geometry);
+        if hit(orb_minimize_button(st.stage_w, st.stage_h, st.orb_size, st.scale)) {
+            Some(OrbButton::Minimize)
+        } else if hit(orb_close_button(st.stage_w, st.stage_h, st.orb_size, st.scale)) {
+            Some(OrbButton::Close)
+        } else { None }
     }
 
-    unsafe fn set_capture_policy(windows: [HWND; 4], affinity: u32) {
-        for window in windows {
-            if SetWindowDisplayAffinity(window, affinity) == 0 || capture_protected(window) != (affinity != WDA_NONE) {
-                // Retry after DWM has attached the window, never lower the requested policy.
-                SetWindowDisplayAffinity(window, affinity);
+    fn minimized() -> bool {
+        HUD_STATE.with(|c| c.try_borrow().ok().is_some_and(|b| b.as_ref().is_some_and(|s| s.minimized)))
+    }
+
+    // Only the orb becomes a taskbar window. Hide it before changing its shell
+    // style. Keep the edit HWND and agent session alive throughout the transition.
+    unsafe fn minimize_hud() {
+        let Some(s) = HUD_STATE.with(|c| {
+            let mut b=c.try_borrow_mut().ok()?;
+            let st=b.as_mut()?;
+            if st.minimized {return None}
+            st.minimized=true;
+            st.dragging=false;
+            st.pressed_button=None;
+            st.hovered_button=None;
+            st.close_btn_alpha=0.;
+            cancel_voice(st);
+            discard_selection(st);
+            Some(compute_layout(st))
+        }) else {return};
+        close_panel();
+        crate::guidance::dismiss();
+        for h in [s.reply_hwnd,s.edit_host_hwnd,s.input_hwnd,s.orb_hwnd] {
+            ShowWindow(h,SW_HIDE);
+        }
+        let ex=GetWindowLongPtrW(s.orb_hwnd,GWL_EXSTYLE) as u32;
+        SetWindowLongPtrW(s.orb_hwnd,GWL_EXSTYLE,((ex & !WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW) as isize);
+        ShowWindow(s.orb_hwnd,SW_SHOWMINNOACTIVE);
+        let actual=GetWindowLongPtrW(s.orb_hwnd,GWL_EXSTYLE) as u32;
+        // Never strand mouse-only users without a visible recovery path.
+        if IsIconic(s.orb_hwnd)==0 || IsWindowVisible(s.orb_hwnd)==0
+            || actual & (WS_EX_TOOLWINDOW | WS_EX_APPWINDOW) != WS_EX_APPWINDOW {
+            restore_hud();
+        }
+    }
+
+    unsafe fn restore_hud() {
+        let Some((s,input,reply,edit))=HUD_STATE.with(|c|{
+            let mut b=c.try_borrow_mut().ok()?;
+            let st=b.as_mut()?;
+            if !st.minimized {return None}
+            st.minimized=false;
+            st.input_visible |= st.pin_input || st.is_working || st.reply_visible
+                || GetWindowTextLengthW(st.edit_hwnd)>0;
+            st.input_idle_since=None;
+            st.input_fade_alpha=f32::from(INPUT_IDLE_ALPHA);
+            if st.reply_visible {
+                st.reply_shown_at=Some(Instant::now());
+                st.reply_fade_alpha=236.;
             }
+            Some((compute_layout(st),st.input_visible,st.reply_visible,st.edit_hwnd))
+        }) else {return};
+        ShowWindow(s.orb_hwnd,SW_HIDE);
+        let ex=GetWindowLongPtrW(s.orb_hwnd,GWL_EXSTYLE) as u32;
+        SetWindowLongPtrW(s.orb_hwnd,GWL_EXSTYLE,((ex & !WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW) as isize);
+        ShowWindow(s.orb_hwnd,SW_SHOWNOACTIVATE);
+        apply_layout(s);
+        HUD_STATE.with(|c| {
+            if let Ok(mut b)=c.try_borrow_mut() {
+                if let Some(st)=b.as_mut() {
+                    paint_orb(st);
+                    if input {paint_input_pill_layered(st);}
+                }
+            }
+        });
+        if input {
+            SetLayeredWindowAttributes(s.edit_host_hwnd,0,INPUT_IDLE_ALPHA,LWA_ALPHA);
+            ShowWindow(s.input_hwnd,SW_SHOWNOACTIVATE);
+            ShowWindow(s.edit_host_hwnd,SW_SHOWNOACTIVATE);
+            InvalidateRect(edit,std::ptr::null(),1);
+        }
+        if reply {
+            paint_reply_card_now();
+            ShowWindow(s.reply_hwnd,SW_SHOWNOACTIVATE);
         }
     }
 
@@ -1503,6 +1623,50 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
 
     /// Paints the reply card via `UpdateLayeredWindow(ULW_ALPHA)` with SDF sub-pixel rounded corners
     /// and restores interior alpha=255 strictly inside the rounded rect after GDI DrawTextW.
+    fn login_card(st: &HudState) -> Option<LoginChoice> {
+        st.paused_task_prompt.as_ref()?;
+        st.session.login()
+    }
+
+    fn login_footer(st: &HudState) -> i32 {
+        if login_card(st).is_some() { (42.0 * st.scale).round() as i32 } else { 0 }
+    }
+
+    fn login_hit(st: &HudState, x: i32, y: i32) -> Option<(u64, LoginChoice, usize)> {
+        if st.minimized || !st.reply_visible || st.is_working || st.is_recording || st.is_transcribing {
+            return None;
+        }
+        let choice = login_card(st)?;
+        let index = login::rects(st.reply_w, st.reply_h, st.scale).into_iter()
+            .position(|[l,t,r,b]| (l..r).contains(&x) && (t..b).contains(&y))?;
+        Some((st.request_seq, choice, index))
+    }
+
+    unsafe fn choose_login(choice: LoginChoice) {
+        let layout = HUD_STATE.with(|cell| {
+            let mut b = cell.try_borrow_mut().ok()?;
+            let st = b.as_mut()?;
+            if login_card(st).is_none() || st.ks.is_triggered() || st.is_recording || st.is_transcribing
+                || !st.session.choose_login(choice) { return None; }
+            st.last_reply_text = login::message(choice, st.lang.starts_with("en")).into();
+            (st.reply_content_h, st.reply_h) = measure_reply_metrics(
+                st.reply_hwnd, st.font_ui, &st.last_reply_text, st.reply_w, st.scale);
+            st.reply_h += login_footer(st);
+            st.reply_scroll_y = 0;
+            st.reply_visible = true;
+            st.reply_fade_alpha = 236.;
+            st.reply_shown_at = Some(Instant::now());
+            Some(compute_layout(st))
+        });
+        if let Some(s) = layout {
+            let reply = s.reply_hwnd;
+            apply_layout(s);
+            paint_reply_card_now();
+            if !minimized() { ShowWindow(reply, SW_SHOWNOACTIVATE); }
+            if choice == LoginChoice::Guest { start_turn("resume".into(), true); }
+        }
+    }
+
     unsafe fn paint_reply_card_layered(st: &HudState) {
         let w = st.reply_w.max(1) as u32;
         let h = st.reply_h.max(1) as u32;
@@ -1510,6 +1674,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         let pad_x = (16.0 * s).round() as i32;
         let pad_top = (14.0 * s).round() as i32;
         let pad_bot = (14.0 * s).round() as i32;
+        let pad_bot = pad_bot + login_footer(st);
         let view_h = (h as i32 - pad_top - pad_bot).max(16);
         let max_scroll = (st.reply_content_h - view_h).max(0);
         let show_thumb = max_scroll > 2;
@@ -1594,6 +1759,30 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             DrawTextW(mem_dc, tw.as_mut_ptr(), tl, &mut tr, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
             SelectObject(mem_dc, old_font);
             RestoreDC(mem_dc, saved);
+
+            if let Some(choice) = login_card(st) {
+                let labels = login::labels(choice, st.lang.starts_with("en"));
+                let fg = if p.dark_mode { rgb(238,243,252) } else { rgb(18,24,38) };
+                let bg = if p.dark_mode { rgb(36,45,62) } else { rgb(236,241,249) };
+                for (i, [left,top,right,bottom]) in login::rects(st.reply_w,st.reply_h,s).into_iter().enumerate() {
+                    let fill = if i == 0 { fg } else { bg };
+                    let brush = CreateSolidBrush(fill);
+                    let pen = CreatePen(PS_SOLID as i32, 1, fill);
+                    let saved = SaveDC(mem_dc);
+                    SelectObject(mem_dc, brush);
+                    SelectObject(mem_dc, pen);
+                    SelectObject(mem_dc, st.font_ui);
+                    RoundRect(mem_dc,left,top,right,bottom,bottom-top,bottom-top);
+                    SetBkMode(mem_dc, TRANSPARENT as i32);
+                    SetTextColor(mem_dc, if i == 0 { bg } else { fg });
+                    let mut rect = RECT {left,top,right,bottom};
+                    DrawTextW(mem_dc,wide(labels[i]).as_mut_ptr(),-1,&mut rect,
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                    RestoreDC(mem_dc,saved);
+                    DeleteObject(pen);
+                    DeleteObject(brush);
+                }
+            }
 
             // Quota hover detail badge (shown ONLY while hovering the ring icon)
             if p.chrome_alpha > 0.25 && p.quota_hovered {
@@ -1879,7 +2068,17 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         });
     }
 
+    fn hide_login_card(st: &mut HudState) {
+        if login_card(st).is_some() {
+            st.reply_visible = false;
+            st.reply_shown_at = None;
+            st.login_press = None;
+            unsafe { ShowWindow(st.reply_hwnd, SW_HIDE); }
+        }
+    }
+
     fn stop_task(st: &mut HudState) {
+        hide_login_card(st);
         crate::guidance::dismiss();
         discard_selection(st);
         st.answering = false;
@@ -1933,19 +2132,20 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
     }
 
     fn sentinel(task: Arc<crate::hitl::Session>, root: std::path::PathBuf, seq: u64, orb: isize) {
-        use crate::hitl::{Mode, Notice, Sentinel};
+        use crate::hitl::{Notice, Sentinel};
+        let watch_id = task.begin_watch();
         let mut watcher = Sentinel::default();
         let mut last = Notice::Quiet;
         let ks = KillSwitch::new(&root);
-        while task.mode() == Mode::Waiting
+        while task.watching(watch_id)
             && !ks.is_triggered()
             && !crate::input_guard::INPUT.closing()
         {
             std::thread::sleep(Duration::from_millis(350));
-            if task.mode()!=Mode::Waiting {break;}
+            if !task.watching(watch_id) {break;}
             let ready = task.ready(&crate::safety::ActionGate::from_state_root(&root));
             let (now, idle) = crate::win32_desktop::idle_clock();
-            let notice = watcher.tick(ready, idle, now, load_prefs(&root).auto_resume);
+            let notice = watcher.tick(ready, idle, now, task.login().is_none() && load_prefs(&root).auto_resume);
             if notice != last {
                 unsafe {
                     PostMessageW(orb as HWND, WM_HANDOFF, seq as usize, notice as isize);
@@ -1965,6 +2165,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             .to_lowercase();
         let mut resume = false;
         let mut handled = false;
+        let mut choice = None;
         HUD_STATE.with(|cell| {
             let Ok(mut b) = cell.try_borrow_mut() else {
                 return;
@@ -1978,6 +2179,10 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             } else if matches!(cmd.as_str(), "暂停" | "等一下" | "稍等" | "pause") {
                 pause_task(st);
                 handled = true;
+            } else if login_card(st).is_some() {
+                choice = login::command(&cmd);
+                resume = crate::speech::intent(&cmd) == crate::speech::Intent::Resume;
+                handled = !resume;
             } else if st.paused_task_prompt.is_some() {
                 resume = true;
             }
@@ -1991,10 +2196,11 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             {
                 SetWindowTextW(edit, wide("").as_ptr());
             }
+            if let Some(c) = choice { choose_login(c); }
             repaint_voice();
             return;
         }
-        start_turn(prompt, resume);
+        start_turn(if resume && crate::speech::intent(&cmd)==crate::speech::Intent::Resume { "resume".into() } else { prompt }, resume);
     }
 
     unsafe fn start_turn(prompt: String, resume: bool) {
@@ -2052,6 +2258,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 if st.ks.is_triggered() || st.session.mode() == crate::hitl::Mode::Stopped {
                     return None;
                 }
+                hide_login_card(st);
                 if let Some(orig) = st.paused_task_prompt.take() {
                     if !allow && !matches!(trimmed.as_str(), "继续" | "resume" | "continue") {
                         st.checkpoint = None;
@@ -2133,6 +2340,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     crate::hitl::install(session.clone());
                     let mut local_hist = hist_arc.lock().map(|g| g.clone()).unwrap_or_default();
                     let gate = crate::safety::ActionGate::from_state_root(&root);
+                    let guest = session.login() == Some(LoginChoice::Guest);
                     let check = if resume {
                         session.resume(&gate, allow)
                     } else {
@@ -2153,14 +2361,10 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                             } else if let Some(cp) = checkpoint {
                                 crate::brain::resume_batch(&root, cp, &cancel, &mut local_hist)
                             } else {
-                                let goal = if resume {
-                                    format!("{trimmed}\nLocal reconciliation: {diff}. Inspect current state before acting. Never replay a prior submission or a completed step.")
-                                } else {
-                                    trimmed
-                                };
-                                run_agent_turn(
+                                run_agent_turn_with_handoff(
                                     &root,
-                                    &goal,
+                                    &trimmed,
+                                    resume.then_some((&diff, guest)),
                                     &mut local_hist,
                                     &cancel,
                                     &steer_arc,
@@ -2240,7 +2444,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             st.dark_mode,
             CloseBtnRender {
                 alpha: st.close_btn_alpha,
-                hovered: st.close_hovered,
+                hovered: st.hovered_button == Some(OrbButton::Close),
+                minimize_hovered: st.hovered_button == Some(OrbButton::Minimize),
             },
         );
 
@@ -2622,6 +2827,35 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
 
     unsafe extern "system" fn reply_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         match msg {
+            windows_sys::Win32::UI::WindowsAndMessaging::WM_CAPTURECHANGED => {
+                HUD_STATE.with(|c| {
+                    if let Ok(mut b) = c.try_borrow_mut() {
+                        if let Some(st) = b.as_mut() { st.login_press = None; }
+                    }
+                });
+                0
+            }
+            WM_LBUTTONUP => {
+                let x = lparam as i16 as i32;
+                let y = (lparam >> 16) as i16 as i32;
+                let pressed = HUD_STATE.with(|cell| {
+                    let mut b = cell.try_borrow_mut().ok()?;
+                    let st = b.as_mut()?;
+                    let press = st.login_press.take()?;
+                    Some((press, login_hit(st, x, y)))
+                });
+                if let Some((press, now)) = pressed {
+                    ReleaseCapture();
+                    if now == Some(press) {
+                        if let Some(c) = login::action(press.1,press.2) {
+                            choose_login(c);
+                        } else {
+                            start_turn("resume".into(), true);
+                        }
+                    }
+                }
+                0
+            }
             WM_ERASEBKGND => 1,
             WM_PAINT => {
                 let mut ps: PAINTSTRUCT = std::mem::zeroed();
@@ -2636,7 +2870,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     if let Ok(mut b) = cell.try_borrow_mut() {
                         if let Some(st) = b.as_mut() {
                             let s = st.scale.max(0.8);
-                            let view_h = (st.reply_h - (28.0 * s).round() as i32).max(16);
+                            let view_h = (st.reply_h - login_footer(st) - (28.0 * s).round() as i32).max(16);
                             let max_scroll = (st.reply_content_h - view_h).max(0);
                             let next = (st.reply_scroll_y + step).clamp(0, max_scroll);
                             if next != st.reply_scroll_y {
@@ -2654,10 +2888,14 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 0
             }
             WM_SETCURSOR => {
+                let mut pt = POINT { x: 0, y: 0 };
+                GetCursorPos(&mut pt);
+                windows_sys::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt);
                 let hovered = HUD_STATE.with(|c| {
                     c.try_borrow()
                         .ok()
-                        .and_then(|b| b.as_ref().map(|s| s.copy_hovered || s.reply_close_hovered || s.quota_hovered))
+                        .and_then(|b| b.as_ref().map(|s| s.copy_hovered || s.reply_close_hovered || s.quota_hovered
+                            || login_hit(s, pt.x, pt.y).is_some()))
                         .unwrap_or(false)
                 });
                 let cur = LoadCursorW(std::ptr::null_mut(), if hovered { IDC_HAND } else { IDC_ARROW });
@@ -2667,6 +2905,16 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             WM_LBUTTONDOWN => {
                 let x = (lparam & 0xFFFF) as i16 as f32;
                 let y = ((lparam >> 16) & 0xFFFF) as i16 as f32;
+                let pressed = HUD_STATE.with(|cell| {
+                    let mut b = cell.try_borrow_mut().ok()?;
+                    let st = b.as_mut()?;
+                    st.login_press = login_hit(st,x as i32,y as i32);
+                    st.login_press
+                });
+                if pressed.is_some() {
+                    SetCapture(hwnd);
+                    return 0;
+                }
                 let (hide_rp, copy_txt) = HUD_STATE.with(|cell| {
                     let mut hide = None;
                     let mut copy = None;
@@ -2720,6 +2968,15 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
 
     unsafe extern "system" fn orb_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         match msg {
+            WM_SIZE if wparam == SIZE_RESTORED as usize && minimized() => {
+                // Defer until Windows has completed its own restore placement.
+                PostMessageW(hwnd,WM_HUD_RESTORE,0,0);
+                0
+            }
+            WM_HUD_RESTORE => {
+                if IsIconic(hwnd)==0 {restore_hud();}
+                0
+            }
             WM_HANDOFF => {
                 use crate::hitl::{Mode, Notice};
                 let mut resume = false;
@@ -2745,12 +3002,12 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     } else if lparam == Notice::Quiet as isize {
                         ""
                     } else {
-                        resume = lparam == Notice::Resume as isize
+                        resume = st.session.login().is_none() && !st.minimized && lparam == Notice::Resume as isize
                             && crate::win32_desktop::idle_clock().1 >= 3500;
                         if en {
-                            "Ready · Click or press Ctrl+Alt+Space"
+                            "Ready · Click or say “continue”"
                         } else {
-                            "已检测到处理完成，点我或按 Ctrl+Alt+空格继续"
+                            "页面已就绪 · 点小球或说“继续”"
                         }
                     }
                     .into();
@@ -2884,6 +3141,10 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                         else if st.selecting.is_some(){st.deferred_question=Some(text)}
                                     } else if !st.is_working && crate::guidance::local_command(&text) {
                                         // Only the local guide button can authorize one click.
+                                    } else if login_card(st).is_some() && !st.voice_hold_task && command == Intent::Other {
+                                        // Never append dictated credentials to the suspended goal.
+                                        let cmd = text.trim().trim_end_matches(['。','！','!','.']).to_lowercase();
+                                        if login::command(&cmd).is_some() { voice_submit=Some(cmd); }
                                     } else if crate::speech::ambiguous(&text) {
                                         if st.is_working {pause_task(st)}
                                         voice_draft=Some((st.edit_hwnd,text));
@@ -2943,7 +3204,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                         inv_input = Some((st.edit_hwnd, st.input_hwnd));
                                     }
                                 }
-                                HudUiEvent::Finished { seq, reply, updated_hist } => {
+                                HudUiEvent::Finished { seq, mut reply, updated_hist } => {
                                     if seq != st.request_seq {
                                         continue;
                                     }
@@ -2974,6 +3235,9 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                         st.paused_task_prompt = None;
                                     }
                                     inv_input = Some((st.edit_hwnd, st.input_hwnd));
+                                    if let Some(choice) = login_card(st) {
+                                        reply.reply = login::message(choice, st.lang.starts_with("en")).into();
+                                    }
                                     st.last_model = reply.model.clone();
                                     st.last_reply_text = reply.reply.clone();
                                     st.reply_scroll_y = 0;
@@ -3010,7 +3274,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                         st.quota_spend_usd = spend;
                         st.quota_cap_usd = cap;
                         st.reply_content_h = content_h;
-                        st.reply_h = card_h;
+                        st.reply_h = card_h + login_footer(st);
                         Some(compute_layout(st))
                     });
                     if let Some(s) = snap {
@@ -3018,12 +3282,12 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                         apply_layout(s);
                     }
                     paint_reply_card_now();
-                    ShowWindow(f.reply_hwnd, SW_SHOWNOACTIVATE);
+                    if !minimized() {ShowWindow(f.reply_hwnd, SW_SHOWNOACTIVATE);}
                 }
                 if let Some((edit,text))=voice_draft {
                     if GetWindowTextLengthW(edit)==0 {SetWindowTextW(edit,wide(&text).as_ptr());}
                 }
-                if let Some((pill,host,edit)) = point_focus {
+                if let Some((pill,host,edit)) = point_focus.filter(|_| !minimized()) {
                     ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                     show_focused_input(pill,host,edit);
                 }
@@ -3038,7 +3302,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     request_shutdown();
                     return 0;
                 }
-                if wparam == TIMER_SYNC { place_orb(None); }
+                if minimized() && wparam == TIMER_ANIM {return 0;}
+                if wparam == TIMER_SYNC && !minimized() { place_orb(None); }
                 let mut topmost_handles: Vec<HWND> = Vec::new();
                 let mut show_input_pair: Option<(HWND, HWND)> = None;
                 let mut hide_input_pair: Option<(HWND, HWND)> = None;
@@ -3071,6 +3336,16 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                             if esc || st.is_stopped && (st.is_working || st.paused_task_prompt.is_some()){stop_task(st)}
                             st.menu_open = is_panel_open();
                             let p = load_prefs(&st.state_root);
+                            let push=p.push_key.bytes().next();
+                            let point=p.ask_key.bytes().next();
+                            if (st.mouse_only,st.push_key,st.point_key)!=(p.mouse_only,push,point) {
+                                release_shortcuts(st.orb_hwnd);
+                                st.active_keys=set_shortcuts(st.orb_hwnd,&p,&st.state_root);
+                                st.mouse_only=p.mouse_only;
+                                st.push_key=push;
+                                st.point_key=point;
+                            }
+                            st.pin_input=p.pin_input;
                             st.control_mode = p.control_mode;
                             st.wechat_mode = p.wechat_mode;
                             let b_stat = read_budget_status(&st.state_root);
@@ -3083,7 +3358,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                 refresh_theme_brushes(st);
                             }
                             // Critical Z-order fix: never re-assert topmost while context menu is open!
-                            if !st.dragging && !st.menu_open {
+                            if !st.minimized && !st.dragging && !st.menu_open {
                                 topmost_handles.push(st.orb_hwnd);
                                 if st.input_visible {
                                     topmost_handles.push(st.input_hwnd);
@@ -3098,21 +3373,22 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                             let mut cur = POINT { x: 0, y: 0 };
                             GetCursorPos(&mut cur);
 
-                            // Top-right close badge: reveal ONLY while hovering orb (or the badge while fading).
+                            // Reveal both shoulder buttons together, including the path from the orb.
                             let rel_x = (cur.x - st.orb_x) as f32;
                             let rel_y = (cur.y - st.orb_y) as f32;
                             let (ocx, ocy) = orb_center(st.stage_w, st.stage_h, st.orb_size);
                             let base_r = st.orb_size as f32 * 0.40;
                             let dist_orb = ((rel_x - ocx).powi(2) + (rel_y - ocy).powi(2)).sqrt();
                             let close_c = orb_close_button(st.stage_w, st.stage_h, st.orb_size, st.scale);
-                            let over_close = pt_in_circle(rel_x, rel_y, close_c);
+                            let min_c = orb_minimize_button(st.stage_w, st.stage_h, st.orb_size, st.scale);
+                            let over_button = pt_in_circle(rel_x,rel_y,close_c) || pt_in_circle(rel_x,rel_y,min_c);
                             let over_orb = dist_orb <= base_r * 1.18;
                             let in_corridor = st.close_btn_alpha > 0.05
-                                && rel_x >= ocx
+                                && rel_x >= min_c.0 - min_c.2 - 4.0
                                 && rel_x <= close_c.0 + close_c.2 + 4.0
                                 && rel_y >= close_c.1 - close_c.2 - 4.0
                                 && rel_y <= ocy;
-                            let target_alpha = if over_orb || (st.close_btn_alpha > 0.05 && (over_close || in_corridor)) {
+                            let target_alpha = if over_orb || (st.close_btn_alpha > 0.05 && (over_button || in_corridor)) {
                                 1.0f32
                             } else {
                                 0.0f32
@@ -3122,7 +3398,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                             } else if st.close_btn_alpha > target_alpha {
                                 st.close_btn_alpha = (st.close_btn_alpha - 0.14).max(target_alpha);
                             }
-                            st.close_hovered = st.close_btn_alpha > 0.15 && over_close;
+                            st.hovered_button = orb_button(st,rel_x,rel_y);
 
                             // Input pill: hidden by default; non-focus-stealing hover reveal + corridor + 1.2s auto-hide
                             let focused = GetFocus() == st.edit_hwnd;
@@ -3152,7 +3428,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                             if st.input_visible {
                                 let keep_input = st.pin_input || st.paused_task_prompt.is_some() || st.pending_question.is_some()
                                     || over_orb
-                                    || over_close
+                                    || over_button
                                     || gap_corridor
                                     || over_input
                                     || focused
@@ -3248,7 +3524,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                 }
 
                                 // 5-second idle auto-fade
-                                let keep_alive = over_rp || over_input || focused || st.is_working || st.menu_open;
+                                let keep_alive = over_rp || over_input || focused || st.is_working || st.menu_open || login_card(st).is_some();
                                 if keep_alive {
                                     st.reply_shown_at = Some(Instant::now());
                                     if st.reply_fade_alpha < 236.0 {
@@ -3313,13 +3589,19 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             }
             WM_SETCURSOR => {
                 let hovered = HUD_STATE.with(|c| {
-                    c.try_borrow().ok().and_then(|b| b.as_ref().map(|s| s.close_hovered)).unwrap_or(false)
+                    c.try_borrow().ok().and_then(|b| b.as_ref().map(|s| s.hovered_button.is_some())).unwrap_or(false)
                 });
                 let cur = LoadCursorW(std::ptr::null_mut(), if hovered { IDC_HAND } else { IDC_ARROW });
                 SetCursor(cur);
                 1
             }
             WM_HOTKEY => {
+                if !(1..=6).contains(&wparam) || !HUD_STATE.with(|cell|cell.try_borrow().is_ok_and(|b|b.as_ref().is_some_and(|s|s.active_keys & (1u8<<wparam)!=0))) {return 0;}
+                if wparam as i32 == HOTKEY_TOGGLE {
+                    if minimized() {restore_hud()} else {minimize_hud()}
+                    return 0;
+                }
+                if minimized() {return 0;}
                 if wparam==5 {
                     if let Some(key)=HUD_STATE.with(|c|c.try_borrow().ok()?.as_ref()?.push_key){start_voice(Some(key),false);}
                     return 0;
@@ -3339,66 +3621,6 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     }
                     return 0;
                 }
-                if wparam as i32 == HOTKEY_TOGGLE {
-                    enum HotkeyAction {
-                        Hide { orb: HWND, input: HWND, edit_host: HWND, reply: HWND },
-                        Show {
-                            snap: LayoutSnapshot,
-                            show_input: bool,
-                            input: HWND,
-                            edit_host: HWND,
-                            edit: HWND,
-                            show_reply: bool,
-                            reply: HWND,
-                        },
-                    }
-                    let act = HUD_STATE.with(|cell| {
-                        let mut b = cell.try_borrow_mut().ok()?;
-                        let st = b.as_mut()?;
-                        let vis = IsWindowVisible(st.orb_hwnd) != 0;
-                        if vis {
-                            crate::guidance::dismiss();
-                            if st.selecting.is_some() { discard_selection(st); }
-                            if let Some(q)=st.pending_question.as_mut() { q.png=Vec::new(); }
-                            Some(HotkeyAction::Hide {
-                                orb: st.orb_hwnd,
-                                input: st.input_hwnd,
-                                edit_host: st.edit_host_hwnd,
-                                reply: st.reply_hwnd,
-                            })
-                        } else {
-                            Some(HotkeyAction::Show {
-                                snap: compute_layout(st),
-                                show_input: st.input_visible,
-                                input: st.input_hwnd,
-                                edit_host: st.edit_host_hwnd,
-                                edit: st.edit_hwnd,
-                                show_reply: st.reply_visible,
-                                reply: st.reply_hwnd,
-                            })
-                        }
-                    });
-                    if let Some(a) = act {
-                        match a {
-                            HotkeyAction::Hide { orb, input, edit_host, reply } => {
-                                ShowWindow(orb, SW_HIDE);
-                                ShowWindow(edit_host, SW_HIDE);
-                                ShowWindow(input, SW_HIDE);
-                                ShowWindow(reply, SW_HIDE);
-                            }
-                            HotkeyAction::Show { snap, show_input, input, edit_host, edit, show_reply, reply } => {
-                                apply_layout(snap);
-                                ShowWindow(snap.orb_hwnd, SW_SHOW);
-                                if show_input {
-                                    show_focused_input(input, edit_host, edit);
-                                }
-                                if show_reply {
-                                    ShowWindow(reply, SW_SHOWNOACTIVATE);
-                                }
-                            }
-                        }
-                    }
-                }
                 0
             }
             WM_LBUTTONDOWN => {
@@ -3409,15 +3631,12 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                         return;
                     };
                     if let Some(st) = state.as_mut() {
-                        let rel_x = (cur.x - st.orb_x) as f32;
-                        let rel_y = (cur.y - st.orb_y) as f32;
-                        let close_c = orb_close_button(st.stage_w, st.stage_h, st.orb_size, st.scale);
-                        if st.close_btn_alpha > 0.15 && pt_in_circle(rel_x, rel_y, close_c) {
-                            st.close_btn_pressed = true;
+                        if st.minimized {return;}
+                        st.pressed_button = orb_button(st,lparam as i16 as f32,(lparam>>16) as i16 as f32);
+                        if st.pressed_button.is_some() {
                             st.dragging = false;
                             return;
                         }
-                        st.close_btn_pressed = false;
                         st.dragging = true;
                         st.drag_moved = false;
                         st.drag_down_pt = cur;
@@ -3435,11 +3654,10 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 0
             }
             WM_LBUTTONUP => {
-                let mut cur = POINT { x: 0, y: 0 };
-                GetCursorPos(&mut cur);
                 ReleaseCapture();
                 enum UpAction {
                     None,
+                    Minimize,
                     Quit,
                     LayoutOnly(LayoutSnapshot),
                     FocusInput { snap: LayoutSnapshot, input_hwnd: HWND, edit_hwnd: HWND },
@@ -3452,19 +3670,16 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     let Some(st) = b.as_mut() else {
                         return UpAction::None;
                     };
-                    let pressed_close = st.close_btn_pressed;
-                    st.close_btn_pressed = false;
-                    let rel_x = (cur.x - st.orb_x) as f32;
-                    let rel_y = (cur.y - st.orb_y) as f32;
-                    let close_c = orb_close_button(st.stage_w, st.stage_h, st.orb_size, st.scale);
-
-                    if pressed_close {
-                        if pt_in_circle(rel_x, rel_y, close_c) {
-                            return UpAction::Quit;
+                    let x=lparam as i16 as f32;
+                    let y=(lparam>>16) as i16 as f32;
+                    if let Some(pressed) = st.pressed_button.take() {
+                        if orb_button(st,x,y)!=Some(pressed) {return UpAction::None}
+                        return match pressed {
+                            OrbButton::Minimize=>UpAction::Minimize,
+                            OrbButton::Close=>UpAction::Quit,
                         }
-                        return UpAction::None;
                     }
-
+                    if !st.dragging {return UpAction::None}
                     let was_drag = st.dragging && st.drag_moved;
                     st.dragging = false;
                     st.drag_moved = false;
@@ -3496,6 +3711,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 // Perform all windowing/focus calls strictly AFTER releasing HUD_STATE borrow_mut()!
                 match action {
                     UpAction::None => {}
+                    UpAction::Minimize => minimize_hud(),
                     UpAction::Quit => request_shutdown(),
                     UpAction::LayoutOnly(snap) => apply_layout(snap),
                     UpAction::FocusInput { snap, input_hwnd, edit_hwnd } => {
@@ -3527,9 +3743,6 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                             control_mode: st.control_mode.clone(),
                             wechat_mode: st.wechat_mode.clone(),
                             pin_input: st.pin_input,
-                            stealth: st.stealth,
-                            protected_count: [st.orb_hwnd, st.input_hwnd, st.edit_host_hwnd, st.reply_hwnd]
-                                .iter().filter(|&&h| capture_protected(h)).count(),
                             is_stopped: st.is_stopped,
                             paused_task_present: st.paused_task_prompt.is_some() || st.is_working,
                             working: st.is_working,
@@ -3637,7 +3850,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                     None
                                 }
                             });
-                            if let Some(ih) = show_ih {
+                            if let Some(ih) = show_ih.filter(|_| !minimized()) {
                                 HUD_STATE.with(|cell| {
                                     if let Ok(b) = cell.try_borrow() {
                                         if let Some(st) = b.as_ref() {
@@ -3650,21 +3863,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                 });
                             }
                         }
-                        PanelCommand::ToggleStealth => {
-                            let aff_targets = HUD_STATE.with(|cell| {
-                                let mut b = cell.try_borrow_mut().ok()?;
-                                let st = b.as_mut()?;
-                                st.stealth = !st.stealth;
-                                let aff = if st.stealth { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
-                                Some((st.orb_hwnd, st.input_hwnd, st.edit_host_hwnd, st.reply_hwnd, aff))
-                            });
-                            if let Some((oh, ih, eh, rh, aff)) = aff_targets {
-                                set_capture_policy([oh, ih, eh, rh], aff);
-                                let mut patch = Map::new();
-                                patch.insert("capture_stealth".into(), json!(aff != WDA_NONE));
-                                let _ = save_prefs_patch(&root, &patch);
-                            }
-                        }
+                        PanelCommand::Minimize => minimize_hud(),
                         PanelCommand::ToggleTheme => {
                             let next_dark = HUD_STATE.with(|cell| {
                                 let mut b = cell.try_borrow_mut().ok()?;
@@ -3702,7 +3901,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                     let mut b = cell.try_borrow_mut().ok()?;
                                     let st = b.as_mut()?;
                                     st.reply_content_h = content_h;
-                                    st.reply_h = card_h;
+                                    st.reply_h = card_h + login_footer(st);
                                     Some(compute_layout(st))
                                 });
                                 if let Some(s) = snap {
@@ -3710,7 +3909,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                     apply_layout(s);
                                 }
                                 paint_reply_card_now();
-                                ShowWindow(rp_hwnd, SW_SHOWNOACTIVATE);
+                                if !minimized() {ShowWindow(rp_hwnd, SW_SHOWNOACTIVATE);}
                             }
                         }
                         PanelCommand::OpenWorkEdge => {
@@ -3748,12 +3947,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             }
             WM_DESTROY => {
                 close_panel();
-                UnregisterHotKey(hwnd, 5);
-                UnregisterHotKey(hwnd, 6);
-                UnregisterHotKey(hwnd, 3);
-                UnregisterHotKey(hwnd, 4);
-                UnregisterHotKey(hwnd, 2);
-                UnregisterHotKey(hwnd, HOTKEY_TOGGLE);
+                release_shortcuts(hwnd);
                 HUD_STATE.with(|cell| {
                     let Ok(mut state) = cell.try_borrow_mut() else {
                         return;
@@ -3847,8 +4041,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         let orb_hwnd = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             cls_orb.as_ptr(),
-            wide("BobPilot Orb").as_ptr(),
-            WS_POPUP | WS_VISIBLE,
+            wide("BobPilot").as_ptr(),
+            WS_POPUP | WS_VISIBLE | windows_sys::Win32::UI::WindowsAndMessaging::WS_MINIMIZEBOX,
             orb_x,
             orb_y,
             stage_w as i32,
@@ -3953,6 +4147,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         let init_spend = init_budget.get("monthly_spend_usd").and_then(|v| v.as_f64()).unwrap_or(0.0);
         let init_cap = init_budget.get("monthly_hard_stop_usd").and_then(|v| v.as_f64()).unwrap_or(95.0);
 
+        let load_root=state_root.clone();
         let init_state = HudState {
             state_root,
             is_stopped: ks.is_triggered(),
@@ -3983,9 +4178,9 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             drag_moved: false,
             drag_down_pt: POINT { x: 0, y: 0 },
             drag_win_pt: POINT { x: orb_x, y: orb_y },
-            close_btn_pressed: false,
+            pressed_button: None,
             close_btn_alpha: 0.0,
-            close_hovered: false,
+            hovered_button: None,
             input_active: false,
             send_hovered: false,
             mic_hovered: false,
@@ -3996,6 +4191,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             voice_press: None, voice_point: false, voice_hold_task: false,voice_was_working:false,
             voice_shortcut:false, deferred_question: None,
             push_key: prefs.push_key.bytes().next(),
+            mouse_only:prefs.mouse_only,
+            active_keys:0,
             point_key: prefs.ask_key.bytes().next(),
             is_recording: false,
             is_transcribing: false,
@@ -4017,7 +4214,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             last_sim_t: 0.0,
             last_frame: Instant::now(),
             dark_mode,
-            stealth: prefs.capture_stealth,
+            minimized: false,
             pin_input,
             input_visible: pin_input,
             input_idle_since: None,
@@ -4032,10 +4229,11 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             current_prompt: String::new(),
             selecting: None, pending_question: None, answering: false,
             session: Default::default(),
+            login_press: None,
             paused_task_prompt: None,
             checkpoint: None,
-            control_mode: prefs.control_mode,
-            wechat_mode: prefs.wechat_mode,
+            control_mode: prefs.control_mode.clone(),
+            wechat_mode: prefs.wechat_mode.clone(),
             history: Arc::new(Mutex::new(init_history)),
             event_queue: Arc::new(Mutex::new(VecDeque::new())),
             panel_cmd_queue: Arc::new(Mutex::new(VecDeque::new())),
@@ -4062,8 +4260,6 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         });
         // The EDIT fills a transparent hole in the capsule. Capture the whole
         // pair by default. Window exclusion is a local, explicit user choice.
-        let policy = if prefs.capture_stealth { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
-        set_capture_policy([orb_hwnd, input_hwnd, edit_host_hwnd, reply_hwnd], policy);
         if let Some(snap) = init_layout {
             apply_layout(snap);
         }
@@ -4074,25 +4270,178 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             UpdateWindow(edit_hwnd);
         }
 
-        let _ = RegisterHotKey(
-            orb_hwnd,
-            2,
-            MOD_ALT | MOD_NOREPEAT | windows_sys::Win32::UI::Input::KeyboardAndMouse::MOD_CONTROL,
-            0x20,
-        );
-        let push_mod=MOD_ALT|MOD_NOREPEAT|windows_sys::Win32::UI::Input::KeyboardAndMouse::MOD_CONTROL;
-        if let Some(key)=prefs.push_key.bytes().next().filter(|_|prefs.push_key!=prefs.ask_key){
-            let _ = RegisterHotKey(orb_hwnd,5,push_mod,key as u32);
-        }
-        if let Some(&key) = prefs.ask_key.as_bytes().first() {
-            let _ = RegisterHotKey(orb_hwnd,6,push_mod,key as u32);
-            use windows_sys::Win32::UI::Input::KeyboardAndMouse::MOD_SHIFT;
-            let _ = RegisterHotKey(orb_hwnd,3,MOD_ALT|MOD_NOREPEAT,key as u32);
-            let _ = RegisterHotKey(orb_hwnd,4,MOD_ALT|MOD_SHIFT|MOD_NOREPEAT,key as u32);
-        }
-        let _ = RegisterHotKey(orb_hwnd, HOTKEY_TOGGLE, MOD_ALT | MOD_NOREPEAT, 0x20);
+        let active_keys = set_shortcuts(orb_hwnd, &prefs, &load_root);
+        HUD_STATE.with(|cell| {
+            if let Ok(mut state)=cell.try_borrow_mut() {
+                if let Some(st)=state.as_mut(){st.active_keys=active_keys;}
+            }
+        });
         SetTimer(orb_hwnd, TIMER_ANIM, 33, None);
         SetTimer(orb_hwnd, TIMER_SYNC, 400, None);
+        #[cfg(test)]
+        if let Ok(points) = std::env::var("BP_TEST_DISPLAYS") {
+            use windows_sys::Win32::UI::{HiDpi::GetDpiForWindow, WindowsAndMessaging::WindowFromPoint};
+            let windows = [orb_hwnd, input_hwnd, edit_host_hwnd, reply_hwnd];
+            for pair in points.split(';') {
+                let (x,y)=pair.split_once(',').unwrap();
+                let pt=POINT{x:x.parse().unwrap(), y:y.parse().unwrap()};
+                HUD_STATE.with(|c|{
+                    let mut b=c.try_borrow_mut().unwrap();
+                    let s=b.as_mut().unwrap();
+                    s.last_reply_text="Fixture: 2025. Display and clipping check.".into();
+                    s.reply_visible=true;
+                    s.dragging=true;
+                    s.drag_down_pt=POINT{x:0,y:0};
+                    s.drag_win_pt=POINT{x:0,y:0};
+                    (s.reply_content_h,s.reply_h)=measure_reply_metrics(s.reply_hwnd,s.font_ui,&s.last_reply_text,s.reply_w,s.scale);
+                });
+                place_orb(Some(pt));
+                let area=HUD_STATE.with(|c|{
+                    let mut b=c.try_borrow_mut().unwrap();
+                    let s=b.as_mut().unwrap();
+                    s.dragging=false;
+                    s.display
+                });
+                paint_reply_card_now();
+                ShowWindow(reply_hwnd,SW_SHOWNOACTIVATE);
+                assert!(pt.x>=area.left && pt.x<area.right && pt.y>=area.top && pt.y<area.bottom);
+                let mut r=std::mem::zeroed();
+                for h in windows {
+                    assert_ne!(GetWindowRect(h,&mut r),0);
+                    assert_eq!(GetDpiForWindow(h),area.dpi);
+                    assert!(r.left>=area.left && r.top>=area.top && r.right<=area.right && r.bottom<=area.bottom);
+                    let mut affinity=0;
+                    if windows_sys::Win32::UI::WindowsAndMessaging::GetWindowDisplayAffinity(h,&mut affinity)!=0 {
+                        assert_eq!(affinity,0);
+                    }
+                }
+                let at=|x,y|WindowFromPoint(POINT{x,y})==reply_hwnd;
+                assert!(at((r.left+r.right)/2,(r.top+r.bottom)/2));
+                assert!(!at(r.left,r.top) && !at(r.right-1,r.top) && !at(r.left,r.bottom-1) && !at(r.right-1,r.bottom-1));
+                println!("dpi={} reply={}x{} corners clear",area.dpi,r.right-r.left,r.bottom-r.top);
+                use windows_sys::Win32::UI::WindowsAndMessaging::{PeekMessageW,PM_REMOVE,WM_SYSCOMMAND,SC_RESTORE};
+                SetWindowTextW(edit_hwnd,wide("Demo 2025").as_ptr());
+                let (pos,quit)=HUD_STATE.with(|c| {
+                    let mut b=c.try_borrow_mut().unwrap();
+                    let s=b.as_mut().unwrap();
+                    s.close_btn_alpha=1.;
+                    paint_orb(s);
+                    let pack=|(x,y,_):(f32,f32,f32)| x.round() as isize | ((y.round() as isize)<<16);
+                    (pack(orb_minimize_button(s.stage_w,s.stage_h,s.orb_size,s.scale)),
+                     pack(orb_close_button(s.stage_w,s.stage_h,s.orb_size,s.scale)))
+                });
+                // Only our test HWND receives client messages. No global mouse or keyboard events.
+                SendMessageW(orb_hwnd,WM_LBUTTONDOWN,1,pos);
+                SendMessageW(orb_hwnd,WM_LBUTTONUP,0,quit);
+                assert!(!minimized() && IsIconic(orb_hwnd)==0);
+                SendMessageW(orb_hwnd,WM_LBUTTONDOWN,1,pos);
+                SendMessageW(orb_hwnd,WM_LBUTTONUP,0,pos);
+                assert!(minimized() && IsIconic(orb_hwnd)!=0);
+                assert_ne!(GetWindowLongPtrW(orb_hwnd,GWL_EXSTYLE) as u32 & WS_EX_APPWINDOW,0);
+                SendMessageW(orb_hwnd,WM_TIMER,TIMER_SYNC,0);
+                SendMessageW(orb_hwnd,WM_TIMER,TIMER_ANIM,0);
+                assert!(windows[1..].iter().all(|&h|IsWindowVisible(h)==0));
+                SendMessageW(orb_hwnd,WM_SYSCOMMAND,SC_RESTORE as usize,0);
+                let mut evt=std::mem::zeroed();
+                while PeekMessageW(&mut evt,orb_hwnd,WM_HUD_RESTORE,WM_HUD_RESTORE,PM_REMOVE)!=0 {
+                    DispatchMessageW(&evt);
+                }
+                assert!(!minimized() && IsIconic(orb_hwnd)==0);
+                assert!(windows.iter().all(|&h|IsWindowVisible(h)!=0));
+                assert_ne!(GetWindowLongPtrW(orb_hwnd,GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW,0);
+                assert_eq!(GetWindowTextLengthW(edit_hwnd),9);
+                let mut after=std::mem::zeroed();
+                assert_ne!(GetWindowRect(reply_hwnd,&mut after),0);
+                assert_eq!((after.left,after.top,after.right,after.bottom),(r.left,r.top,r.right,r.bottom));
+                // Also exercise the hotkey restore path without sending a global shortcut.
+                minimize_hud();
+                assert!(IsIconic(orb_hwnd)!=0);
+                restore_hud();
+                assert!(!minimized() && IsIconic(orb_hwnd)==0);
+                assert_eq!(GetWindowTextLengthW(edit_hwnd),9);
+                println!("taskbar minimize, restore, draft, reply and geometry OK");
+                // Compare only transient pixels within the synthetic foreground edit control.
+                // No desktop images, captions, or paths are emitted or saved.
+                let sample=|text:&str| {
+                    SetWindowTextW(edit_hwnd,wide(text).as_ptr());
+                    InvalidateRect(edit_hwnd,std::ptr::null(),1);
+                    UpdateWindow(edit_hwnd);
+                    windows_sys::Win32::Graphics::Dwm::DwmFlush();
+                    std::thread::sleep(Duration::from_millis(60));
+                    let mut b=std::mem::zeroed();
+                    assert_ne!(GetWindowRect(edit_hwnd,&mut b),0);
+                    assert_eq!(WindowFromPoint(POINT{x:b.left+10,y:(b.top+b.bottom)/2}),edit_hwnd);
+                    crate::win32_desktop::capture_rect_rgb(b.left,b.top,(b.right-b.left).min(118),b.bottom-b.top).unwrap().2
+                };
+                let first=sample("Demo 2025");
+                let second=sample("IIII IIII");
+                let restored=sample("Demo 2025");
+                let changed=|frame:&[u8]| first.iter().zip(frame).filter(|(a,b)|a.abs_diff(**b)>70).count();
+                println!("in-memory capture text delta={} repeat delta={}",changed(&second),changed(&restored));
+                assert!(changed(&second)>100 && changed(&restored)<changed(&second)/3);
+            }
+            // The invalid fixture target must keep an early voice resume local.
+            let task = HUD_STATE.with(|c| {
+                let mut b = c.try_borrow_mut().unwrap();
+                let s = b.as_mut().unwrap();
+                s.session.watch(crate::hitl::Surface::Native(-2,0), &crate::hitl::Frame {
+                    blocked:true, login:true, sensitive:true, ..Default::default()
+                });
+                s.current_prompt = "fixture".into();
+                s.event_queue.lock().unwrap().push_back(HudUiEvent::Finished {
+                    seq:s.request_seq, reply:crate::brain::handoff_reply(true), updated_hist:vec![]
+                });
+                s.session.clone()
+            });
+            SendMessageW(orb_hwnd, WM_HUD_EVENT,0,0);
+            let key = |i:usize| HUD_STATE.with(|c| {
+                let b = c.try_borrow().unwrap();
+                let s = b.as_ref().unwrap();
+                let [l,t,r,b] = login::rects(s.reply_w,s.reply_h,s.scale)[i];
+                let (x,y) = ((l+r)/2,(t+b)/2);
+                let mut rect = std::mem::zeroed();
+                assert_ne!(GetWindowRect(s.reply_hwnd,&mut rect),0);
+                assert_eq!(WindowFromPoint(POINT{x:rect.left+x,y:rect.top+y}),s.reply_hwnd);
+                (x | (y<<16)) as isize
+            });
+            let (l,r) = (key(0),key(1));
+            SendMessageW(reply_hwnd,WM_LBUTTONDOWN,0,l);
+            SendMessageW(reply_hwnd,WM_LBUTTONUP,0,r);
+            assert_eq!(task.login(),Some(LoginChoice::Prompt));
+            SendMessageW(reply_hwnd,WM_LBUTTONDOWN,0,l);
+            SendMessageW(reply_hwnd,WM_LBUTTONUP,0,l);
+            assert_eq!(task.login(),Some(LoginChoice::SignIn));
+            let seq = HUD_STATE.with(|c| {
+                let mut b = c.try_borrow_mut().unwrap();
+                let s = b.as_mut().unwrap();
+                let session = Arc::new(AtomicBool::new(false));
+                s.voice_cancel_flag = Some(session.clone());
+                s.event_queue.lock().unwrap().push_back(HudUiEvent::VoiceTranscript {
+                    session, text:"继续。".into()
+                });
+                s.request_seq
+            });
+            SendMessageW(orb_hwnd,WM_HUD_EVENT,0,0);
+            assert_eq!(HUD_STATE.with(|c| c.borrow().as_ref().unwrap().request_seq),seq+1);
+            let wait_for_pause = || {
+                for _ in 0..100 {
+                    std::thread::sleep(Duration::from_millis(10));
+                    SendMessageW(orb_hwnd,WM_HUD_EVENT,0,0);
+                    if HUD_STATE.with(|c| c.borrow().as_ref().unwrap().paused_task_prompt.is_some()) { return; }
+                }
+                panic!("fixture did not pause");
+            };
+            wait_for_pause();
+            let r = key(1);
+            SendMessageW(reply_hwnd,WM_LBUTTONDOWN,0,r);
+            SendMessageW(reply_hwnd,WM_LBUTTONUP,0,r);
+            wait_for_pause();
+            assert_eq!(task.login(),Some(LoginChoice::Guest));
+            submit_prompt("stop".into());
+            assert_eq!(task.mode(),crate::hitl::Mode::Stopped);
+            assert_eq!(IsWindowVisible(reply_hwnd),0);
+            println!("login buttons, final transcript resume, blocked guest and stop OK");
+        }
         if let Some(ms) = smoke_exit_ms {
             SetTimer(orb_hwnd, TIMER_SMOKE, ms.max(150) as u32, None);
         }
@@ -4108,6 +4457,16 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
     Ok(())
 }
 
+#[cfg(all(windows,test))]
+#[test]
+#[ignore="visible fixture on actual displays"]
+fn hud_real_displays() {
+    assert!(std::env::var("BP_TEST_DISPLAYS").is_ok());
+    let tmp=tempfile::tempdir().unwrap();
+    crate::state::save_prefs_patch(tmp.path(),serde_json::json!({"mouse_only":true,"pin_input":true}).as_object().unwrap()).unwrap();
+    run_hud(tmp.path().to_path_buf(),Some(400)).unwrap();
+}
+
 #[cfg(not(windows))]
 pub fn run_hud(_state_root: std::path::PathBuf, _smoke_exit_ms: Option<u64>) -> Result<(), String> {
     Err("Native Win32 HUD is Windows-only".to_string())
@@ -4119,32 +4478,37 @@ mod tests {
 
     #[test]
     fn reply_card_corners_are_transparent_and_interior_opaque() {
-        let (w, h) = (320u32, 120u32);
-        let mut buf = vec![0u8; (w * h * 4) as usize];
-        render_reply_card(
-            &mut buf,
-            w,
-            h,
-            ReplyCardRender {
-                scale: 1.0,
-                dark_mode: true,
-                chrome_alpha: 0.0,
-                quota_remaining: 0.8,
-                quota_hovered: false,
-                copy_hovered: false,
-                copied: false,
-                close_hovered: false,
-                show_scroll_thumb: false,
-                scroll_ratio: 0.0,
-                thumb_ratio: 1.0,
-            },
-        );
-        for (x, y) in [(0u32, 0u32), (w - 1, 0), (0, h - 1), (w - 1, h - 1)] {
-            let a = buf[((y * w + x) * 4 + 3) as usize];
-            assert_eq!(a, 0, "corner ({x},{y}) should be transparent");
+        for dpi in [96u32,120,144,168,192,240,288] {
+            for dark_mode in [false,true] {
+                let (w, h) = (320 * dpi / 96, 120 * dpi / 96);
+                let mut buf = vec![0u8; (w * h * 4) as usize];
+                render_reply_card(
+                    &mut buf,
+                    w,
+                    h,
+                    ReplyCardRender {
+                        scale: dpi as f32 / 96.,
+                        dark_mode,
+                        chrome_alpha: 0.0,
+                        quota_remaining: 0.8,
+                        quota_hovered: false,
+                        copy_hovered: false,
+                        copied: false,
+                        close_hovered: false,
+                        show_scroll_thumb: false,
+                        scroll_ratio: 0.0,
+                        thumb_ratio: 1.0,
+                    },
+                );
+                for (x, y) in [(0u32, 0u32), (w - 1, 0), (0, h - 1), (w - 1, h - 1)] {
+                    let a = buf[((y * w + x) * 4 + 3) as usize];
+                    assert_eq!(a, 0, "corner ({x},{y}) should be transparent");
+                }
+                let center_a = buf[((h / 2 * w + w / 2) * 4 + 3) as usize];
+                assert_eq!(center_a, 255);
+                assert!(buf.chunks_exact(4).any(|p| p[3]>0 && p[3]<255));
+            }
         }
-        let center_a = buf[((h / 2 * w + w / 2) * 4 + 3) as usize];
-        assert_eq!(center_a, 255);
     }
 
     #[test]
@@ -4171,8 +4535,25 @@ mod tests {
         let (kx, ky, _) = orb_close_button(stage_w, stage_h, orb_size, scale);
         let close_a = buf[(ky as usize * stage_w as usize + kx as usize) * 4 + 3];
         assert_eq!(close_a, 0);
+        let (mx,my,_) = orb_minimize_button(stage_w, stage_h, orb_size, scale);
+        assert_eq!(buf[(my as usize * stage_w as usize + mx as usize) * 4 + 3],0);
         // Top-left corner stays strictly transparent.
         assert_eq!(buf[3], 0);
+    }
+
+    #[test]
+    fn minimize_is_separate_and_visible_on_hover() {
+        for scale in [1.,1.25,1.5,1.75,2.] {
+            let (orb,w,h,_,_)=dimensions(scale);
+            let (mx,my,r)=orb_minimize_button(w,h,orb,scale);
+            let (cx,cy,_)=orb_close_button(w,h,orb,scale);
+            assert!(mx-r>0. && my-r>0. && cx+r<w as f32 && mx+2.*r<cx && my==cy);
+            let mut buf=vec![0; (w*h*4) as usize];
+            render_orb_frame(&mut buf,w,h,orb,scale,0.,OrbState::Nap,1.,false,
+                CloseBtnRender{alpha:1.,..Default::default()});
+            let at=|x:f32,y:f32| {let i=(y as usize*w as usize+x as usize)*4;(buf[i],buf[i+3])};
+            assert!(at(mx,my).1>230 && at(mx,my).0 < at(mx,my+r*0.5).0);
+        }
     }
 
     #[test]
@@ -4195,14 +4576,17 @@ mod tests {
             CloseBtnRender {
                 alpha: 1.0,
                 hovered: true,
+                minimize_hovered: false,
             },
         );
         let close_a = buf[(ky as usize * stage_w as usize + kx as usize) * 4 + 3];
         assert!(close_a > 100);
-        // Left side has NO stop button even when close badge is visible.
+        // Minimize mirrors close, but hovering close must not give it the danger color.
         let left_x = (cx - (kx - cx)).max(0.0) as usize;
         let left_a = buf[(ky as usize * stage_w as usize + left_x) * 4 + 3];
-        assert_eq!(left_a, 0);
+        assert!(left_a > 100);
+        let rim=((ky as usize+6)*stage_w as usize+left_x)*4;
+        assert!(buf[rim] > buf[rim+2]);
     }
 
     #[test]

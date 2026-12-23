@@ -248,7 +248,6 @@ unsafe fn overlay(area: Area, pass: bool) -> Option<Overlay> {
     {
         return None;
     }
-    SetWindowDisplayAffinity(win, 0x11);
     Some(overlay)
 }
 unsafe fn draw_text(dc: HDC, a: Area, label: &str, color: SYS_COLOR_INDEX, padding: i32) {

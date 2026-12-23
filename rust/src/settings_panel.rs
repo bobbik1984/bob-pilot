@@ -12,7 +12,7 @@ pub enum PanelCommand {
     SetControlMode(String),
     SetWechatMode(String),
     TogglePinInput,
-    ToggleStealth,
+    Minimize,
     ToggleTheme,
     CopyAgentConnect,
     OpenWorkEdge,
@@ -33,8 +33,6 @@ pub struct PanelOpenSnapshot {
     pub control_mode: String,
     pub wechat_mode: String,
     pub pin_input: bool,
-    pub stealth: bool,
-    pub protected_count: usize,
     #[allow(dead_code)]
     pub is_stopped: bool,
     pub paused_task_present: bool,
@@ -141,7 +139,7 @@ pub struct MenuLayout {
     pub wx_segs: [PanelRect; 3],
     pub div1_y: i32,
     pub toggle_pin: PanelRect,
-    pub toggle_stealth: PanelRect,
+    pub row_minimize: PanelRect,
     pub toggle_theme: PanelRect,
     pub div2_y: i32,
     pub row_point: PanelRect,
@@ -207,8 +205,8 @@ pub fn compute_menu_layout(scale: f32, paused_task_present: bool) -> MenuLayout 
     let row_h = s(30.0);
     let toggle_pin = PanelRect::new(pad, y, inner_w, row_h);
     y = toggle_pin.bottom() + s(1.0);
-    let toggle_stealth = PanelRect::new(pad, y, inner_w, row_h);
-    y = toggle_stealth.bottom() + s(1.0);
+    let row_minimize = PanelRect::new(pad, y, inner_w, row_h);
+    y = row_minimize.bottom() + s(1.0);
     let toggle_theme = PanelRect::new(pad, y, inner_w, row_h);
     y = toggle_theme.bottom() + s(6.0);
 
@@ -252,7 +250,7 @@ pub fn compute_menu_layout(scale: f32, paused_task_present: bool) -> MenuLayout 
         wx_segs,
         div1_y,
         toggle_pin,
-        toggle_stealth,
+        row_minimize,
         toggle_theme,
         div2_y,
         row_point, row_region,
@@ -276,7 +274,7 @@ pub fn hover_zone_id(layout: &MenuLayout, px: i32, py: i32) -> u16 {
         if r.contains(px, py) { return 20 + i as u16; }
     }
     if layout.toggle_pin.contains(px, py) { return 30; }
-    if layout.toggle_stealth.contains(px, py) { return 31; }
+    if layout.row_minimize.contains(px, py) { return 31; }
     if layout.toggle_theme.contains(px, py) { return 32; }
     if layout.row_point.contains(px, py) { return 44; }
     if layout.row_region.contains(px, py) { return 45; }
@@ -295,7 +293,6 @@ pub struct MenuRenderState {
     pub control_mode: String,
     pub wechat_mode: String,
     pub pin_input: bool,
-    pub stealth: bool,
     #[allow(dead_code)]
     pub is_stopped: bool,
     pub has_key: bool,
@@ -463,7 +460,6 @@ pub fn render_menu_bgra(buf: &mut [u8], layout: &MenuLayout, st: &MenuRenderStat
 
     for (rect, on) in [
         (layout.toggle_pin, st.pin_input),
-        (layout.toggle_stealth, st.stealth),
         (layout.toggle_theme, st.dark_mode),
     ] {
         if rect.contains(st.hover_x, st.hover_y) {
@@ -481,7 +477,7 @@ pub fn render_menu_bgra(buf: &mut [u8], layout: &MenuLayout, st: &MenuRenderStat
         if adv_hov { pal.accent } else { pal.accent_soft },
         1.0,
     );
-    for rect in [layout.row_point,layout.row_region,layout.row_edge, layout.row_copy, layout.row_clear] {
+    for rect in [layout.row_minimize,layout.row_point,layout.row_region,layout.row_edge, layout.row_copy, layout.row_clear] {
         if rect.contains(st.hover_x, st.hover_y) {
             fill_round_rect_bgra(buf, bw, bh, rect, r_sm, pal.surface2, 1.0);
         }
@@ -514,7 +510,7 @@ mod win32_menu {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, LoadCursorW, PostMessageW, RegisterClassW, SetCursor,
-        SetForegroundWindow, SetWindowDisplayAffinity, ShowWindow, WDA_EXCLUDEFROMCAPTURE,
+        SetForegroundWindow, ShowWindow,
         WM_ACTIVATE, WM_DESTROY, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT,
         WM_SETCURSOR, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, IDC_ARROW, IDC_HAND,
         SW_SHOW,
@@ -532,8 +528,6 @@ mod win32_menu {
         control_mode: String,
         wechat_mode: String,
         pin_input: bool,
-        stealth: bool,
-        protected_count: usize,
         is_stopped: bool,
         #[allow(dead_code)]
         paused_task_present: bool,
@@ -674,7 +668,7 @@ mod win32_menu {
                     21 => { emit(PanelCommand::SetWechatMode("draft_assist".into())); close_panel(); }
                     22 => { emit(PanelCommand::SetWechatMode("interactive_confirm".into())); close_panel(); }
                     30 => { emit(PanelCommand::TogglePinInput); close_panel(); }
-                    31 => { emit(PanelCommand::ToggleStealth); close_panel(); }
+                    31 => { emit(PanelCommand::Minimize); close_panel(); }
                     32 => { emit(PanelCommand::ToggleTheme); close_panel(); }
                     41 => { emit(PanelCommand::OpenWorkEdge); close_panel(); }
                     42 => { emit(PanelCommand::CopyAgentConnect); close_panel(); }
@@ -702,7 +696,6 @@ mod win32_menu {
                         control_mode: m.control_mode.clone(),
                         wechat_mode: m.wechat_mode.clone(),
                         pin_input: m.pin_input,
-                        stealth: m.stealth,
                         is_stopped: m.is_stopped,
                         has_key: m.has_key,
                         hover_x: m.hover_x,
@@ -781,16 +774,8 @@ mod win32_menu {
                         }
 
                         let lp = (8.0 * s).round() as i32;
-                        let protection = if m.stealth && m.protected_count < 4 {
-                            format!("截屏隐身（{}/4 窗口）", m.protected_count)
-                        } else if !m.stealth && m.protected_count > 0 {
-                            format!("仍有 {} 个窗口隐身", m.protected_count)
-                        } else {
-                            "截屏隐身".to_owned()
-                        };
                         for (r, lbl) in [
                             (m.layout.toggle_pin, "固定显示输入框"),
-                            (m.layout.toggle_stealth, protection.as_str()),
                             (m.layout.toggle_theme, "深色外观"),
                         ] {
                             let tr = PanelRect::new(r.x + lp, r.y, r.w - (48.0 * s).round() as i32, r.h);
@@ -806,6 +791,7 @@ mod win32_menu {
                         );
 
                         for (r, lbl) in [
+                            (m.layout.row_minimize, if m.english { "Minimize to taskbar" } else { "最小化到任务栏" }),
                             (m.layout.row_point, if m.english { "Ask at point" } else { "指向提问" }),
                             (m.layout.row_region, if m.english { "Ask region" } else { "框选提问" }),
                             (m.layout.row_edge, "打开专用工作浏览器"),
@@ -888,9 +874,6 @@ mod win32_menu {
             }
             let pref: i32 = 2; // DWMWCP_ROUND
             DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE as u32, &pref as *const _ as *const _, 4);
-            if snap.stealth {
-                SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
-            }
             let s = snap.scale.max(0.85);
             let font_ui = make_font((14.5 * s).round() as i32, 400);
             let font_sm = make_font((12.5 * s).round() as i32, 500);
@@ -907,8 +890,6 @@ mod win32_menu {
                     control_mode: snap.control_mode,
                     wechat_mode: snap.wechat_mode,
                     pin_input: snap.pin_input,
-                    stealth: snap.stealth,
-                    protected_count: snap.protected_count,
                     is_stopped: snap.is_stopped,
                     paused_task_present: snap.paused_task_present,
                     working: snap.working,
@@ -959,6 +940,7 @@ mod tests {
     fn hover_zone_groups_controls_and_returns_zero_on_padding() {
         let l = compute_menu_layout(1.0, false);
         assert_eq!(hover_zone_id(&l, 1, 1), 0);
+        assert_eq!(hover_zone_id(&l,l.row_minimize.x+6,l.row_minimize.y+6),31);
         assert_eq!(hover_zone_id(&l, l.header_card.x + 8, l.header_card.y + 8), 1);
         assert_eq!(hover_zone_id(&l, l.row_advanced.x + 8, l.row_advanced.y + 8), 40);
         assert_eq!(hover_zone_id(&l, l.btn_quit.x + 8, l.btn_quit.y + 8), 51);
@@ -972,7 +954,6 @@ mod tests {
             control_mode: "copilot".into(),
             wechat_mode: "readonly".into(),
             pin_input: true,
-            stealth: true,
             is_stopped: false,
             has_key: true,
             hover_x: -1,

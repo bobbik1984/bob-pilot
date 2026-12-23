@@ -708,6 +708,14 @@ pub fn clean_click_frame() -> bool {
     ACTIVE_HALOS.load(Ordering::Acquire) == 0
 }
 
+// Click effects participate in ordinary recordings. Never treat their pixels as evidence.
+#[cfg(windows)]
+pub fn click_evidence(left:i32,top:i32,width:i32,height:i32) -> Option<(u32,u32,Vec<u8>)> {
+    if !clean_click_frame() {return None}
+    let frame=capture_rect_rgb(left,top,width,height).ok()?;
+    clean_click_frame().then_some(frame)
+}
+
 #[cfg(windows)]
 static LAST_AGENT_INPUT_TICK: AtomicU32 = AtomicU32::new(0);
 
@@ -728,6 +736,14 @@ fn mark_agent_input_now() {
 
 #[cfg(any(windows,test))]
 mod cursor;
+
+#[cfg(windows)]
+mod pointer;
+#[cfg(windows)]
+use pointer::Handoff;
+
+#[cfg(windows)]
+pub(crate) mod excel;
 
 #[cfg(windows)]
 struct AiCursorOverlay {
@@ -755,7 +771,7 @@ impl AiCursorOverlay {
         use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW,
-            SetWindowDisplayAffinity, ShowWindow, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE,
+            ShowWindow, SW_SHOWNOACTIVATE,
             WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
             WS_EX_TRANSPARENT, WS_POPUP,
         };
@@ -799,8 +815,6 @@ impl AiCursorOverlay {
             if hwnd.is_null() {
                 return None;
             }
-            // Never pollute BobPilot's own pre/post ROI captures.
-            SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
 
             let screen_dc = GetDC(std::ptr::null_mut());
             if screen_dc.is_null() {
@@ -1077,11 +1091,8 @@ fn check_calm_guard(expected_pos: (i32, i32), target_hwnd: isize, ks: &KillSwitc
     if idle_since_human() < 1500 {
         return Err("human_takeover".into());
     }
-    let cur = get_cursor_pos();
-    let dx = (cur.0 - expected_pos.0) as f64;
-    let dy = (cur.1 - expected_pos.1) as f64;
-    if (dx * dx + dy * dy).sqrt() > 45.0 {
-        return Err("human_takeover".to_string());
+    if crate::guidance::pointer().ok() != Some(expected_pos) {
+        return Err("human_takeover".into());
     }
     Ok(())
 }
@@ -1139,11 +1150,27 @@ pub(crate) fn checked_click(
     cancel: Option<&AtomicBool>,
     validate: Option<&dyn Fn() -> bool>,
 ) -> Value {
+    click_with_pointer(target_hwnd, rect, x_norm, y_norm, button, double_click,
+        ks, cancel, validate, &mut Handoff::new(ks, cancel))
+}
+
+#[cfg(windows)]
+fn click_with_pointer(
+    target_hwnd: isize,
+    rect: (i32, i32, i32, i32),
+    x_norm: f64,
+    y_norm: f64,
+    button: &str,
+    double_click: bool,
+    ks: &KillSwitch,
+    cancel: Option<&AtomicBool>,
+    validate: Option<&dyn Fn() -> bool>,
+    pointer: &mut Handoff<'_>,
+) -> Value {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
         MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
     };
-    use windows_sys::Win32::UI::WindowsAndMessaging::SetCursorPos;
 
     if target_hwnd != 0 && is_window_elevated(target_hwnd) {
         return crate::receipt::action(json!({
@@ -1165,7 +1192,7 @@ pub(crate) fn checked_click(
     // Drop the lease and overlay before yielding. Never retry a dispatched click.
     let bound = get_window_info(Some(target_hwnd));
     let mut yielded = false;
-    let (_lease, orig_pos, last_pos) = loop {
+    let (_lease, last_pos) = loop {
         let Some(lease) = crate::input_guard::INPUT.enter() else {
             return cancelled_input(0);
         };
@@ -1192,9 +1219,9 @@ pub(crate) fn checked_click(
                 if cancel.is_some_and(|c|c.load(Ordering::Acquire)){return cancelled_input(0)}
                 if let Err(reason)=check_calm_guard(origin,target_hwnd,ks){return crate::hitl::reject(&reason)}
                 if get_cursor_pos()!=origin{return crate::hitl::reject("human_takeover")}
-                if unsafe{SetCursorPos(tx,ty)}==0{return input_failed(0)}
+                if let Err(reason) = pointer.jump(origin, (tx, ty)) { return crate::hitl::reject(reason); }
                 std::thread::sleep(std::time::Duration::from_millis(25));
-                break (lease,origin,(tx,ty))
+                break (lease,(tx,ty))
             },
             Err(reason) if reason == "human_takeover" && !yielded && validate.is_none() => {
                 drop(lease);
@@ -1238,21 +1265,18 @@ pub(crate) fn checked_click(
         for _ in 0..9 {
             std::thread::sleep(std::time::Duration::from_millis(5));
             if cancel.is_some_and(|c| c.load(Ordering::Acquire))
-                || check_calm_guard(last_pos, target_hwnd, ks).is_err()
+                || check_calm_guard(last_pos, 0, ks).is_err()
             {
+                pointer.relinquish();
                 break;
             }
         }
         if !send_mouse_flag(up, 0) && !send_mouse_flag(up, 0) {
+            pointer.relinquish();
             return input_failed(i * 2 + 1);
         }
         if i + 1 < clicks {
             std::thread::sleep(std::time::Duration::from_millis(60));
-        }
-    }
-    if check_calm_guard(last_pos, target_hwnd, ks).is_ok() && !cancel.is_some_and(|c|c.load(Ordering::Acquire)) && get_cursor_pos()==last_pos {
-        unsafe {
-            SetCursorPos(orig_pos.0, orig_pos.1);
         }
     }
     spawn_click_halo(tx, ty);
@@ -1277,7 +1301,6 @@ pub fn drag_between(
     cancel: Option<&AtomicBool>,
 ) -> Value {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP};
-    use windows_sys::Win32::UI::WindowsAndMessaging::SetCursorPos;
 
     if let Err(status) = wait_for_user_idle(ks, cancel, 6000) {
         return crate::receipt::action(json!({ "ok": false, "status": status, "message": status }));
@@ -1288,10 +1311,11 @@ pub fn drag_between(
     let Some(_lease) = crate::input_guard::INPUT.enter() else {
         return cancelled_input(0);
     };
+    let mut pointer = Handoff::new(ks, cancel);
     let orig_pos = get_cursor_pos();
     let ai_cursor = AiCursorOverlay::new(sx, sy);
-    if unsafe { SetCursorPos(sx, sy) } == 0 {
-        return input_failed(0);
+    if let Err(reason) = pointer.jump(orig_pos, (sx, sy)) {
+        return crate::hitl::reject(reason);
     }
     std::thread::sleep(std::time::Duration::from_millis(30));
     if let Err(status) = check_calm_guard((sx, sy), target_hwnd, ks) {
@@ -1316,29 +1340,27 @@ pub fn drag_between(
         if let Some(ov) = &ai_cursor {
             ov.move_to(px, py);
         }
-        if unsafe { SetCursorPos(px, py) } == 0 {
-            status_err = Some("input_failed".into());
+        if let Err(reason) = pointer.jump(last_pos, (px, py)) {
+            status_err = Some(reason.into());
             break;
         }
         last_pos = (px, py);
         drag_inputs_sent += 1;
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
+    if status_err.is_some() || check_calm_guard(last_pos, 0, ks).is_err() {
+        pointer.relinquish();
+    }
     // ALWAYS release mouse button even on abort.
     if !send_mouse_flag(MOUSEEVENTF_LEFTUP, 0)
         && !send_mouse_flag(MOUSEEVENTF_LEFTUP, 0)
-        && status_err.is_none()
     {
-        status_err = Some("input_failed".into());
+        pointer.relinquish();
+        status_err.get_or_insert_with(|| "input_failed".into());
     }
     drop(ai_cursor);
     if let Some(st) = status_err {
         return crate::receipt::action(json!({ "ok": false, "status": st, "drag_inputs_sent": drag_inputs_sent }));
-    }
-    if check_calm_guard((tx, ty), target_hwnd, ks).is_ok() && !cancel.is_some_and(|c|c.load(Ordering::Acquire)) && get_cursor_pos()==(tx, ty) {
-        unsafe {
-            SetCursorPos(orig_pos.0, orig_pos.1);
-        }
     }
     crate::receipt::action(json!({ "ok": true, "status": "ok", "from_px": [sx, sy], "to_px": [tx, ty] }))
 }
@@ -1354,7 +1376,6 @@ pub fn scroll_at(
     cancel: Option<&AtomicBool>,
 ) -> Value {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_WHEEL;
-    use windows_sys::Win32::UI::WindowsAndMessaging::SetCursorPos;
 
     if let Err(status) = wait_for_user_idle(ks, cancel, 6000) {
         return crate::receipt::action(json!({ "ok": false, "status": status, "message": status }));
@@ -1362,21 +1383,17 @@ pub fn scroll_at(
     let Some(_lease) = crate::input_guard::INPUT.enter() else {
         return cancelled_input(0);
     };
+    let mut pointer = Handoff::new(ks, cancel);
     let orig_pos = get_cursor_pos();
     let (tx, ty) = norm_to_screen_pixel(rect, x_norm, y_norm);
-    if unsafe { SetCursorPos(tx, ty) } == 0 {
-        return input_failed(0);
+    if let Err(reason) = pointer.jump(orig_pos, (tx, ty)) {
+        return crate::hitl::reject(reason);
     }
     if let Err(status) = check_calm_guard((tx, ty), target_hwnd, ks) {
         return crate::receipt::action(json!({ "ok": false, "status": status }));
     }
     let delta = (-dy.clamp(-4000, 4000)) as u32;
     let sent = send_mouse_flag(MOUSEEVENTF_WHEEL, delta);
-    if check_calm_guard((tx, ty), target_hwnd, ks).is_ok() && !cancel.is_some_and(|c|c.load(Ordering::Acquire)) && get_cursor_pos()==(tx, ty) {
-        unsafe {
-            SetCursorPos(orig_pos.0, orig_pos.1);
-        }
-    }
     if !sent {
         return input_failed(0);
     }
@@ -2010,11 +2027,21 @@ pub fn read_clipboard_text(gate: &ActionGate, max_chars: usize) -> Result<Value,
 
 #[cfg(windows)]
 pub fn stage_draft_to_clipboard(text: &str) -> Result<Value, String> {
-    stage_clipboard(text).map(|(receipt, _)| receipt)
+    stage_clipboard(text).map(|(receipt, _, _)| receipt)
 }
 
 #[cfg(windows)]
-fn stage_clipboard(text: &str) -> Result<(Value, u32), String> {
+struct ClipboardOwner(windows_sys::Win32::Foundation::HWND);
+
+#[cfg(windows)]
+impl Drop for ClipboardOwner {
+    fn drop(&mut self) {
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(self.0); }
+    }
+}
+
+#[cfg(windows)]
+fn stage_clipboard(text: &str) -> Result<(Value, u32, ClipboardOwner), String> {
     use windows_sys::Win32::Foundation::GlobalFree;
     use windows_sys::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, GetClipboardSequenceNumber, OpenClipboard,
@@ -2025,7 +2052,7 @@ fn stage_clipboard(text: &str) -> Result<(Value, u32), String> {
     };
     use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, HWND_MESSAGE,
+        CreateWindowExW, HWND_MESSAGE,
     };
 
     if text.trim().is_empty() || text.contains('\0') {
@@ -2062,7 +2089,7 @@ fn stage_clipboard(text: &str) -> Result<(Value, u32), String> {
         "CanIncludeInClipboardHistory",
         "CanUploadClipboardDataToCloud",
     ];
-    let seq = unsafe {
+    let (seq, owner) = unsafe {
         // Supply a real owner when emptying the clipboard, without taking focus.
         let class = [83u16, 84, 65, 84, 73, 67, 0]; // STATIC
         let owner = CreateWindowExW(
@@ -2082,11 +2109,11 @@ fn stage_clipboard(text: &str) -> Result<(Value, u32), String> {
         if owner.is_null() {
             return Err("Clipboard owner unavailable".into());
         }
-        if OpenClipboard(owner) == 0 {
-            DestroyWindow(owner);
+        let owner = ClipboardOwner(owner);
+        if OpenClipboard(owner.0) == 0 {
             return Err("OpenClipboard failed".into());
         }
-        let staged = (|| -> Result<u32, String> {
+        let staged = (|| -> Result<(), String> {
             if EmptyClipboard() == 0 {
                 return Err("EmptyClipboard failed".into());
             }
@@ -2095,15 +2122,19 @@ fn stage_clipboard(text: &str) -> Result<(Value, u32), String> {
                 put(RegisterClipboardFormatW(format.as_ptr()), &[0, 0])?;
             }
             put(CF_UNICODETEXT as u32, &wide)?;
-            // Record the generation while other writers are still excluded.
-            Ok(GetClipboardSequenceNumber())
+            Ok(())
         })();
-        let closed = CloseClipboard();
-        DestroyWindow(owner);
-        if closed == 0 {
+        if CloseClipboard() == 0 {
             return Err("CloseClipboard failed".into());
         }
-        staged?
+        staged?;
+        // Closing publishes synthesized formats. Sample the published generation
+        // while our unique HWND still owns it, and retain that HWND through Ctrl+V.
+        let seq = GetClipboardSequenceNumber();
+        if !published_by_owner(seq, windows_sys::Win32::System::DataExchange::GetClipboardOwner() == owner.0) {
+            return Err("Clipboard ownership changed".into());
+        }
+        (seq, owner)
     };
     Ok((
         json!({
@@ -2114,6 +2145,7 @@ fn stage_clipboard(text: &str) -> Result<(Value, u32), String> {
             "user_action_required": "请切换至目标聊天输入框，手动按 Ctrl+V 粘贴并自行确认后发送。",
         }),
         seq,
+        owner,
     ))
 }
 
@@ -2239,6 +2271,18 @@ fn document_current(target: &WindowInfo) -> bool {
     get_window_info(Some(target.hwnd)).is_some_and(|w| same_document(target, &w))
 }
 
+fn published_by_owner(seq: u32, owns: bool) -> bool {
+    seq != 0 && owns
+}
+
+#[test]
+fn clipboard_needs_published_generation_and_owned_window() {
+    assert!(!published_by_owner(0, true));
+    assert!(!published_by_owner(71, false));
+    assert!(published_by_owner(71, true));
+    assert!(!same_clipboard(71, 72));
+}
+
 fn same_clipboard(staged: u32, current: u32) -> bool {
     staged != 0 && staged == current
 }
@@ -2317,8 +2361,8 @@ fn paste_text_atomic(
         if !document_current(target) {
             return json!({"ok":false,"status":"target_changed"});
         }
-        let seq = match stage_clipboard(text) {
-            Ok((_, seq)) => seq,
+        let (seq, _owner) = match stage_clipboard(text) {
+            Ok((_, seq, owner)) => (seq, owner),
             Err(e) => return json!({ "ok": false, "status": "clipboard_error", "message": e }),
         };
         let hk = press_hotkey_inner(
@@ -2492,11 +2536,12 @@ pub(crate) fn guarded_focus(
 pub fn sheet_read_tsv(
     hwnd: isize,
     range: Option<&str>,
+    name_box: Option<(f64, f64)>,
     gate: &ActionGate,
     ks: &KillSwitch,
     cancel: Option<&AtomicBool>,
 ) -> Value {
-    let result = sheet_read_tsv_inner(hwnd, range, gate, ks, cancel, false, None);
+    let result = sheet_read_tsv_inner(hwnd, range, gate, ks, cancel, false, name_box, &mut Handoff::new(ks, cancel));
     crate::receipt::finish("sheet_read_tsv", result)
 }
 
@@ -2509,6 +2554,7 @@ fn sheet_read_tsv_inner(
     cancel: Option<&AtomicBool>,
     verify: bool,
     name_box: Option<(f64, f64)>,
+    pointer: &mut Handoff<'_>,
 ) -> Value {
     let t0 = std::time::Instant::now();
     let info = match get_window_info(Some(hwnd)) {
@@ -2531,12 +2577,15 @@ fn sheet_read_tsv_inner(
             });
         }
     }
+    if excel::native(&info) {
+        return excel::read(&info, range, gate, ks, cancel);
+    }
     if let Err(error) = guarded_focus(hwnd, ks, cancel, verify) { return error; }
     std::thread::sleep(std::time::Duration::from_millis(80));
     if !document_current(&info) { return json!({"ok":false,"status":"target_changed"}); }
     if let Some(r) = range.map(str::trim).filter(|s| !s.is_empty()) {
         let key = if let Some((x,y)) = name_box {
-            let click = move_and_click(hwnd, info.bbox(), x, y, "left", false, ks, cancel);
+            let click = click_with_pointer(hwnd, info.bbox(), x, y, "left", false, ks, cancel, None, pointer);
             if click["ok"] != true { return click; }
             "a"
         } else { "g" };
@@ -2614,6 +2663,9 @@ pub fn sheet_fill_cells(
 ) -> Value {
     let start = std::time::Instant::now();
     let target = get_window_info(Some(hwnd));
+    if let Some(w) = target.as_ref().filter(|w| excel::native(w)) {
+        return crate::receipt::finish("sheet_fill_cells", excel::fill(w, cells, gate, ks, cancel));
+    }
     let filtered;
     let original = cells.len();
     let mut cells = cells;
@@ -2637,6 +2689,7 @@ pub fn sheet_fill_cells(
             }
         }
     }
+    let mut pointer = Handoff::new(ks, cancel);
     let mut result = sheet_fill_cells_inner(
         hwnd,
         cells,
@@ -2645,6 +2698,7 @@ pub fn sheet_fill_cells(
         ks,
         cancel,
         target.as_ref(),
+        &mut pointer,
     );
     result["skipped_human_edited"] = json!(original - cells.len());
     if result["ok"] == true {
@@ -2656,7 +2710,7 @@ pub fn sheet_fill_cells(
                 reason = "target_changed";
                 break;
             }
-            let clip = sheet_read_tsv_inner(hwnd, Some(range), gate, ks, cancel, true, name_box_xy_norm);
+            let clip = sheet_read_tsv_inner(hwnd, Some(range), gate, ks, cancel, true, name_box_xy_norm, &mut pointer);
             if !target.as_ref().is_some_and(document_current) || clip["status"] == "target_changed" {
                 reason = "target_changed";
                 break;
@@ -2689,6 +2743,7 @@ fn sheet_fill_cells_inner(
     ks: &KillSwitch,
     cancel: Option<&AtomicBool>,
     target: Option<&WindowInfo>,
+    pointer: &mut Handoff<'_>,
 ) -> Value {
     use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
@@ -2767,7 +2822,7 @@ fn sheet_fill_cells_inner(
         }
         // Jump to target cell via Name Box click or Ctrl+G
         if let Some((nx, ny)) = name_box_xy_norm {
-            let clk = move_and_click(hwnd, current.bbox(), nx, ny, "left", false, ks, cancel);
+            let clk = click_with_pointer(hwnd, current.bbox(), nx, ny, "left", false, ks, cancel, None, pointer);
             if clk.get("ok").and_then(|v| v.as_bool()) != Some(true) {
                 return json!({
                     "ok": false,
@@ -2864,6 +2919,7 @@ fn desktop_batch_inner(
     cancel: Option<&AtomicBool>,
 ) -> Value {
     let t0 = std::time::Instant::now();
+    let mut pointer = Handoff::new(ks, cancel);
     if hwnd == 0 || steps.is_empty() || steps.len() > 12 {
         return json!({
             "ok": false,
@@ -2956,12 +3012,12 @@ fn desktop_batch_inner(
                     json!({ "ok": false, "status": "invalid_args", "message": "click 需要 x_norm/y_norm (0..1000)" })
                 } else {
                     let (px, py) = norm_to_screen_pixel(info.bbox(), x, y);
-                    let before = clean_click_frame().then(|| capture_rect_rgb(px-24, py-24, 48, 48).ok()).flatten();
-                    let mut click = move_and_click(hwnd, info.bbox(), x, y, btn, dbl, ks, cancel);
+                    let before = click_evidence(px-24, py-24, 48, 48);
+                    let mut click = click_with_pointer(hwnd, info.bbox(), x, y, btn, dbl, ks, cancel, None, &mut pointer);
                     if click["ok"] == true {
                         std::thread::sleep(std::time::Duration::from_millis(240));
                         if clean_click_frame() {
-                            if let (Some((w,h,a)),Ok((w2,h2,b))) = (before, capture_rect_rgb(px-24,py-24,48,48)) {
+                            if let (Some((w,h,a)),Some((w2,h2,b))) = (before, click_evidence(px-24,py-24,48,48)) {
                                 click["roi_changed"] = json!(compute_roi_changed(w,h,&a,w2,h2,&b,500.0,500.0,24));
                             }
                         }

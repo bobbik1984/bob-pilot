@@ -13,6 +13,7 @@ use std::{
 };
 #[cfg(test)]
 mod bench;
+pub(crate) mod dialog;
 mod session;
 mod socket;
 
@@ -240,7 +241,11 @@ impl Stream {
                 if stopping() {
                     return Err("cancelled".into());
                 }
-                let connection = session::take(&route, &mut stats)?;
+                let opening = session::take(&route, &mut stats, &stopping);
+                if opening.is_err() {
+                    stats.ready_ms = start.elapsed().as_millis();
+                }
+                let connection = opening?;
                 if stopping() {
                     return Err("cancelled".into());
                 }

@@ -27,6 +27,19 @@ fn same(before: &WindowInfo, after: &WindowInfo) -> bool {
         && before.bbox() == after.bbox()
         && !after.is_minimized
 }
+fn retry_read(stage: &str, repeated: bool, left: Duration) -> bool {
+    stage == "interrupted" && !repeated && left >= Duration::from_millis(900)
+}
+
+#[test]
+fn only_one_interrupted_read_within_deadline() {
+    let enough = Duration::from_millis(901);
+    assert!(retry_read("interrupted", false, enough));
+    assert!(!retry_read("interrupted", true, enough));
+    assert!(!retry_read("denied", false, enough));
+    assert!(!retry_read("interrupted", false, Duration::from_millis(899)));
+}
+
 pub(crate) fn read(
     win: &WindowInfo,
     gate: &ActionGate,
@@ -55,7 +68,7 @@ pub(crate) fn read(
     }
     // Only window-bound pixels are admissible. Point samples miss small overlays.
     let deadline = Instant::now() + Duration::from_millis(1800);
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+
     // A bounded queue keeps callers responsive even if the driver stalls.
     struct Request {
         target: WindowInfo,
@@ -98,24 +111,37 @@ pub(crate) fn read(
             });
         jobs
     });
-    worker
-        .try_send(Request {
-            target: win.clone(),
-            deadline,
-            roi: (x - l, y - t, w, h),
-            reply: tx,
-        })
-        .map_err(|e| match e {
-            std::sync::mpsc::TrySendError::Full(_) => "window_capture_busy",
-            std::sync::mpsc::TrySendError::Disconnected(_) => "window_capture_unavailable",
-        })?;
-    let data = rx
-        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        .map_err(|e| match e {
-            std::sync::mpsc::RecvTimeoutError::Timeout => "window_capture_timeout",
-            std::sync::mpsc::RecvTimeoutError::Disconnected => "window_capture_unavailable",
-        })?
-        .map_err(|stage| format!("window_capture_{stage}"))?;
+    // A WGC worker can disappear while changing monitors. One more read
+    // may use the original deadline only. A new worker rechecks the gate and stop.
+    let mut repeated = false;
+    let data = loop {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        worker
+            .try_send(Request {
+                target: win.clone(),
+                deadline,
+                roi: (x - l, y - t, w, h),
+                reply: tx,
+            })
+            .map_err(|e| match e {
+                std::sync::mpsc::TrySendError::Full(_) => "window_capture_busy",
+                std::sync::mpsc::TrySendError::Disconnected(_) => "window_capture_unavailable",
+            })?;
+        let response = rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|e| match e {
+                std::sync::mpsc::RecvTimeoutError::Timeout => "window_capture_timeout",
+                std::sync::mpsc::RecvTimeoutError::Disconnected => "window_capture_unavailable",
+            })?;
+        match response {
+            Ok(data) => break data,
+            Err(stage) if retry_read(stage, repeated, deadline.saturating_duration_since(Instant::now())) => {
+                check()?;
+                repeated = true;
+            }
+            Err(stage) => return Err(format!("window_capture_{stage}")),
+        }
+    };
     check()?;
     Ok((w as u32, h as u32, data, "windows_graphics_capture"))
 }

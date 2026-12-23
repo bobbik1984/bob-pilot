@@ -20,7 +20,7 @@ fn distance(a: &[char], b: &[char]) -> usize {
     row[b.len()]
 }
 
-fn sample(root: &Path, line: &str) -> Result<Vec<i16>, String> {
+pub(super) fn sample(root: &Path, line: &str) -> Result<Vec<i16>, String> {
     let r = Route::select(root, "openai").ok_or("missing_tts")?;
     let mut buf = Vec::new();
     let body = json!({"model":"gpt-4o-mini-tts","voice":"coral","input":line,"instructions":"请用标准普通话清楚朗读原句，不要添加其他任何内容，正常说话速度。","response_format":"pcm"});
@@ -179,11 +179,16 @@ fn paid_latency() {
     };
     let mut errors = 0;
     for pair in 0..pairs {
+        if let Ok(start) = std::env::var("BP_LATENCY_FROM_PAIR") {
+            if pair < start.parse::<usize>().expect("pair index") {continue;}
+        }
         let a = pair * 2;
-        let clips = [
-            sample(&root, lines[a]).unwrap(),
-            sample(&root, lines[a + 1]).unwrap(),
-        ];
+        let (Ok(first),Ok(second)) = (sample(&root,lines[a]),sample(&root,lines[a+1])) else {
+            println!("tts_unavailable pair={pair}");
+            errors+=1;
+            continue;
+        };
+        let clips = [first,second];
         for provider in if pair % 2 == 0 {
             ["openai", "gemini"]
         } else {

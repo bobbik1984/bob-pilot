@@ -6,6 +6,7 @@
 
 | 路径 | 职责 | 当前状态 |
 |---|---|---|
+| `rust/src/win32_desktop/excel.rs` | 当前窗口的 Excel COM、范围哈希、逐格读回与人工修改保护 | P21 |
 | `rust/src/win32_desktop/frame.rs` | 短时同 EXE 进程，窗口内存取帧、区域读取与低质量 UIA 视觉回退 | P20b |
 | `rust/src/traversal.rs`、`rust/src/cdp_list.js`、`rust/src/uia_html.rs` | 任务内列表范围和身份，后两者负责页面与窗口适配。JS 编入 EXE，由目标网页现有运行环境执行 | P20b |
 | `rust/src/receipt.rs`、`rust/src/hitl.rs` | 批动作统计、前台保护、暂停范围、任务摘要与悬停提示 | P20b |
@@ -22,6 +23,9 @@
 | `rust/src/agent.rs`、`rust/src/agent/` | 随 EXE 查询的宪章、指南、能力与 MCP 只读资源 | `candidate` |
 | `rust/src/model_catalog/personal.rs`、`rust/src/model_catalog/personal/` | AF-01 单条规范、校验、个人增量合并与回退 | `candidate` |
 | `rust/src/model_catalog.rs`、`rust/src/model_catalog/subscription.rs`、`rust/src/models.default.json` | [运行时模型目录](model-catalog-schema.md)，本地优先、匿名订阅、按地址隔离的原子缓存、三跳迁移和最小兜底 | `implemented` |
+| `rust/src/hud/login.rs`、`hitl.rs`、`brain.rs` | 登录选择、暂停、原目标复核与当轮对账上下文。鼠标验证见 `scripts/check-hud-handoff.py` | P22b |
+| `rust/src/brain/accounts.rs` | 显式查询官方可见条目，按本地 ID 匹配，过滤未知部署，不作账单断言 | P22 |
+| `rust/src/speech/dialog.rs` | 单轮音频管道，复用独立 WinHTTP 连接和限额检查，收到终态前不交付播放 | P22 |
 | `rust/src/brain.rs` | 纯 WinHTTP BYOK 客户端、运行时目录快照与视觉权限、思考档位精准映射、缓存友好分段摘要、单任务限额、按供应商和来源隔离的手动连通性探测 | `implemented` |
 | `rust/src/brain/delegate.rs` | 接收 MCP 单次文本委托，按独立版配置解析模型引用，检查授权和预算，收敛错误并记录用量 | `implemented` |
 | `rust/src/mcp.rs` | **28 工具**原生 stdio JSON-RPC 2.0 MCP Server（含 `initialize.instructions`、`connect --json`、`mcp --self-test`、`pilot_doctor` 能力矩阵、`SKILL.md` 生成与 `duration_ms` 遥测） | `implemented` |
@@ -34,6 +38,7 @@
 | `rust/src/recipe.rs` | 本地 v1 配方校验、受控回放与逐步回执 | `implemented` |
 | `scripts/regression-rs.ps1` | 14 组固定离线回归，缺项或失败时退出非零 | `implemented` |
 | `rust/src/receipt.rs` | 独立版与 MCP 共用的五档 `execution_status`、批动作计数和嵌套文本脱敏 | `implemented` |
+| `rust/src/win32_desktop/pointer.rs` | 一段物理操作内保存原点，核实接管状态后归还系统指针 | P22c |
 | `rust/src/win32_desktop/cursor.rs` | 从应用图标提取中央箭头，按系统 DPI 生成预乘透明位图与热点 | `implemented` |
 | `rust/src/win32_desktop.rs` | DPIv2 桌面捕获、ROI 差分、点击路径动画与穿透式操作标记、礼让等待、UIPI 检测、**L1 线上表格批读批填（`sheet_read_tsv`/`sheet_fill_cells`）**、`desktop_batch`、**L3 `desktop_zoom_crop`**、隐私剪贴板、无自动化标记浏览器启动 | `implemented` |
 | `rust/src/uia_html.rs` | **L2 纯 Rust Win32 UIA 伪 HTML**（`windows 0.61.3` `CacheRequest`、`CachedIsPassword` 硬隐藏、500ms 硬超时、60s 慢窗口断路器、微信/飞书硬排除） | `implemented` |

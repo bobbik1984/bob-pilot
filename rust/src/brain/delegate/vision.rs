@@ -537,3 +537,103 @@ fn paid_native_vision() {
         }
     }
 }
+
+// Exercises two linked decisions with synthetic controls only. The fixture judges
+// rectangles; there is no desktop dispatcher or screenshot capture in this test.
+#[test]
+#[ignore = "paid synthetic Responses SSE only; explicit opt-in"]
+fn paid_synthetic_chain() {
+    assert!(std::env::var("BOB_PILOT_SYNTHETIC_CHAIN").as_deref() == Ok("yes"));
+    let root = crate::state::default_state_root();
+    let available = routes(&root);
+    let tools: Vec<_> = agent_tools().into_iter().filter(|t| t["function"]["name"] == "desktop_click").collect();
+    assert_eq!(tools.len(),1);
+    let mut passed=0;
+    let ids=std::env::var("BOB_PILOT_SYNTHETIC_IDS").expect("two catalog IDs");
+    assert_eq!(ids.split(',').count(),2);
+    for (number,id) in ids.split(',').enumerate() {
+        let Some(route)=available.iter().find(|r|r.reference==format!("openai/{id}")) else{
+            println!("CHAIN {number} unavailable");continue
+        };
+        let mut cfg=route.config.clone();
+        assert!(cfg.base_url.trim_end_matches('/')==Catalog::builtin().preset("openai").1.trim_end_matches('/'));
+        assert!(responses::uses_responses_api(&cfg) && cfg.supports_vision);
+        cfg.thinking_level="low".into();
+        let mut history=vec![];
+        let mut spend=0.;
+        for (step,case) in CASES.iter().take(2).enumerate(){
+            let limit=compute_usage_cost_with_cache(id,6000,0,1024);
+            assert!(limit>0. && spend+limit<=cfg.max_task_usd.min(0.1) && check_budget_allowed(&root,limit).is_ok());
+            assert!(blocked(&root).is_none());
+            let img=format!("data:image/png;base64,{}",BASE64.encode(case.screenshot()));
+            let prompt=format!("Synthetic test. {} Call desktop_click once. Use normalized coordinates 0..1000 for the center, hwnd 1. Do not explain.",case.prompt);
+            history.push(json!({"role":"user","content":[{"type":"text","text":prompt},{"type":"image_url","image_url":{"url":img}}]}));
+            let mut body=responses::build_responses_payload(&cfg,&history,&tools,Some(1024));
+            body["tool_choice"]=json!({"type":"function","name":"desktop_click"});
+            let progress=std::cell::Cell::new(0);
+            let answer=WinHttpTransport.post_live(&cfg,&body,&||blocked(&root).is_some(),&|_|progress.set(progress.get()+1));
+            let Ok(answer)=answer else{
+                let err=answer.unwrap_err();
+                let code=err.strip_prefix("HTTP ").and_then(|s|s.parse::<u16>().ok()).unwrap_or(0);
+                println!("CHAIN {number} {step} failed http={code}");
+                break
+            };
+            let u=&answer["usage"];
+            let input=u["prompt_tokens"].as_u64().unwrap();
+            let output=u["completion_tokens"].as_u64().unwrap();
+            let cost=compute_usage_cost_with_cache(id,input,u["prompt_tokens_details"]["cached_tokens"].as_u64().unwrap_or(0),output);
+            spend+=cost;
+            record_budget_spend(&root,cost);
+            let hit=case.hit(&answer)==Some(true);
+            println!("CHAIN {number} {step} hit={hit} input={input} output={output} usd={cost:.6} events={}",progress.get());
+            if !hit || progress.get()==0 {break}
+            let msg=answer["choices"][0]["message"].clone();
+            let cid=msg["tool_calls"][0]["id"].clone();
+            history.push(msg);
+            history.push(json!({"role":"tool","tool_call_id":cid,"content":"simulated hit; no input sent"}));
+            passed+=1;
+        }
+    }
+    assert_eq!(passed,4);
+}
+
+#[test]
+#[ignore = "paid synthetic image question, no tools or real pixels"]
+fn paid_point_question() {
+    let root = crate::state::default_state_root();
+    let mut success = 0;
+    let ids=std::env::var("BOB_PILOT_SYNTHETIC_IDS").expect("two official vision IDs");
+    assert_eq!(ids.split(',').count(),2);
+    assert_eq!(std::env::var("BP_SYNTHETIC_QUESTION").as_deref(),Ok("yes"));
+    let available=routes(&root);
+    for id in ids.split(',') {
+        let mut cfg=available.iter().find(|r|r.reference==format!("openai/{id}")).unwrap().config.clone();
+        assert_eq!(cfg.base_url.trim_end_matches('/'),Catalog::builtin().preset("openai").1.trim_end_matches('/'));
+        assert!(cfg.supports_vision && responses::uses_responses_api(&cfg));
+        cfg.thinking_level="low".into();
+        for case in CASES.iter().filter(|c|c.cols==4) {
+            let limit=compute_usage_cost_with_cache(id,2000,0,512);
+            assert!(limit>0. && limit<=cfg.max_task_usd.min(0.05) && check_budget_allowed(&root,limit).is_ok());
+            assert!(blocked(&root).is_none());
+            let prompt="Which OPEN project has the highest Amount? Only output its project ID.";
+            let image=format!("data:image/png;base64,{}",BASE64.encode(case.screenshot()));
+            let message=json!({"role":"user","content":[{"type":"text","text":prompt},{"type":"image_url","image_url":{"url":image}}]});
+            let body=responses::build_responses_payload(&cfg,&[message],&[],Some(512));
+            let Ok(answer)=WinHttpTransport.post_live(&cfg,&body,&||blocked(&root).is_some(),&|_|{}) else{
+                println!("synthetic question unavailable");
+                continue;
+            };
+            let u=&answer["usage"];
+            let input=u["prompt_tokens"].as_u64().unwrap();
+            let output=u["completion_tokens"].as_u64().unwrap();
+            let cost=compute_usage_cost_with_cache(id,input,0,output);
+            record_budget_spend(&root,cost);
+            let msg=&answer["choices"][0]["message"];
+            let pass=msg["content"].as_str().is_some_and(|s|s.trim()==case.labels[case.target-3]) &&
+                msg["tool_calls"].as_array().is_none_or(Vec::is_empty);
+            println!("synthetic question {id} pass={pass} input={input} output={output} usd={cost:.7}");
+            success+=usize::from(pass);
+        }
+    }
+    assert_eq!(success,6);
+}

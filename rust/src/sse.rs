@@ -2,6 +2,8 @@
 //! tool calls. Progress callbacks carry counts, never raw tokens or arguments.
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+const TOOL_NOTE: &str = "正在接收操作参数…";
+const TEXT_NOTE: &str = "已收到首段回复…";
 
 #[derive(Default)]
 struct Call {
@@ -21,11 +23,48 @@ pub struct Stream {
     finished: bool,
     started: bool,
     plain_json: bool,
+    responses: bool,
+    terminal: Option<Value>,
     notified: bool,
     notified_tool: bool,
 }
 
 impl Stream {
+    pub fn responses() -> Self {
+        Self {
+            responses: true,
+            ..Self::default()
+        }
+    }
+    // Only the terminal document is authoritative. Never assemble a runnable
+    // tool from a delta, an output_item.done event or a disconnected stream.
+    fn response_event(&mut self, v: Value, progress: &dyn Fn(String)) -> Result<(), String> {
+        match v["type"].as_str() {
+            Some("response.completed") if v["response"]["status"] == "completed" => {
+                self.terminal = Some(v["response"].clone());
+                self.done = true;
+            }
+            Some("response.function_call_arguments.delta") if !self.notified_tool => {
+                self.notified_tool = true;
+                progress(TOOL_NOTE.into());
+            }
+            Some("response.output_text.delta") if !self.notified => {
+                self.notified = true;
+                progress(TEXT_NOTE.into());
+            }
+            Some(
+                "error"
+                | "response.failed"
+                | "response.cancelled"
+                | "response.incomplete"
+                | "response.completed",
+            )
+            | None => return Err("incomplete_stream".into()),
+            _ => {}
+        }
+        Ok(())
+    }
+
     pub fn push(&mut self, bytes: &[u8], progress: &dyn Fn(String)) -> Result<bool, String> {
         for &byte in bytes {
             if self.done || self.plain_json {
@@ -71,6 +110,9 @@ impl Stream {
         if !v["error"].is_null() {
             return Err("stream_error".into());
         }
+        if self.responses {
+            return self.response_event(v, progress);
+        }
         if let Some(model) = v["model"].as_str() {
             self.model = Some(model.to_owned());
         }
@@ -108,10 +150,10 @@ impl Stream {
         }
         if !self.calls.is_empty() && !self.notified_tool {
             self.notified_tool = true;
-            progress("正在接收操作参数…".into());
+            progress(TOOL_NOTE.into());
         } else if !self.notified && self.calls.is_empty() && !self.content.is_empty() {
             self.notified = true;
-            progress("已收到首段回复…".into());
+            progress(TEXT_NOTE.into());
         }
         if let Some(reason) = choice["finish_reason"].as_str() {
             if !(reason == "stop" && self.calls.is_empty()
@@ -125,6 +167,9 @@ impl Stream {
     }
 
     pub fn finish(self, raw: &str) -> Result<Value, String> {
+        if self.responses && !self.plain_json {
+            return self.terminal.ok_or_else(|| "incomplete_stream".into());
+        }
         if self.plain_json {
             return serde_json::from_str(raw).map_err(|_| "invalid_json_response".into());
         }
@@ -205,4 +250,31 @@ mod tests {
             "ok"
         );
     }
+}
+
+#[test]
+fn responses_waits_for_complete_document() {
+    let mut stream = Stream::responses();
+    let delta = json!({"type":"response.function_call_arguments.delta","delta":"private_fragment"});
+    let bytes = format!("data: {delta}\r\n\r\n");
+    let notify = |s: String| assert!(!s.contains("private_fragment"));
+    for b in bytes.as_bytes() {
+        assert!(!stream.push(&[*b], &notify).unwrap());
+    }
+    assert!(stream.finish("").is_err());
+    for kind in ["response.incomplete", "response.failed", "error"] {
+        assert!(Stream::responses()
+            .push(
+                format!("data: {{\"type\":\"{kind}\"}}\n\n").as_bytes(),
+                &notify
+            )
+            .is_err());
+    }
+    let response = json!({"status":"completed","output":[],"usage":{"total_tokens":10}});
+    let event = json!({"type":"response.completed","response":response});
+    let mut stream = Stream::responses();
+    assert!(stream
+        .push(format!("data: {event}\n\n").as_bytes(), &notify)
+        .unwrap());
+    assert_eq!(stream.finish("").unwrap(), response);
 }

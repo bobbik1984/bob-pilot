@@ -202,6 +202,61 @@ def run(exe,root):
             assert act('click','b2')['status']=='replay_blocked'
             print('PASS Enter and button share a submission guard')
             assert call('modes',handoff='new_task')['ok']
+            # A header link is not a login wall. A visible login dialog requires explicit handoff.
+            for choice in ("sign_in","guest"):
+                assert w.js("""document.body.innerHTML='<button>登录</button><article>Public</article>';
+                    document.title='Public';window.reads=0;window.sent=0;
+                    document.querySelector('button').onclick=()=>sent++;true""")
+                snap()
+                assert call('modes',handoff=choice)['ok'] is False
+                assert w.js("""var d=document.createElement('dialog');
+                    d.innerHTML='请先登录<input name="user">';
+                    Object.defineProperty(d.querySelector('input'),'value',{get(){reads++;return 'synthetic-never-export'}});
+                    document.body.appendChild(d);d.showModal();true""")
+                reply=call('browser_snapshot',port=w.port)
+                assert reply.get('reason')=='login_required' and reply.get('choices')==['sign_in','guest'],reply.get('status')
+                assert 'synthetic-never-export' not in str(reply)
+                assert call('modes',handoff='status')['task_summary']['login_choice']=='pending'
+                assert call('modes',handoff=choice)['task_summary']['login_choice']==choice
+                assert call('modes',handoff='resume')['status']=='WAITING_FOR_HUMAN'
+                assert w.js("reads===0 && sent===0")
+                assert w.js("document.querySelector('dialog').remove();true")
+                assert call('modes',handoff='resume')['reconciliation']=={'human_step_completed':True}
+                snap()
+                assert act('click','b1')['status']=='replay_blocked'
+                assert w.js("reads===0 && sent===0")
+                assert call('modes',handoff='new_task')['ok']
+            print('PASS login decisions, no sensitive reads, guest cannot bypass login, no resubmit')
+            # No credentials. Trap accidental reads with JS accessors on synthetic controls.
+            for widget in ['<input type="password">', '<input autocomplete="one-time-code">', '<input aria-label="验证码">']:
+                assert w.js("""document.body.innerHTML='<form><button>Apply</button></form>';
+                    window.sent=0;window.reads=0;
+                    document.forms[0].onsubmit=e=>{e.preventDefault();sent++;
+                        const overlay=document.createElement('dialog');
+                        overlay.innerHTML="""+json.dumps(widget)+""";
+                        Object.defineProperty(overlay.firstChild,'value',{get(){reads++;return 'synthetic-never-export'}});
+                        document.body.appendChild(overlay);overlay.showModal()};true""")
+                snap()
+                reply=act('click','b1')
+                assert reply.get("handoff")=="WAITING_FOR_HUMAN",reply.get("status")
+                assert call('modes',handoff='resume')['status']=='WAITING_FOR_HUMAN'
+                assert w.js("reads===0 && sent===1")
+                assert w.js("document.querySelector('dialog').remove();true")
+                resumed=call('modes',handoff='resume')
+                assert resumed.get('reconciliation')=={'human_step_completed':True},resumed.get('status')
+                snap()
+                assert act('click','b1')['status']=='replay_blocked'
+                assert w.js("reads===0 && sent===1")
+                assert call('modes',handoff='new_task')['ok']
+            print('PASS modal handoff: password, OTP, ARIA label; no value reads, no resubmission')
+            assert w.js("""document.body.innerHTML='<input required aria-invalid="true"><button>Finish</button>';true""")
+            assert call('browser_snapshot',port=w.port)['status']=='WAITING_FOR_HUMAN'
+            assert w.js("const el=document.querySelector('input');el.value='done';el.removeAttribute('aria-invalid');true")
+            assert call('modes',handoff='resume')['reconciliation']['HUMAN_EDITED']==1
+            snap()
+            assert act('type','b1',text='blocked')['status']=='HUMAN_EDITED'
+            assert call('modes',handoff='new_task')['ok']
+            print('PASS required field handoff, user edit retained')
             server=HTTPServer(('127.0.0.1',0),Sink)
             threading.Thread(target=server.serve_forever,daemon=True).start()
             try:

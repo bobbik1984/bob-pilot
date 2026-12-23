@@ -1,11 +1,11 @@
 project_id: &project_id bob_pilot
 name: &project_name bob-pilot
 stage: dev
-current_phase: P20
+current_phase: P22
 current_candidate: null
-release_baseline: P20b
+release_baseline: P22c
 overall_percent: 99
-updated_at: "2026-12-22"
+updated_at: "2026-12-23"
 
 milestones: &milestones
   - id: P0
@@ -105,7 +105,7 @@ milestones: &milestones
         decision: BP-D-020
         evidence: docs/evidence/2026-12-21-p9-hud-and-provider-checks.md
       - id: P9-Acceptance
-        title: "跨屏、真实工作簿、外部流式模型及语音联调"
+        title: "跨屏自动验收见 P22，真人键鼠、观感与语音待验"
         status: pending
 
   - id: P10
@@ -121,7 +121,7 @@ milestones: &milestones
         title: "暂停对账、人工编辑锁与等待接力的本地和隔离验证"
         status: done
       - id: P10-Acceptance
-        title: "真实窗口与工作簿、实际登录和接力体验终验"
+        title: "临时工作簿与弹窗已过，实际登录、权限边界与真人接力待验"
         status: pending
 
   - id: P11
@@ -143,7 +143,7 @@ milestones: &milestones
         title: "HUD 回复卡 SDF 透明圆角与失败原因直显"
         status: done
       - id: P11-Acceptance
-        title: "线上 Responses 连续工具调用与跨 DPI 圆角实机终验"
+        title: "双屏圆角命中已过，真人观感待验"
         status: pending
 
   - id: Catalog
@@ -154,7 +154,7 @@ milestones: &milestones
   - id: AF-01
     title: "Agent 自主接入和维护个人模型目录"
     decision: BP-D-024
-    status: in_progress
+    status: done
     evidence: docs/evidence/2026-12-22-af01.md
     tasks:
       - id: AF-01c
@@ -162,7 +162,8 @@ milestones: &milestones
         status: done
       - id: AF-01-Acceptance
         title: "主机接入与个人目录实机复核"
-        status: pending
+        status: done
+        evidence: docs/evidence/2026-12-22-p21.md
 
   - id: P12
     title: "新工具引导与屏幕指向问答"
@@ -177,7 +178,7 @@ milestones: &milestones
         title: "指向和框选提问候选与离线回归"
         status: done
       - id: P12-Acceptance
-        title: "可见菜单、鼠标撤销、语音切换与单步代点实机终验"
+        title: "原生菜单已过，真人鼠标撤销、语音切换与单步代点待验"
         status: pending
       - id: P12.3
         title: "多步向导、菜单路径与教学和协作切换候选"
@@ -212,7 +213,7 @@ milestones: &milestones
         status: done
         evidence: docs/evidence/2026-12-22-p13b.md
       - id: P13-Acceptance
-        title: "终稿超时与握手失败复查、实机终验、跨网络对照与用户确认"
+        title: "真人语音、跨网络对照和长期握手与终稿失败率"
         status: pending
 
   - id: P14
@@ -233,7 +234,7 @@ milestones: &milestones
         status: done
         evidence: docs/evidence/2026-12-22-p14.md
       - id: P14-acceptance
-        title: "跨应用、自动隐藏与多屏终验"
+        title: "双屏窗口已过，自动隐藏与真人接管待验"
         status: pending
 
   - id: P20
@@ -249,8 +250,51 @@ milestones: &milestones
         status: done
         evidence: docs/evidence/2026-12-22-office-reliability.md
       - id: P20-acceptance
-        title: "实机业务任务、多屏与真人语音复核"
+        title: "公开表筛选及双屏已过，异网与真人语音待验"
         status: pending
+
+  - id: P21
+    title: "隔离办公验收与公开在线表格候选"
+    status: done
+    evidence: docs/evidence/2026-12-22-p21.md
+    tasks:
+      - id: P21-office
+        title: "窗口绑定 Excel、敏感弹窗、网页与 WPF 列表"
+        status: done
+      - id: P21-input
+        title: "HUD 鼠标模式、偏好同步、线上 Responses 和合成语音"
+        status: done
+      - id: P21-web
+        title: "金山文档公开人口表和图表、粘贴保护、刷新后批读复核"
+        status: done
+
+  - id: P22
+    title: "双屏窗口、账号实测、线上筛选和语音管道"
+    status: in_progress
+    evidence: docs/evidence/2026-12-23-p22.md
+    tasks:
+      - id: P22-window
+        title: "双屏三步引导、焦点、遮挡取帧及 HUD 圆角"
+        status: done
+      - id: P22-online
+        title: "公开人口表筛选撤销、官方账号与合成视觉问答"
+        status: done
+      - id: P22-voice
+        title: "单网合成转写和单轮语音收发验证，记录失败"
+        status: done
+      - id: P22-field
+        title: "G2、WP-E4、任务栏自动隐藏、异网、真人键鼠及语音"
+        status: pending
+
+  - id: P22b
+    title: "桌宠最小化、截图演示和登录选择候选"
+    status: done
+    evidence: docs/evidence/2026-12-23-p22b.md
+
+  - id: P22c
+    title: "P22c 正式版与连续物理操作后归还鼠标"
+    status: done
+    evidence: docs/evidence/2026-12-23-p22c.md
 
 # 复用现有字段，供 project_aligner 和通用看板读取。
 project: {id: *project_id, name: *project_name}

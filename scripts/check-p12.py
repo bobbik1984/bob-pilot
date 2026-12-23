@@ -67,6 +67,47 @@ def run(exe):
         function("CloseDesktop", w.BOOL, w.HANDLE)(desktop)
 
 
+def check_hotkeys():
+    # Match ask and push to force a deterministic conflict. No key injection.
+    state = Path(os.environ["BOB_PILOT_STATE_DIR"])
+    prefs = state / "hud_prefs.json"
+    audit = state / "logs/audit.jsonl"
+
+    def configure(disabled):
+        patch = dict(ask_key="V", push_key="V", mouse_only=disabled)
+        stage = prefs.with_suffix(".tmp")
+        stage.write_text(json.dumps(patch), encoding="utf-8")
+        stage.replace(prefs)
+
+    configure(False)
+    with sp.Popen([str(Path.cwd()/"bob-pilot.exe"), "hud", "--smoke-exit-ms", "3200"],
+                  creationflags=sp.CREATE_NO_WINDOW, stdout=sp.DEVNULL, stderr=sp.DEVNULL) as child:
+        n = 0
+        while child.poll() is None and n < 3:
+            time.sleep(.05)
+            if not audit.exists():
+                continue
+            try:
+                rows = [json.loads(line) for line in audit.read_text(encoding="utf-8").splitlines()]
+            except json.JSONDecodeError:
+                continue
+            events = [row for row in rows if row["event"] == "hud_shortcuts"]
+            if len(events) <= n:
+                continue
+            event = events[n]
+            assert event["mouse_only"] == (n == 1), event
+            if n == 1:
+                assert event["registered"] == event["conflicts"] == 0, event
+            else:
+                assert event["conflicts"] >= 1 and event["registered"] <= 5, event
+            n += 1
+            if n < 3:
+                configure(n == 1)
+        assert child.wait(timeout=5) == 0 and n == 3, n
+    prefs.write_text("{}", encoding="utf-8")
+    print("HUD OK | conflict detected | mouse only | registrations restored")
+
+
 def fixture(name, visible=False):
     if not visible:
         assert name.startswith("BobPilotFixture") and len(name) == 47
@@ -76,13 +117,17 @@ def fixture(name, visible=False):
         buf = c.create_unicode_buffer(100)
         assert function("GetUserObjectInformationW", w.BOOL, w.HANDLE, c.c_int, c.c_void_p, w.DWORD,
                         c.c_void_p)(current, 2, buf, c.sizeof(buf), None) and buf.value == name
+        check_hotkeys()
     if visible:
         assert c.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Local.GuideTest."+uuid4().hex)==0
-    user.SetProcessDPIAware()
+    if visible:
+        assert function("SetThreadDpiAwarenessContext",w.HANDLE,w.HANDLE)(-4)
+    else:
+        user.SetProcessDPIAware()
     create = function("CreateWindowExW", w.HWND, w.DWORD, w.LPCWSTR, w.LPCWSTR, w.DWORD,
                       c.c_int,c.c_int,c.c_int,c.c_int,w.HWND,w.HMENU,w.HINSTANCE,c.c_void_p)
     # The optional foreground fixture contains synthetic controls only.
-    # Never inject input, switch desktops, or activate any third-party window.
+    # Only --click-through permits mouse input inside this fixture. Never activate any third-party window.
     if visible:
         import tkinter as tk
         root=tk.Tk()
@@ -136,7 +181,7 @@ def fixture(name, visible=False):
             msg=w.MSG()
             end=time.monotonic()+(14 if tool=="pilot_desktop_focus_window" else 4)
             while reply.empty() and time.monotonic()<end:
-                if visible:
+                if visible and threading.current_thread() is threading.main_thread():
                     root.update()
                 while user.PeekMessageW(c.byref(msg),None,0,0,1):
                     user.TranslateMessage(c.byref(msg))
@@ -186,16 +231,119 @@ def fixture(name, visible=False):
                 result=call("pilot_desktop_click",hwnd=hwnd,guide_path=labels)
                 assert result["status"]=="tutor_guided" and result["execution_status"]=="not_executed",result
                 wait(1)
+                def settle(check):
+                    until=time.monotonic()+2
+                    while time.monotonic()<until:
+                        root.update()
+                        if check(): return
+                        time.sleep(.015)
+                    raise AssertionError((position(),fg()==hwnd))
+                def verify_frame(index):
+                    b=w.RECT()
+                    assert get_rect(buttons[index],c.byref(b))
+                    px,py=(b.left+b.right)//2,(b.top+b.bottom)//2
+                    def valid():
+                        pos=position()
+                        if not pos: return False
+                        rect=w.RECT()
+                        if not get_rect(find("BobPilot.Guide",None),c.byref(rect)): return False
+                        return rect.left<=px<rect.right and rect.top<=py<rect.bottom
+                    settle(valid)
+                    hit=function("WindowFromPoint",w.HWND,w.POINT)(w.POINT(px,py))
+                    assert hit==buttons[index], "overlay blocked hit"
+                    assert fg()==hwnd
+                    if "--click-through" in sys.argv:
+                        import win32api
+                        win32api.SetCursorPos((px,py))
+                        root.update()
+                        time.sleep(.12)
+                        root.update()
+                        assert fg()==hwnd and win32api.GetCursorPos()==(px,py)
+                        assert user.WindowFromPoint(w.POINT(px,py))==buttons[index]
+                        assert not any(win32api.GetAsyncKeyState(k)&0x8000 for k in (1,2,16,17,18,91,92))
+                        capture=function("GetCapture",w.HWND)
+                        try:
+                            win32api.mouse_event(2,0,0)
+                            settle(lambda:capture()==buttons[index])
+                        finally:
+                            win32api.mouse_event(4,0,0)
+                            root.update()
+                        settle(lambda:not capture())
+                        assert fg()==hwnd
+                        print('PASS mouse capture and release through guide',index+1)
+                    print('guide',index+1,'dpi',function("GetDpiForWindow",w.UINT,w.HWND)(hwnd),'center',px,py,'hit ok',flush=True)
+                verify_frame(0)
                 frames=[position()]
                 for step in [2,3]:
                     show(buttons[step-1],5)
                     wait(step)
+                    verify_frame(step-1)
                     frames.append(position())
                 assert None not in frames and len(set(frames))==3, frames
                 assert call("pilot_modes",guide_action="cancel")["status"]=="idle"
-                time.sleep(.45)
-                assert position() is None and fg()==hwnd
-                print("P12d OK | visible fixture | UIA 1 -> 2 -> 3 | three overlay positions | cancel | no input | mouse assist",result["mouse_assist"])
+                settle(lambda:position() is None)
+                assert fg()==hwnd
+                if "--popup" in sys.argv:
+                    import threading
+                    # A real owner-thread #32768 popup. Only read status while the modal
+                    # loop runs. Dismiss our own window's menu without injected input.
+                    item="Fixture Entry"
+                    for button in buttons[1:]:show(button,0)
+                    root.update()
+                    res=call("pilot_desktop_click",hwnd=hwnd,guide_path=[labels[0],item])
+                    assert res["status"]=="tutor_guided",res["status"]
+                    wait(1)
+                    before=position()
+                    menu=function("CreatePopupMenu",w.HMENU)()
+                    assert menu and function("AppendMenuW",w.BOOL,w.HMENU,w.UINT,c.c_size_t,w.LPCWSTR)(menu,0,7001,item)
+                    box=w.RECT()
+                    assert get_rect(hwnd,c.byref(box))
+                    observed=[]
+                    cancel=function("PostMessageW",w.BOOL,w.HWND,w.UINT,w.WPARAM,w.LPARAM)
+                    def watch():
+                        try:
+                            until=time.monotonic()+4
+                            while time.monotonic()<until:
+                                time.sleep(.09)
+                                status=call("pilot_modes",guide_action="status")
+                                observed.append((status.get("status"),status.get("step"),position()!=before))
+                                if observed[-1]==("guiding",2,True): break
+                        finally:
+                            cancel(hwnd,0x001f,0,0)
+                    observer=threading.Thread(target=watch,daemon=True)
+                    observer.start()
+                    selected=function("TrackPopupMenu",w.UINT,w.HMENU,w.UINT,c.c_int,c.c_int,c.c_int,w.HWND,c.c_void_p)(menu,0x180,box.left+245,box.top+160,0,hwnd,None)
+                    observer.join(timeout=5)
+                    function("DestroyMenu",w.BOOL,w.HMENU)(menu)
+                    assert not observer.is_alive() and not selected
+                    assert observed and observed[-1]==("guiding",2,True),observed[-3:]
+                    assert call("pilot_modes",guide_action="cancel")["status"]=="idle"
+                    settle(lambda:position() is None)
+                    print("PASS native popup, no item selected")
+                if "--displays" in sys.argv:
+                    import win32api
+                    for mon,_,bounds in win32api.EnumDisplayMonitors():
+                        x,y,r,b=win32api.GetMonitorInfo(mon)["Work"]
+                        if r-x<650 or b-y<500:continue
+                        assert function("MoveWindow",w.BOOL,w.HWND,c.c_int,c.c_int,c.c_int,c.c_int,w.BOOL)(hwnd,x+96,y+94,520,360,True)
+                        root.update()
+                        for button in buttons[1:]:show(button,0)
+                        res=call("pilot_desktop_click",hwnd=hwnd,guide_path=labels)
+                        assert res["status"]=="tutor_guided",res["status"]
+                        for index in range(3):
+                            show(buttons[index],5)
+                            wait(index+1)
+                            verify_frame(index)
+                        assert call("pilot_modes",guide_action="cancel")["status"]=="idle"
+                        settle(lambda:position() is None)
+                        assert fg()==hwnd
+                    assert function("SetWindowTextW",w.BOOL,w.HWND,w.LPCWSTR)(buttons[1],labels[0])
+                    root.update()
+                    duplicate=call("pilot_desktop_click",hwnd=hwnd,guide_path=labels)
+                    assert duplicate["status"]=="guide_ambiguous" and duplicate["execution_status"]=="not_executed",duplicate["status"]
+                    assert position() is None
+                    print("duplicate labels blocked")
+                print("P12d OK | visible fixture | UIA 1 -> 2 -> 3 | three overlay positions | cancel | mouse assist",result["mouse_assist"])
                 return
             windows=call("pilot_desktop_list_windows")
             assert str(hwnd) in json.dumps(windows), "fixture window not found in candidate desktop"
@@ -244,7 +392,7 @@ if __name__ == "__main__":
             os._exit(1)
         sys.stdout.flush()
         os._exit(0)
-    elif len(sys.argv) in (3,4) and sys.argv[2]=="--visible-fixture":
+    elif len(sys.argv) in (3,4,5,6,7) and sys.argv[2]=="--visible-fixture":
         with TemporaryDirectory(prefix="bp-visible-") as tmp:
             shutil.copy2(Path(sys.argv[1]).resolve(strict=True), Path(tmp)/"bob-pilot.exe")
             os.environ["BOB_PILOT_STATE_DIR"]=tmp

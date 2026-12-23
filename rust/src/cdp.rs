@@ -535,18 +535,27 @@ const HANDOFF_JS: &str = r#"(()=>{
  const digest=s=>{let a=2166136261,b=5381;for(const c of s){a=Math.imul(a^c.codePointAt(0),16777619);b=Math.imul(b,33)^c.codePointAt(0)}return (a>>>0)+'-'+(b>>>0)};
  const fields=[],keys={},statusOnly=false;
  const secret=e=>/password|passwd|passcode|otp|cvv|captcha|one.time|verification.code|验证码|校验码|密码|动态码|(^|\W)pin(\W|$)/i.test([e.type,e.id,e.name,e.autocomplete,e.placeholder,e.getAttribute('aria-label'),e.labels?.[0]?.innerText].join(' '));
- let sensitive=/(^|\/)(login|signin|sign-in|captcha|verify)(\/|$)/i.test(location.pathname);
- let blocked=[...document.querySelectorAll('dialog[open],[aria-modal=true],[role=alertdialog],:user-invalid,[aria-invalid=true]')].some(visible);
+ const dialogs=[...document.querySelectorAll('dialog[open],[aria-modal=true],[role=alertdialog],[role=dialog]')].filter(visible);
  const nodes=[...document.querySelectorAll('a,button,input,textarea,select,[role="button"],[role="link"]')].filter(visible);
+ const loginText=s=>/(?:登录|登陆|\bsign[ -]?in\b|\blog[ -]?in\b)/i.test(s||'');
+ const login=/(^|\/)(login|signin|sign-in|log-in)([./]|$)/i.test(location.pathname+location.hash.replace(/^#/,'/'))
+    || dialogs.some(d=>[...d.childNodes].some(n=>n.nodeType===3&&loginText(n.textContent))
+          ||loginText(d.getAttribute('aria-label'))||loginText(d.querySelector('h1,h2,h3,[role=heading],legend')?.textContent)
+          || [...d.querySelectorAll('button,[type=submit]')].some(b=>visible(b)&&loginText(b.textContent)))
+    || [...document.querySelectorAll('h1,h2,[role=heading]')].some(e=>visible(e)&&/^(请先登录|请扫码登录|登录后继续|请登录后查看|sign in to continue|login required)[。.!！]?$/i.test(e.textContent.trim()))
+    || nodes.some(e=>e.matches('input[type=password]:not([autocomplete=new-password]),input[autocomplete=current-password]'))
+    || /^(登录|登陆|扫码登录|账号登录|用户登录|sign in|log in|login)(\s|$|[|—-])/i.test(document.title.trim());
+ let sensitive=login||/(^|\/)(captcha|verify)(\/|$)/i.test(location.pathname);
+ let blocked=[...document.querySelectorAll('dialog[open],[aria-modal=true],[role=alertdialog],:user-invalid,[aria-invalid=true]')].some(visible);
  for (const [i,e] of nodes.entries()){
     if(!e.matches('input,textarea,select'))continue;
     if(secret(e)){sensitive=true;continue}
-    if(statusOnly||e.type==='hidden'||e.type==='file')continue;
+    if(statusOnly||login||e.type==='hidden'||e.type==='file')continue;
     const k=digest([e.tagName,e.type,e.id||e.name||e.autocomplete||e.placeholder||i].join('|'));
     keys['b'+(i+1)]=k;
     fields.push([k,digest(e.type==='checkbox'||e.type==='radio'?String(e.checked):e.value)]);
  }
- return {blocked:blocked||sensitive,sensitive,fields,keys,origin:digest(location.origin),page:digest(location.href)};
+ return {blocked:blocked||sensitive,sensitive,login,fields,keys,origin:digest(location.origin),page:digest(location.href)};
 })()"#;
 
 fn read_frame(client: &mut CdpWsClient) -> Option<(crate::hitl::Frame, Value)> {
@@ -555,6 +564,7 @@ fn read_frame(client: &mut CdpWsClient) -> Option<(crate::hitl::Frame, Value)> {
     let mut f = Frame {
         blocked: data["blocked"].as_bool()?,
         sensitive: data["sensitive"].as_bool()?,
+        login: data["login"].as_bool()?,
         origin: hash(data["origin"].as_str()?),
         page: hash(data["page"].as_str()?),
         ..Default::default()

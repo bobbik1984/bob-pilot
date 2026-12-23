@@ -21,10 +21,13 @@ impl Drop for Session {
 }
 impl Session {
     fn open(route: &Route, stats: &mut Stats) -> Result<Self, String> {
+        Self::open_with(route, stats, route.setup())
+    }
+    pub(super) fn open_with(route: &Route, stats: &mut Stats, setup: Value) -> Result<Self, String> {
         let born = Instant::now();
         let socket = Arc::new(socket::Socket::open(route)?);
         stats.connect_ms = born.elapsed().as_millis();
-        socket.send(route.setup())?;
+        socket.send(setup)?;
         for _ in 0..6 {
             let event = socket.recv()?;
             Transcript::default().event(route.google(), &event)?;
@@ -172,25 +175,110 @@ pub(super) fn warm(route: Route) -> Option<thread::JoinHandle<Result<u128, Strin
         status
     }))
 }
-pub(super) fn take(route: &Route, stats: &mut Stats) -> Result<Session, String> {
-    let start = Instant::now();
-    let slot = IDLE_SLOT.lock().ok().and_then(|mut s| s.take());
-    if let Some(slot) = slot.filter(|s| s.matches(route)) {
-        let session = slot
-            .rx
-            .recv_timeout(IDLE.saturating_sub(slot.since.elapsed()))
-            .map_err(|_| "voice_timeout")??;
-        if session.clean() {
-            stats.path = if session.turns == 0 { "warm" } else { "reuse" };
-            stats.ready_ms = start.elapsed().as_millis();
-            return Ok(session);
+// One deadline covers both a pending hover handshake and a possible replacement.
+// Neither worker owns PCM. A late result is dropped and cannot send queued audio.
+const SETUP: Duration = Duration::from_secs(8);
+fn recoverable_setup(error: &str, elapsed: Duration) -> bool {
+    elapsed < Duration::from_secs(2)
+        && matches!(
+            error,
+            "voice_network_12029" | "voice_network_12030" | "voice_network_12031"
+        )
+}
+pub(super) fn await_setup<T>(
+    rx: &mpsc::Receiver<T>,
+    until: Instant,
+    stopping: &dyn Fn() -> bool,
+) -> Result<T, String> {
+    loop {
+        if stopping() {
+            return Err("cancelled".into());
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err("voice_timeout".into());
+        }
+        match rx.recv_timeout(left.min(Duration::from_millis(40))) {
+            Ok(v) => return Ok(v),
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(_) => return Err("voice_setup".into()),
         }
     }
-    // Only reconnect before any user audio has been sent.
-    stats.path = "cold";
-    Session::open(route, stats)
 }
-
+pub(super) fn take(
+    route: &Route,
+    stats: &mut Stats,
+    stopping: &dyn Fn() -> bool,
+) -> Result<Session, String> {
+    let start = Instant::now();
+    let deadline = start + SETUP;
+    let slot = IDLE_SLOT.lock().ok().and_then(|mut s| s.take());
+    stats.path = "cold";
+    if let Some(slot) = slot.filter(|s| s.matches(route)) {
+        stats.path = "preparing";
+        let pending = await_setup(&slot.rx, deadline, stopping)?;
+        stats.ready_ms = start.elapsed().as_millis();
+        match pending {
+            Ok(session) if session.clean() => {
+                stats.path = if session.turns == 0 { "warm" } else { "reuse" };
+                return Ok(session);
+            }
+            Err(err) if !recoverable_setup(&err, start.elapsed()) => return Err(err),
+            _ => stats.path = "reconnect",
+        }
+    }
+    if stopping() {
+        return Err("cancelled".into());
+    }
+    let (tx, rx) = mpsc::sync_channel(1);
+    let route = route.clone();
+    thread::spawn(move || {
+        let mut s = Stats::default();
+        let opened = Session::open(&route, &mut s);
+        let _ = tx.send((opened, s.connect_ms));
+    });
+    let result = await_setup(&rx, deadline, stopping);
+    stats.ready_ms = start.elapsed().as_millis();
+    let (opened, connect_ms) = result?;
+    stats.connect_ms = connect_ms;
+    opened
+}
+#[test]
+fn reconnect_only_before_audio_on_transient_setup_failure() {
+    assert!(recoverable_setup(
+        "voice_network_12029",
+        Duration::from_millis(10)
+    ));
+    assert!(!recoverable_setup(
+        "voice_network_12029",
+        Duration::from_secs(2)
+    ));
+    for code in [
+        "voice_timeout",
+        "voice_network_12002",
+        "voice_http_401",
+        "voice_rejected",
+        "voice_send_12029",
+        "cancelled",
+        "voice_protocol",
+    ] {
+        assert!(!recoverable_setup(code, Duration::ZERO));
+    }
+    let (tx, rx) = mpsc::channel();
+    tx.send(1).unwrap();
+    assert_eq!(
+        await_setup(&rx, Instant::now(), &|| false).unwrap_err(),
+        "voice_timeout"
+    );
+    assert_eq!(
+        await_setup(&rx, Instant::now() + SETUP, &|| true).unwrap_err(),
+        "cancelled"
+    );
+    assert_eq!(
+        await_setup(&rx, Instant::now() + SETUP, &|| false).unwrap(),
+        1
+    );
+}
 #[cfg(test)]
 pub(super) fn clear() {
     let old = IDLE_SLOT.lock().unwrap().take();
@@ -248,7 +336,7 @@ mod tests {
         assert!(reserve(&route, mpsc::sync_channel(1).1).is_none());
         assert!(tx.send(Err("voice_rejected".into())).is_ok());
         let mut stats = Stats::default();
-        assert!(matches!(take(&route,&mut stats),Err(msg) if msg=="voice_rejected"));
+        assert!(matches!(take(&route,&mut stats,&||false),Err(msg) if msg=="voice_rejected"));
         assert_eq!(stats.samples, 0);
         assert!(IDLE_SLOT.lock().unwrap().is_none());
     }

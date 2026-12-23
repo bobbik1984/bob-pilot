@@ -28,6 +28,7 @@ pub struct Frame {
     pub focus: Option<String>,
     pub blocked: bool,
     pub sensitive: bool,
+    pub login: bool,
     pub origin: u64,
     pub page: u64,
 }
@@ -45,8 +46,34 @@ impl Surface {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Default)]
+pub enum LoginChoice {
+    #[default]
+    Prompt,
+    SignIn,
+    Guest,
+}
+
+pub fn browser_process(process: &str) -> bool {
+    let process = process.to_ascii_lowercase();
+    matches!(process.trim_end_matches(".exe"),
+        "msedge" | "chrome" | "firefox" | "brave" | "vivaldi" | "opera")
+}
+
+pub fn login_title(process: &str, title: &str) -> bool {
+    if !browser_process(process) {
+        return false;
+    }
+    let title = title.trim().to_ascii_lowercase();
+    title.split(['|', '-', '—', '·']).map(str::trim)
+        .any(|part| matches!(part, "登录" | "登陆" | "帐号登录" | "账号登录" | "扫码登录" | "用户登录" | "请先登录" | "sign in" | "log in" | "login")
+            || part.starts_with("sign in to ") || part.starts_with("log in to "))
+}
+
 #[derive(Default)]
 struct State {
+    login_choice: LoginChoice,
+    watch_id: u64,
     mode: Mode,
     summary: Value,
     surface: Option<Surface>,
@@ -55,6 +82,10 @@ struct State {
     locks: HashMap<Surface, HashSet<String>>,
     checked: HashSet<Surface>,
     native_pages: HashMap<Surface, u64>,
+    #[cfg(windows)]
+    excel_scope: HashMap<Surface, (u64, Vec<String>)>,
+    #[cfg(windows)]
+    excel_resume: HashMap<Surface, HashMap<String, u64>>,
     verified: Vec<String>,
     business_origin: u64,
     no_submit: bool,
@@ -155,6 +186,10 @@ impl Sentinel {
     }
 }
 impl State {
+    fn login(&self) -> Option<LoginChoice> {
+        (self.mode == Mode::Waiting && self.anchor.as_ref().is_some_and(|f| f.login))
+            .then_some(self.login_choice)
+    }
     fn clear(&self, after: &Frame) -> bool {
         !after.blocked && (self.business_origin == 0 || self.business_origin == after.origin)
     }
@@ -164,6 +199,11 @@ impl State {
         }
         let before = self.anchor.as_ref().ok_or("anchor_unavailable")?;
         if !self.clear(&after) {
+            if after.login {
+                self.mode = Mode::Waiting;
+                self.private = true;
+                if let Some(anchor) = &mut self.anchor { anchor.login = true; }
+            }
             return Err("WAITING_FOR_HUMAN");
         }
         if let Some(s @ Surface::Native(..)) = &self.surface {
@@ -176,6 +216,11 @@ impl State {
                 .is_some_and(|page| *page != after.page)
             {
                 return Err("target_changed");
+            }
+            #[cfg(windows)]
+            if let Some((page,_)) = self.excel_scope.get(s) {
+                if after.page != *page {return Err("target_changed")}
+                self.excel_resume.insert(s.clone(), after.fields.clone());
             }
             self.native_pages.insert(s.clone(), after.page);
         }
@@ -197,6 +242,7 @@ impl State {
             self.frozen.insert(id);
         }
         self.mode = Mode::Running;
+        self.login_choice = LoginChoice::Prompt;
         self.anchor = None;
         self.override_once = allow;
         if private {
@@ -211,6 +257,27 @@ impl State {
 impl Session {
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    pub fn login(&self) -> Option<LoginChoice> {
+        self.state().login()
+    }
+    pub fn choose_login(&self, choice: LoginChoice) -> bool {
+        let mut st = self.state();
+        if st.login().is_none() || choice == LoginChoice::Prompt {
+            return false;
+        }
+        st.login_choice = choice;
+        true
+    }
+    // An early resume may still be blocked. Retire the previous sentinel on retry.
+    pub fn begin_watch(&self) -> u64 {
+        let mut st = self.state();
+        st.watch_id = st.watch_id.wrapping_add(1);
+        st.watch_id
+    }
+    pub fn watching(&self, id: u64) -> bool {
+        let st = self.state();
+        st.mode == Mode::Waiting && st.watch_id == id
     }
     pub fn mode(&self) -> Mode {
         self.state().mode
@@ -253,6 +320,14 @@ impl Session {
             st.anchor = Some(f.clone());
         }
     }
+    pub fn wait_for_login(&self, hwnd: isize, pid: u32) -> Value {
+        let surface = Surface::Native(hwnd, pid);
+        if !self.allow_surface(&surface) { return reject("target_changed"); }
+        self.watch(surface, &Frame {
+            blocked: true, sensitive: true, login: true, ..Default::default()
+        });
+        reject("WAITING_FOR_HUMAN")
+    }
     pub fn freeze(&self, waiting: bool) -> bool {
         let mut st = self.state();
         if st.mode != Mode::Running {
@@ -267,6 +342,29 @@ impl Session {
             self.capture(gate)
         }
     }
+    #[cfg(windows)]
+    pub fn remember_sheet(&self, surface: &Surface, page: u64, addresses: &[String]) -> Result<(), &'static str> {
+        let mut st = self.state();
+        if st.mode != Mode::Running { return Err("paused_user_busy"); }
+        if let Some((bound, _)) = st.excel_scope.get(surface) {
+            if *bound != page { return Err("target_changed"); }
+        }
+        let (_, scope) = st.excel_scope.entry(surface.clone()).or_insert((page, Vec::new()));
+        for addr in addresses {
+            if !scope.contains(addr) && scope.len() < 256 { scope.push(addr.clone()); }
+        }
+        Ok(())
+    }
+    fn snapshot(&self, s: &Surface, gate: &ActionGate) -> Option<Frame> {
+        #[cfg(windows)]
+        if let Surface::Native(hwnd,pid) = s {
+            let scope = self.state().excel_scope.get(s).cloned();
+            if let Some((page, addresses)) = scope {
+                return crate::win32_desktop::excel::snapshot(*hwnd,*pid,gate,page,addresses);
+            }
+        }
+        s.read(gate)
+    }
     pub fn capture(&self, gate: &ActionGate) {
         let target = {
             let st = self.state();
@@ -276,7 +374,7 @@ impl Session {
             st.surface.clone()
         };
         let frame = match target {
-            Some(s) => s.read(gate),
+            Some(s) => self.snapshot(&s, gate),
             None => Some(Frame::default()),
         };
         let mut st = self.state();
@@ -301,7 +399,7 @@ impl Session {
         }
         let frame = match target {
             Some(Surface::Web(port, id)) => crate::cdp::handoff_frame(port, &id, gate, true),
-            Some(s) => s.read(gate),
+            Some(s) => self.snapshot(&s, gate),
             None => None,
         };
         let st = self.state();
@@ -319,10 +417,23 @@ impl Session {
             st.surface.clone()
         };
         let frame = match target {
-            Some(s) => s.read(gate).ok_or("anchor_unavailable")?,
+            Some(s) => self.snapshot(&s, gate).ok_or("anchor_unavailable")?,
             None => Frame::default(),
         };
         self.state().reconcile(frame, allow)
+    }
+    #[cfg(windows)]
+    pub fn sheet_known(&self, s: &Surface, name: &str) -> bool {
+        self.state().excel_resume.get(s).is_some_and(|fields|fields.contains_key(name))
+    }
+    #[cfg(windows)]
+    pub fn sheet_changed(&self, s:&Surface,name:&str,digest:u64)->bool {
+        let mut st=self.state();
+        if st.checked.contains(s) && st.excel_resume.get(s).and_then(|f|f.get(name))!=Some(&digest) {
+            st.locks.entry(s.clone()).or_default().insert(name.to_owned());
+            return true;
+        }
+        false
     }
     pub fn allow_surface(&self, s: &Surface) -> bool {
         let st = self.state();
@@ -366,6 +477,14 @@ impl Session {
         v["mode"] = json!(format!("{:?}", st.mode));
         match st.mode {
             Mode::Paused => v["next"] = json!("reconcile_before_resume"),
+            Mode::Waiting if st.login().is_some() => {
+                v["next"] = json!("login_choice");
+                v["login_choice"] = json!(match st.login_choice {
+                    LoginChoice::Prompt => "pending",
+                    LoginChoice::SignIn => "sign_in",
+                    LoginChoice::Guest => "guest",
+                });
+            }
             Mode::Waiting => v["next"] = json!("human_step"),
             Mode::Stopped => v["next"] = json!("new_task"),
             _ => (),
@@ -400,6 +519,7 @@ impl Session {
             })
             .unwrap_or_default();
         let labels = match s["next"].as_str() {
+            Some("login_choice") => ("等待登录选择或继续", "Login · waiting for you"),
             Some("human_step") => ("待接力，处理后继续", "Resolve, then resume"),
             Some("reconcile_before_resume") => ("已暂停，继续前核对", "Paused · recheck"),
             Some("relocate") => ("范围不明，重新定位", "Relocate list"),
@@ -453,6 +573,19 @@ impl Session {
             && !write
         {
             return Some(reject("WAITING_FOR_HUMAN"));
+        }
+        // Daily browsers have no CDP connection. Stop before returning a login
+        // window image or accessibility tree, or attempting a physical action.
+        if self.mode() == Mode::Running && (matches!(name,
+            "desktop_capture_screen" | "desktop_capture_window" | "desktop_inspect_html" | "desktop_zoom_crop")
+            || !background(name) && name != "desktop_focus_window")
+        {
+            let hwnd = args["hwnd"].as_i64().map(|h| h as isize);
+            if let Some(w) = crate::win32_desktop::get_window_info(hwnd) {
+                if login_title(&w.process_name, &w.title) {
+                    return Some(self.wait_for_login(w.hwnd, w.pid));
+                }
+            }
         }
         if !write {
             return None;
@@ -597,6 +730,34 @@ mod tests {
                 .map(|(k, v)| (k.to_string(), hash(*v)))
                 .collect(),
             ..Default::default()
+        }
+    }
+    #[test]
+    fn login_is_local_manual_and_rechecked() {
+        assert!(login_title("chrome.exe", "登录 - Example"));
+        assert!(login_title("msedge.exe", "Sign in to Example"));
+        assert!(!login_title("notepad.exe", "登录"));
+        assert!(!login_title("msedge.exe", "如何登录网站 - 文档"));
+        for choice in [LoginChoice::Guest, LoginChoice::SignIn] {
+            let t = Session::default();
+            let site = Surface::Web(9222, "original".into());
+            let blocked = Frame { login:true, sensitive:true, blocked:true, ..Default::default() };
+            assert!(!t.choose_login(choice));
+            t.watch(site.clone(), &Frame{ origin: 7, ..Default::default() });
+            t.watch(site, &blocked);
+            assert_eq!(t.login(), Some(LoginChoice::Prompt));
+            assert!(t.choose_login(choice));
+            assert_eq!(t.mode(), Mode::Waiting);
+            let first=t.begin_watch();
+            let second=t.begin_watch();
+            assert!(!t.watching(first) && t.watching(second));
+            assert_eq!(t.state().reconcile(blocked, false), Err("WAITING_FOR_HUMAN"));
+            assert_eq!(t.state().reconcile(Frame{origin:9,..Default::default()},false), Err("WAITING_FOR_HUMAN"));
+            assert_eq!(t.login(), Some(choice));
+            assert_eq!(t.state().reconcile(Frame{origin:7,..Default::default()},false), Ok(json!({"human_step_completed":true})));
+            assert!(t.no_submit() && t.login().is_none() && !t.watching(second));
+            t.stop();
+            assert!(!t.choose_login(choice));
         }
     }
     #[test]
