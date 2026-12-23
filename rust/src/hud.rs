@@ -4,6 +4,7 @@
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OrbState {
+    Setup,
     Nap,
     Think,
     Paused,
@@ -747,18 +748,20 @@ pub fn render_orb_frame(
     let speed = match state {
         OrbState::Think => 1.55,
         OrbState::Paused => 0.58,
+        OrbState::Setup => 0.0,
         OrbState::Nap => 0.34,
         OrbState::Stopped => 0.14,
     };
     let ay = sim_t * speed;
-    let ax = 0.38 + (sim_t * 0.35).sin() * 0.14;
+    let setup = state == OrbState::Setup;
+    let ax = if setup { 0.38 } else { 0.38 + (sim_t * 0.35).sin() * 0.14 };
     let (sin_y, cos_y) = ay.sin_cos();
     let (sin_x, cos_x) = ax.sin_cos();
     let contract = match state {
         OrbState::Think => 0.87 + 0.07 * (sim_t * 4.2).sin(),
         OrbState::Paused => 0.93 + 0.07 * (sim_t * 2.6).sin(),
         _ => 1.0,
-    } * poke_gain;
+    } * if setup { 1.0 } else { poke_gain };
 
     let mut dots: Vec<(f32, f32, f32)> = Vec::with_capacity(n);
     for i in 0..n {
@@ -781,7 +784,7 @@ pub fn render_orb_frame(
         OrbState::Stopped => (244.0f32, 124.0f32, 120.0f32),
         OrbState::Paused => (251.0f32, 191.0f32, 36.0f32),
         OrbState::Think => (77.0, 163.0, 255.0),
-        OrbState::Nap => {
+        OrbState::Nap | OrbState::Setup => {
             if dark_mode { (242.0, 246.0, 255.0) } else { (31.0, 37.0, 51.0) }
         }
     };
@@ -792,11 +795,21 @@ pub fn render_orb_frame(
     };
 
     let dot_scale = (orb_size as f32 / 80.0).max(0.8);
+    // Reserve a small clear centre. Only the centre dot breathes, once every four seconds.
+    if setup {
+        dots.retain(|(x, y, _)| (x - cx).hypot(y - cy) >= 9.0 * dot_scale);
+        dots.push((cx, cy, 1.0));
+    }
     for (dx, dy, dz) in dots {
+        let pulse = setup && dx == cx && dy == cy;
         let depth = (dz + 1.0) * 0.5;
-        let dot_r = (1.2 + 2.0 * depth) * dot_scale;
+        let dot_r = if pulse { 4.0 } else { 1.2 + 2.0 * depth } * dot_scale;
         let rim_r = dot_r + 1.15 * dot_scale;
-        let alpha_scale = (0.28 + 0.72 * depth.powf(1.2)).clamp(0.0, 1.0);
+        let alpha_scale = if pulse {
+            0.70 + 0.25 * (sim_t * std::f32::consts::FRAC_PI_2).sin()
+        } else {
+            (0.28 + 0.72 * depth.powf(1.2)).clamp(0.0, 1.0)
+        };
 
         let x0 = (dx - rim_r - 1.0).floor().max(0.0) as i32;
         let y0 = (dy - rim_r - 1.0).floor().max(0.0) as i32;
@@ -970,6 +983,56 @@ fn acquire_hud(root: &std::path::Path) -> std::io::Result<Option<std::fs::File>>
     }
 }
 
+// Reopening the same profile only signals its HUD. No task, command line or
+// credential data crosses processes. An auto-reset event coalesces double clicks.
+#[cfg(windows)]
+struct ReopenHud(std::os::windows::io::OwnedHandle);
+
+#[cfg(windows)]
+impl ReopenHud {
+    fn for_profile(root: &std::path::Path) -> Option<Self> {
+        use std::hash::{Hash, Hasher};
+        use std::os::windows::io::FromRawHandle;
+        use windows_sys::Win32::System::Threading::CreateEventW;
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        root.canonicalize().ok()?.hash(&mut hash);
+        let name: Vec<u16> = format!(r"Local\BobPilot.Reopen.{:016x}", hash.finish())
+            .encode_utf16().chain([0]).collect();
+        unsafe {
+            let handle = CreateEventW(std::ptr::null(), 0, 0, name.as_ptr());
+            (!handle.is_null()).then(|| Self(std::os::windows::io::OwnedHandle::from_raw_handle(handle)))
+        }
+    }
+
+    fn signal(&self) {
+        use std::os::windows::io::AsRawHandle;
+        unsafe { windows_sys::Win32::System::Threading::SetEvent(self.0.as_raw_handle()); }
+    }
+
+    fn take(&self) -> bool {
+        use std::os::windows::io::AsRawHandle;
+        unsafe { windows_sys::Win32::System::Threading::WaitForSingleObject(self.0.as_raw_handle(), 0)
+            == windows_sys::Win32::Foundation::WAIT_OBJECT_0 }
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn relaunch_wakes_only_the_matching_profile_once() {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let first = ReopenHud::for_profile(a.path()).unwrap();
+    let other = ReopenHud::for_profile(b.path()).unwrap();
+    let second = ReopenHud::for_profile(&a.path().join(".")).unwrap();
+    assert!(!first.take());
+    second.signal();
+    second.signal();
+    drop(second);
+    assert!(!other.take());
+    assert!(first.take());
+    assert!(!first.take());
+}
+
 #[cfg(all(test, windows))]
 #[test]
 fn one_hud_per_state_directory_with_clean_reopen() {
@@ -984,10 +1047,17 @@ fn one_hud_per_state_directory_with_clean_reopen() {
 
 #[cfg(windows)]
 pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Result<(), String> {
+    let mut reopen = None;
     let _instance = if smoke_exit_ms.is_none() {
         match acquire_hud(&state_root).map_err(|e| format!("HUD instance lock: {e}"))? {
-            Some(lock) => Some(lock),
-            None => return Ok(()),
+            Some(lock) => {
+                reopen = ReopenHud::for_profile(&state_root);
+                Some(lock)
+            }
+            None => {
+                if let Some(event) = ReopenHud::for_profile(&state_root) { event.signal(); }
+                return Ok(());
+            }
         }
     } else {
         None
@@ -1095,6 +1165,10 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
     }
 
     struct HudState {
+        reopen: Option<ReopenHud>,
+        standalone: bool,
+        needs_setup: bool,
+        config_stamp: Option<std::time::SystemTime>,
         state_root: std::path::PathBuf,
         ks: KillSwitch,
         scale: f32,
@@ -2407,6 +2481,16 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         }
     }
 
+    fn config_stamp(root: &std::path::Path) -> Option<std::time::SystemTime> {
+        root.join("brain_config.json").metadata().ok()?.modified().ok()
+    }
+
+    fn setup_idle(st: &HudState) -> bool {
+        st.needs_setup && !st.is_stopped && !st.is_working && st.paused_task_prompt.is_none()
+            && st.pending_question.is_none() && st.selecting.is_none() && !st.answering
+            && !st.is_recording && !st.is_transcribing
+    }
+
     unsafe fn paint_orb(st: &mut HudState) {
         let now = Instant::now();
         let dt = (now - st.last_frame).as_secs_f32().clamp(0.0, 0.05);
@@ -2429,6 +2513,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             OrbState::Think
         } else if st.paused_task_prompt.is_some() {
             OrbState::Paused
+        } else if setup_idle(st) {
+            OrbState::Setup
         } else {
             OrbState::Nap
         };
@@ -2541,6 +2627,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 } else {
                     "任务已暂停 · 点击橙色小球继续"
                 }
+            } else if setup_idle(st) {
+                if st.lang.starts_with("en") { "Click to set up AI" } else { "点我配置 AI" }
             } else {
                 "问点什么…"
             };
@@ -2582,6 +2670,16 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
     unsafe extern "system" fn edit_subclass_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         let old_proc = OLD_EDIT_PROC.with(|c| c.get());
         match msg {
+            WM_LBUTTONDOWN if GetWindowTextLengthW(hwnd) == 0 => {
+                let setup = HUD_STATE.with(|cell| {
+                    let state = cell.try_borrow().ok()?;
+                    let st = state.as_ref()?;
+                    setup_idle(st).then(|| (st.state_root.clone(), st.orb_hwnd as isize))
+                });
+                if setup.is_some_and(|(root, owner)| crate::console::welcome_if_needed(&root, owner)) {
+                    return 0;
+                }
+            }
             WM_KEYDOWN => {
                 if wparam == 0x0D {
                     let len = GetWindowTextLengthW(hwnd);
@@ -3303,7 +3401,14 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     return 0;
                 }
                 if minimized() && wparam == TIMER_ANIM {return 0;}
-                if wparam == TIMER_SYNC && !minimized() { place_orb(None); }
+                if wparam == TIMER_SYNC {
+                    let requested = HUD_STATE.with(|c| {
+                        c.try_borrow().ok().and_then(|b| b.as_ref()?.reopen.as_ref().map(ReopenHud::take))
+                            .unwrap_or(false)
+                    });
+                    if requested && minimized() { restore_hud(); }
+                    if !minimized() { place_orb(None); }
+                }
                 let mut topmost_handles: Vec<HWND> = Vec::new();
                 let mut show_input_pair: Option<(HWND, HWND)> = None;
                 let mut hide_input_pair: Option<(HWND, HWND)> = None;
@@ -3326,6 +3431,14 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                         }
                         if wparam == TIMER_SYNC {
                             st.is_stopped = st.ks.is_triggered();
+                            if st.standalone {
+                                let stamp = config_stamp(&st.state_root);
+                                if stamp != st.config_stamp {
+                                    st.config_stamp = stamp;
+                                    st.needs_setup = crate::console::needs_setup(&st.state_root);
+                                    InvalidateRect(st.edit_hwnd, std::ptr::null(), 1);
+                                }
+                            }
                             if let Some(q)=st.pending_question.as_mut() {
                                 if (q.expired() || st.is_stopped) && !q.png.is_empty() {
                                     q.png = Vec::new();
@@ -3660,7 +3773,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     Minimize,
                     Quit,
                     LayoutOnly(LayoutSnapshot),
-                    FocusInput { snap: LayoutSnapshot, input_hwnd: HWND, edit_hwnd: HWND },
+                    Open(Option<std::path::PathBuf>),
                     ResumePaused(String),
                 }
                 let action = HUD_STATE.with(|cell| {
@@ -3689,23 +3802,13 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                         patch.insert("y".to_string(), json!(st.orb_y));
                         let _ = save_prefs_patch(&st.state_root, &patch);
                         UpAction::LayoutOnly(compute_layout(st))
-                    } else if !st.is_working && !st.is_stopped {
-                        if st.paused_task_prompt.is_some() {
+                    } else {
+                        let idle = !st.is_working && !st.is_stopped;
+                        if idle && st.paused_task_prompt.is_some() {
                             return UpAction::ResumePaused("继续".into());
                         }
-                        st.input_visible = true;
-                        UpAction::FocusInput {
-                            snap: compute_layout(st),
-                            input_hwnd: st.input_hwnd,
-                            edit_hwnd: st.edit_hwnd,
-                        }
-                    } else {
-                        st.input_visible = true;
-                        UpAction::FocusInput {
-                            snap: compute_layout(st),
-                            input_hwnd: st.input_hwnd,
-                            edit_hwnd: st.edit_hwnd,
-                        }
+                        let check = idle && st.standalone && !st.is_recording && !st.is_transcribing;
+                        UpAction::Open(check.then(|| st.state_root.clone()))
                     }
                 });
                 // Perform all windowing/focus calls strictly AFTER releasing HUD_STATE borrow_mut()!
@@ -3714,9 +3817,20 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     UpAction::Minimize => minimize_hud(),
                     UpAction::Quit => request_shutdown(),
                     UpAction::LayoutOnly(snap) => apply_layout(snap),
-                    UpAction::FocusInput { snap, input_hwnd, edit_hwnd } => {
-                        apply_layout(snap);
-                        show_focused_input(input_hwnd, snap.edit_host_hwnd, edit_hwnd);
+                    UpAction::Open(root) => {
+                        if root.is_some_and(|p| crate::console::welcome_if_needed(&p, hwnd as isize)) {
+                            return 0;
+                        }
+                        let focus = HUD_STATE.with(|c| {
+                            let mut b = c.try_borrow_mut().ok()?;
+                            let st = b.as_mut()?;
+                            st.input_visible = true;
+                            Some((compute_layout(st), st.input_hwnd, st.edit_hwnd))
+                        });
+                        if let Some((snap, input, edit)) = focus {
+                            apply_layout(snap);
+                            show_focused_input(input, snap.edit_host_hwnd, edit);
+                        }
                     }
                     UpAction::ResumePaused(resume_prompt) => {
                         start_turn(resume_prompt, true);
@@ -4148,7 +4262,13 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         let init_cap = init_budget.get("monthly_hard_stop_usd").and_then(|v| v.as_f64()).unwrap_or(95.0);
 
         let load_root=state_root.clone();
+        let standalone = smoke_exit_ms.is_none();
+        let first_open = standalone && crate::model_catalog::ensure_starter(&state_root).unwrap_or(true);
         let init_state = HudState {
+            config_stamp: config_stamp(&state_root),
+            needs_setup: standalone && crate::console::needs_setup(&state_root),
+            reopen,
+            standalone,
             state_root,
             is_stopped: ks.is_triggered(),
             ks,
@@ -4444,6 +4564,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         }
         if let Some(ms) = smoke_exit_ms {
             SetTimer(orb_hwnd, TIMER_SMOKE, ms.max(150) as u32, None);
+        } else if first_open {
+            crate::console::welcome_if_needed(&load_root, orb_hwnd as isize);
         }
 
         let mut msg: MSG = std::mem::zeroed();
@@ -4507,6 +4629,28 @@ mod tests {
                 let center_a = buf[((h / 2 * w + w / 2) * 4 + 3) as usize];
                 assert_eq!(center_a, 255);
                 assert!(buf.chunks_exact(4).any(|p| p[3]>0 && p[3]<255));
+            }
+        }
+    }
+
+    #[test]
+    fn unconfigured_orb_is_still_except_for_a_four_second_centre_pulse() {
+        let (cx, cy) = orb_center(128, 128, 80);
+        for dark in [true, false] {
+            let frame = |t, gain| {
+                let mut pixels = vec![0; 128 * 128 * 4];
+                render_orb_frame(&mut pixels,128,128,80,1.,t,OrbState::Setup,gain,dark,CloseBtnRender::default());
+                pixels
+            };
+            let bright = frame(1., 1.);
+            let dim = frame(3., 1.1);
+            assert_eq!(bright, frame(5., 1.));
+            let center = (cy as usize * 128 + cx as usize) * 4 + 3;
+            assert!(bright[center] > dim[center] && dim[center] > 90);
+            for (i,(a,b)) in bright.chunks_exact(4).zip(dim.chunks_exact(4)).enumerate() {
+                if ((i%128) as f32-cx).hypot((i/128) as f32-cy) > 6. {
+                    assert_eq!(a,b);
+                }
             }
         }
     }

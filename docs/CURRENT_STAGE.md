@@ -1,7 +1,8 @@
 # BobPilot — 当前阶段与施工合同（CURRENT_STAGE）
 
-**当前正式版为 [P22c.1](evidence/2026-12-23-console-frame.md)**，2026-12-23 已同步本机稳定安装和离线包。纯 Rust 单 EXE，独立 HUD、WebView2 设置与 28 个 MCP 工具。221 项离线测试通过，9 项默认忽略，其中设置窗口实测已单独通过。20/20 组回归通过。当前无独立候选。
+**当前正式版为 [P22d](evidence/2026-12-23-onboarding.md#release)**，2026-12-23 将 Starter 候选原样同步到本机稳定安装和分发目录。纯 Rust 单 EXE，独立 HUD、WebView2 设置与 28 个 MCP 工具。229 项离线测试通过，10 项默认忽略，其中两项 WebView2 测试单独通过。20/20 组回归通过。当前无独立候选。
 
+- [单 EXE 启动和设置](evidence/2026-12-23-onboarding.md)。首次正常启动可自动生成基础 `models.json` 并引导连接模型。选择「稍后设置」后，重启直接进入桌宠。中心圆点缓慢明暗变化表示待配置，点击小球或输入框提示即可继续。
 - [外观修正](evidence/2026-12-23-console-frame.md)让高级设置的窗口边缘跟随主题，图标背景透明，箭头与左上圆点沿对角线对齐。
 - [鼠标归位](evidence/2026-12-23-p22c.md)在连续物理操作后将指针还到原位，用户移动、暂停或停止时不抢回。
 - [桌宠与登录接力](evidence/2026-12-23-p22b.md)支持截图录屏、最小化和任务栏恢复。登录拦截时可选择自行登录或尝试访客路径，继续前先复核原步骤。
@@ -211,6 +212,18 @@
 
 <a id="preview"></a>
 ## 3. 候选版验证
+
+P22d 对应 `starter`。仅在获授权时构建。复现验收时先运行前三条命令。获授权发布时再执行后三条，核对候选、正式版与包内文件的 SHA-256 一致。测试在临时目录打开独立桌宠，需要开发机有 pywin32 和 websocket-client。终端用户无需这些依赖。
+
+```powershell
+.\scripts\build-rs.ps1 -Offline -CandidateOnly -CandidateTag starter
+python -B -X utf8 scripts/pack-onboarding-trial.py
+python -B -X utf8 scripts/check-onboarding-trial.py
+
+.\scripts\build-rs.ps1 -Offline
+python -B -X utf8 scripts/pack-onboarding-trial.py --release
+python -B -X utf8 scripts/check-onboarding-trial.py --release
+```
 
 下列命令复现 P22c 发布前的候选。后续开发请另设候选标签，避免覆盖该验证文件。在仓库根目录执行。离线构建要求本机已缓存依赖。候选构建只生成单独命名的文件，跳过稳定路径同步。使用独立状态目录运行隔离检查，避免修改常用配置。
 

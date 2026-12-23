@@ -433,6 +433,7 @@ fn provider_slot_hint(val: &Value, provider: &str, base_url: &str) -> (bool, Str
     (false, String::new())
 }
 
+#[cfg(test)]
 pub fn load_brain_config_view(state_root: &Path) -> BrainConfigView {
     let cfg = BrainConfig::load(state_root);
     config_view(state_root, &cfg)
@@ -458,6 +459,7 @@ fn config_view(state_root: &Path, cfg: &BrainConfig) -> BrainConfigView {
     }
 }
 
+#[cfg(test)]
 pub fn save_brain_config_update(
     state_root: &Path,
     provider: &str,
@@ -466,6 +468,20 @@ pub fn save_brain_config_update(
     new_api_key: &str,
     allow_fallback: bool,
 ) -> Result<BrainConfigView, String> {
+    let obj = prepare_brain_config(state_root, provider, model, base_url, new_api_key, allow_fallback)?;
+    atomic_write_json(&state_root.join("brain_config.json"), &Value::Object(obj))?;
+    Ok(load_brain_config_view(state_root))
+}
+
+// Stage the selected endpoint, its credential and permissions before one atomic write.
+fn prepare_brain_config(
+    state_root: &Path,
+    provider: &str,
+    model: &str,
+    base_url: &str,
+    new_api_key: &str,
+    allow_fallback: bool,
+) -> Result<serde_json::Map<String, Value>, String> {
     let prov = provider.trim().to_lowercase();
     if prov.is_empty() {
         return Err("请选择服务商".to_string());
@@ -542,8 +558,7 @@ pub fn save_brain_config_update(
     obj.insert("allow_fallback".to_string(), json!(allow_fallback));
     obj.insert("provider_keys".to_string(), Value::Object(slots));
 
-    atomic_write_json(&path, &Value::Object(obj))?;
-    Ok(load_brain_config_view(state_root))
+    Ok(obj)
 }
 
 fn selected_provider_base<'a>(cfg: &'a BrainConfig, saved: &'a Value, p: &'a Value) -> &'a str {
@@ -718,21 +733,15 @@ pub fn save_console_brain_config(state_root: &Path, payload: &Value) -> Result<V
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
 
-    // Reuse slot-preserving save first.
-    let saved = save_brain_config_update(state_root, &prov, &model, &base_url, new_key, allow_fallback)?;
-
+    let mut obj = prepare_brain_config(state_root, &prov, &model, &base_url, new_key, allow_fallback)?;
     let path = state_root.join("brain_config.json");
-    let raw = fs::read_to_string(&path).unwrap_or_default();
-    let mut obj = serde_json::from_str::<Value>(&raw)
-        .ok()
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default();
-
     if let Some(vis) = payload.get("supports_vision").and_then(|v| v.as_bool()) {
         obj.insert("supports_vision".to_string(), json!(vis));
     }
     if let Some(tl) = payload.get("thinking_level").and_then(|v| v.as_str()) {
-        obj.insert("thinking_level".to_string(), json!(route_level(&model_catalog::load(state_root), &prov, &saved.model, &base_url, tl)));
+        let id = obj["model"].as_str().unwrap_or(&model);
+        let level = route_level(&model_catalog::load(state_root), &prov, id, &base_url, tl);
+        obj.insert("thinking_level".to_string(), json!(level));
     }
     if let Some(ms) = payload.get("max_steps").and_then(|v| v.as_u64()) {
         obj.insert("max_steps".to_string(), json!(ms.clamp(5, 60)));
@@ -2354,7 +2363,11 @@ fn run_agent_turn_inner(
             status: "brain_not_configured".into(),
             paused_for_user: false,
             checkpoint: None,
-            reply: "尚未配置大脑 API Key。请在 %LOCALAPPDATA%\\bob-pilot\\brain_config.json 中配置，或设置环境变量 DEEPSEEK_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY 后重试。".into(),
+            reply: if load_prefs(state_root).lang.starts_with("en") {
+                "Right-click the orb and open Advanced Settings → Models to connect a provider. Never paste an API key into chat."
+            } else {
+                "请右键小球，打开「高级设置与模型」→「模型设置」，为主力模型配置 API Key。请勿把密钥粘贴到聊天框。"
+            }.into(),
             model: cfg.model,
             steps: Vec::new(),
             spend_summary: String::new(),

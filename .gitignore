@@ -26,6 +26,8 @@ data/local/
 !docs/assets/bob-pilot.png
 !docs/assets/bob-pilot-preview.png
 !docs/assets/bob-pilot-icon-transparent.png
+!docs/assets/bob-pilot-onboarding.png
+!docs/assets/bob-pilot-onboarding-saved.png
 !docs/assets/bob-pilot-cursor.png
 !docs/assets/bob-pilot-click-dots.png
 *.jpg

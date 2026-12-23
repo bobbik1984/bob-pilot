@@ -199,7 +199,7 @@ tr:hover td { background: var(--bg-secondary); }
 <header class="titlebar">
   <div class="tb-drag" id="tbDrag">
     <span class="tb-dot"></span>
-    <span>BobPilot · 高级设置</span>
+    <span id="consoleCaption">BobPilot · 高级设置</span>
   </div>
   <div class="tb-controls">
     <button class="tb-btn" id="winMinBtn" title="最小化" aria-label="最小化">
@@ -213,6 +213,7 @@ tr:hover td { background: var(--bg-secondary); }
     </button>
   </div>
 </header>
+<!-- onboarding -->
 <div class="app-body">
 <aside class="sidebar">
   <div class="brand">
@@ -240,7 +241,10 @@ tr:hover td { background: var(--bg-secondary); }
         <h1>模型设置</h1>
         <p>管理多家模型密钥、切换主力与备用模型，并调节思考深度</p>
       </div>
-      <button class="btn" id="refreshBtn">刷新</button>
+      <div class="row-inline">
+        <button class="btn primary" id="setupOpen" hidden></button>
+        <button class="btn" id="refreshBtn">刷新</button>
+      </div>
     </div>
 
     <div class="hero">
@@ -495,6 +499,7 @@ function renderAll() {
   const theme = STATE.prefs?.theme === "light" ? "light" : "dark";
   document.documentElement.setAttribute("data-theme", theme);
   document.getElementById("verTag").textContent = "v" + (STATE.version || "0.2.0") + " · 高级设置";
+  setupGuide.sync(STATE);
 
   clearProbe();
   const b = STATE.brain;
@@ -839,7 +844,7 @@ async function refresh() {
   try {
     STATE = await api("/api/state");
     renderAll();
-  } catch (e) { toast("加载失败: " + e.message); }
+  } catch (e) { if (!setupGuide.failed()) toast("加载失败: " + e.message); }
 }
 
 // Nav tabs
@@ -963,6 +968,7 @@ document.getElementById("winMinBtn").onclick = () => api("/api/window", "POST", 
 document.getElementById("winMaxBtn").onclick = () => api("/api/window", "POST", { action: "maximize" }).catch(() => {});
 document.getElementById("winCloseBtn").onclick = () => api("/api/window", "POST", { action: "close" }).catch(() => {});
 
+setupGuide.prepare();
 refresh();
 </script>
 </body>

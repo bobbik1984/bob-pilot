@@ -6,7 +6,9 @@
 
 ## 当前源码与正式版
 
-当前正式版 **[P22c.1](docs/evidence/2026-12-23-console-frame.md)** 修正了高级设置暗色窗口的亮边，改用[透明底图标](docs/assets/bob-pilot-icon-transparent.png)，箭头与左上圆点对齐。
+当前正式版 **[P22d](docs/evidence/2026-12-23-onboarding.md#release)**。Windows x64 只需双击 `bob-pilot.exe`。首次运行自动生成基础模型目录，引导选择服务商、模型和自己的 API Key。选「稍后设置」后可以直接进入桌宠，小球静止且中心点缓慢明暗变化时，点小球即可继续设置。已有配置沿用原设置。
+
+[P22c.1](docs/evidence/2026-12-23-console-frame.md) 修正了高级设置暗色窗口的亮边，改用[透明底图标](docs/assets/bob-pilot-icon-transparent.png)，箭头与左上圆点对齐。
 
 [P22c](docs/evidence/2026-12-23-p22c.md#p22c-release) 在操作结束后将鼠标还到接管前的位置。你接手移动过鼠标时，会保留新的位置。
 
@@ -31,6 +33,8 @@
 ## 快速开始（纯 Rust 单二进制主力版）
 
 从源码生成正式版并同步到本机安装路径，在仓库根目录运行 `./scripts/build-rs.ps1 -Offline`。仅试用时请按[候选版步骤](docs/CURRENT_STAGE.md#preview)单独构建。候选与正式版默认共享用户配置，隔离验证时请使用独立状态目录。常规构建会同步安装路径。
+
+设置窗口使用 Microsoft Edge WebView2 运行时。首次设置默认只读，发送截图需主动开启。密钥单独保存在本机，请勿填进聊天框或 `models.json`。保存时不自动测试连接，调用模型可能计费。
 
 已有正式版 EXE 时，在文件所在目录执行以下 PowerShell 命令。只有决定安装或更新稳定路径时才执行 `init`。
 

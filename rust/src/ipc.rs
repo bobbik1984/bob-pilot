@@ -1,21 +1,11 @@
 //! DeskDive-inspired single-instance Windows SID-locked Named Pipe daemon & IPC client.
 
 use crate::safety::KillSwitch;
-use crate::state::{load_prefs, read_budget_status, save_prefs_patch};
+use crate::state::{load_prefs, read_budget_status, save_prefs_patch, short_hash_str};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-
-fn short_hash_str(s: &str) -> String {
-    // Simple deterministic FNV-1a 64-bit hash for pipe name scoping (no extra crate needed).
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for b in s.as_bytes() {
-        hash ^= u64::from(*b);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    format!("{hash:016x}")
-}
 
 #[cfg(windows)]
 pub fn current_user_sid_string() -> Result<String, String> {

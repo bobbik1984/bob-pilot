@@ -19,6 +19,8 @@
 | `rust/src/guidance.rs`、`guidance/native.rs` | P12 标注几何、穿透浮签、框选、窗口与敏感区域核对。HUD 在 `settings_panel.rs` 提供入口，`brain/delegate.rs` 处理无工具问答 | P20b |
 | `rust/src/hud.rs` | 原生 Win32 旋转斐波那契原子球桌宠、亚像素抗锯齿胶囊与原生输入区分开绘制、分层窗口 SDF 圆角回复卡、纯黑白灰配色、实时纠偏与语音入口 | `implemented` |
 | `rust/src/settings_panel.rs` | `256px` 宽纯黑白灰极简右键菜单（双缓冲 SDF 渲染、中文思考档位、直达原生高级设置窗口） | `implemented` |
+| `rust/src/console/onboarding.rs`、`rust/src/console/onboarding.html` | 首次生成基础目录后按主力模型凭据状态显示引导，复用设置窗口，校验端点并回读保存结果。见[隔离验证](evidence/2026-12-23-onboarding.md) | P22d |
+| `scripts/pack-onboarding-trial.py`、`scripts/check-onboarding-trial.py` | 仅打包选定的候选或正式 EXE 与使用说明。解压至临时目录，通过 Windows Shell 启动，验证桌宠和 WebView2。 | 开发夹具 |
 | `rust/src/console.rs` + `rust/src/console.html` | 无边框 DPI 自适应 `960×840` 原生 Win32 + 内嵌 WebView2「高级设置」窗口（桌宠所属或独立启动、隔离 `console_webview_data`、回环 `127.0.0.1` + `Host` 校验 + 128-bit Token、纯黑白灰白领友好中文文案） | `implemented` |
 | `rust/src/agent.rs`、`rust/src/agent/` | 随 EXE 查询的宪章、指南、能力与 MCP 只读资源 | `candidate` |
 | `rust/src/model_catalog/personal.rs`、`rust/src/model_catalog/personal/` | AF-01 单条规范、校验、个人增量合并与回退 | `candidate` |

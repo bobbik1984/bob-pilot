@@ -15,6 +15,7 @@ mod subscription;
 mod tests;
 mod thinking;
 type Fetch = fn(&str) -> Result<Vec<u8>, String>;
+const BUNDLED: &str = include_str!("models.default.json");
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 const CACHE: &str = "model_catalog_cache.json";
 const TTL: u64 = 6 * 3600;
@@ -261,7 +262,7 @@ impl Catalog {
             .get_or_init(|| {
                 Arc::new(
                     Self::parse(
-                        serde_json::from_str(include_str!("models.default.json")).unwrap(),
+                        serde_json::from_str(BUNDLED).unwrap(),
                         Path::new(""),
                         "builtin",
                     )
@@ -522,6 +523,51 @@ fn local_path(root: &Path, settings: &Settings) -> PathBuf {
     }
 }
 
+const SEED_MARKER: &str = "_bob_pilot_seed";
+
+// The marker detects edits, not authenticity. It grants no network or model permissions.
+fn untouched_seed(value: &mut Value) -> bool {
+    let Some(Value::String(expected)) = value.as_object_mut().and_then(|m| m.remove(SEED_MARKER)) else {
+        return false;
+    };
+    expected == crate::state::short_hash_str(&value.to_string())
+}
+
+// Only an ordinary standalone HUD boot may materialize the public, editable template.
+// Keep the user file intact even if a second writer wins the creation race.
+#[cfg(any(windows, test))]
+pub fn ensure_starter(root: &Path) -> std::io::Result<bool> {
+    let settings = Settings::get(root);
+    if settings.path.is_some() || !settings.url.is_empty() {
+        return Ok(false);
+    }
+    let path = local_path(root, &settings);
+    if path.try_exists()? {
+        return Ok(false);
+    }
+    let mut value: Value = serde_json::from_str(BUNDLED)?;
+    if forbidden(&value) {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    value[SEED_MARKER] = json!(crate::state::short_hash_str(&value.to_string()));
+    fs::create_dir_all(root)?;
+    let pending = root.join(format!(".models-{}-{}.tmp", std::process::id(), now()));
+    let mut file = fs::File::create_new(&pending)?;
+    let result = (|| {
+        serde_json::to_writer_pretty(&mut file, &value)?;
+        file.sync_all()?;
+        drop(file);
+        // Unlike rename(), a hard link cannot replace a pre-existing file.
+        match fs::hard_link(&pending, &path) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            Err(e) => Err(e),
+        }
+    })();
+    let _ = fs::remove_file(pending);
+    result
+}
+
 fn cached(root: &Path, url: &str) -> Option<(Catalog, bool)> {
     let path = root.join(CACHE);
     let mut v = read(&path)?;
@@ -612,11 +658,16 @@ fn select_catalog(
     if raw.starts_with(r"\\") || raw.starts_with("//") {
         log(root, "network path rejected; use a local file or HTTPS");
     } else if path.exists() || settings.path.is_some() {
-        outcome = "failed";
-        if let Some(cat) = read(&path).and_then(|v| Catalog::parse(v, root, "local")) {
-            return (Arc::new(cat), "local");
+        let mut local = read(&path);
+        // An explicit path always wins. The generated default is an editable
+        // copy, not a permanent pin against future subscription or EXE updates.
+        if settings.path.is_some() || !local.as_mut().is_some_and(untouched_seed) {
+            outcome = "failed";
+            if let Some(cat) = local.and_then(|v| Catalog::parse(v, root, "local")) {
+                return (Arc::new(cat), "local");
+            }
+            log(root, "local catalog invalid or unavailable");
         }
-        log(root, "local catalog invalid or unavailable");
     }
     let url = settings.url;
     if !url.is_empty() {

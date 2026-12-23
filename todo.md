@@ -2,6 +2,11 @@
 
 > 当前活动状态只看 [docs/CURRENT_STAGE.md](docs/CURRENT_STAGE.md)。
 
+## P22d 独立版首次运行引导（已发布）
+
+- [x] 单 EXE 首次生成基础 models.json 并引导设置。跳过后直接进入桌宠，不反复弹窗。小球静止，中心点缓慢明暗变化，点击可补填。[隔离验证](docs/evidence/2026-12-23-onboarding.md)。
+- [x] [P22d 正式包](docs/evidence/2026-12-23-onboarding.md#release)已完成解压、单文件启动、跳过、保存与再次启动验证。分发与稳定安装同版，原候选留存于回滚归档。
+
 ## P22c.1 外观修正
 
 - [x] 高级设置缩放边缘跟随深浅主题，任务栏图标去除圆底，箭头与左上圆点对齐。[正式分发与验证](docs/evidence/2026-12-23-console-frame.md)。

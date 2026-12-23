@@ -3,7 +3,7 @@ name: &project_name bob-pilot
 stage: dev
 current_phase: P22
 current_candidate: null
-release_baseline: P22c.1
+release_baseline: P22d
 overall_percent: 99
 updated_at: "2026-12-23"
 
@@ -300,6 +300,11 @@ milestones: &milestones
     title: "高级设置主题边缘与透明图标修正"
     status: done
     evidence: docs/evidence/2026-12-23-console-frame.md
+
+  - id: P22d
+    title: "单 EXE 自动生成基础模型目录与桌宠待配置提示"
+    status: done
+    evidence: docs/evidence/2026-12-23-onboarding.md
 
 # 复用现有字段，供 project_aligner 和通用看板读取。
 project: {id: *project_id, name: *project_name}

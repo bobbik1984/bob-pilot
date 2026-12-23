@@ -21,6 +21,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const CONSOLE_HTML: &str = include_str!("console.html");
+mod onboarding;
 
 struct ConsoleHandle {
     port: u16,
@@ -142,7 +143,24 @@ pub fn open_advanced_console(state_root: &Path) -> Result<String, String> {
 }
 
 pub fn open_console_for_owner(state_root: &Path, owner: isize) -> Result<String, String> {
-    let url = ensure_console_started(state_root.to_path_buf())?;
+    open_window(state_root, owner, false)
+}
+
+#[cfg(windows)]
+pub fn needs_setup(root: &Path) -> bool {
+    onboarding::needs_setup(root)
+}
+
+#[cfg(windows)]
+pub fn welcome_if_needed(root: &Path, owner: isize) -> bool {
+    needs_setup(root) && open_window(root, owner, true).is_ok()
+}
+
+fn open_window(state_root: &Path, owner: isize, welcome: bool) -> Result<String, String> {
+    let mut url = ensure_console_started(state_root.to_path_buf())?;
+    if welcome {
+        url.push_str("#welcome");
+    }
     #[cfg(windows)]
     {
         if is_console_window_open() {
@@ -167,7 +185,7 @@ pub fn open_console_for_owner(state_root: &Path, owner: isize) -> Result<String,
         let root_clone = state_root.to_path_buf();
         let url_clone = url.clone();
         std::thread::spawn(move || {
-            if let Err(_e) = win32_native::run_native_webview_window(&root_clone, &url_clone, owner) {
+            if win32_native::run_native_webview_window(&root_clone, &url_clone, owner).is_err() && !welcome {
                 let gate = crate::safety::ActionGate::from_state_root(&root_clone);
                 let _ = crate::win32_desktop::open_url_in_user_browser(&url_clone, &gate);
             }
@@ -183,13 +201,13 @@ mod win32_native {
     use std::cell::{Cell, RefCell};
     use std::sync::mpsc;
     use webview2_com::Microsoft::Web::WebView2::Win32::{
-        CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2Controller,
+        CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2Controller, ICoreWebView2Settings4,
     };
     use webview2_com::{
         CreateCoreWebView2ControllerCompletedHandler,
         CreateCoreWebView2EnvironmentCompletedHandler,
     };
-    use windows::core::{PCWSTR, w};
+    use windows::core::{Interface, PCWSTR, w};
     use windows::Win32::Foundation::{E_POINTER, HWND as WinHwnd, RECT as WinRect};
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -322,6 +340,62 @@ mod win32_native {
             }
             ui.join().unwrap().unwrap();
         }
+    }
+
+    #[test]
+    #[ignore = "interactive WebView2 with an empty isolated profile"]
+    fn native_welcome_saves_once_without_a_probe() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
+        // Only drive the embedded page in this test process. No desktop input.
+        unsafe extern "system" fn tick(_: HWND, _: u32, _: usize, _: u32) {
+            CONTROLLER.with(|cell| {
+                let Some(wv) = cell.try_borrow().ok().and_then(|c|
+                    c.as_ref().and_then(|ctrl| ctrl.CoreWebView2().ok())) else { return };
+                let script = wide(r#"(() => {
+                    const pick = id => document.getElementById('setup'+id);
+                    if (!pick('Provider')?.options.length || pick('').hidden) return;
+                    const logo = document.querySelector('#setup .wordmark svg').getBoundingClientRect();
+                    const position = [logo.x, logo.y, pick('Title').getBoundingClientRect().top].join(',');
+                    if (!pick('Done').hidden) {
+                        if (position === pick('Form').dataset.origin &&
+                            !pick('Key').value && !pick('Result').textContent) pick('Finish').click();
+                        return;
+                    }
+                    if (pick('Form').dataset.submitted) return;
+                    pick('Form').dataset.origin = position;
+                    pick('Form').dataset.submitted = 'yes';
+                    pick('Provider').selectedIndex=1;
+                    pick('Provider').dispatchEvent(new Event('change'));
+                    pick('Key').value='local-fixture-only';
+                    pick('Key').dispatchEvent(new Event('input'));
+                    pick('Save').click();
+                })()"#);
+                let _ = wv.ExecuteScript(PCWSTR(script.as_ptr()), None);
+            });
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        assert!(onboarding::needs_setup(root));
+        let server = start_console_listener(root.to_owned()).unwrap();
+        let url = format!("{}#welcome", server.url());
+        let path = root.to_owned();
+        let window = std::thread::spawn(move || unsafe {
+            let timer = SetTimer(std::ptr::null_mut(), 0, 220, Some(tick));
+            let result = run_native_webview_window(&path, &url, 0);
+            KillTimer(std::ptr::null_mut(), timer);
+            result
+        });
+        for _ in 0..180 {
+            if window.is_finished() { break; }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(window.is_finished(), "check setup completion, secret clearing and logo alignment");
+        window.join().unwrap().unwrap();
+        let prefs = load_prefs(root);
+        assert!(prefs.control_mode == "observe");
+        let cfg = crate::brain::BrainConfig::load(root);
+        assert!(!cfg.api_key.is_empty() && !cfg.supports_vision);
+        assert!(!onboarding::needs_setup(root));
     }
 
     unsafe fn apply_frame_theme(hwnd: HWND, dark: bool) {
@@ -592,6 +666,10 @@ mod win32_native {
                     let _ = settings.SetIsStatusBarEnabled(false);
                     let _ = settings.SetAreDefaultContextMenusEnabled(true);
                     let _ = settings.SetIsZoomControlEnabled(false);
+                    if let Ok(privacy) = settings.cast::<ICoreWebView2Settings4>() {
+                        let _ = privacy.SetIsPasswordAutosaveEnabled(false);
+                        let _ = privacy.SetIsGeneralAutofillEnabled(false);
+                    }
                 }
                 let _ = wv.Navigate(PCWSTR(url_w.as_ptr()));
             }
@@ -768,6 +846,7 @@ fn compute_mcp_latency_stats(entries: &[Value]) -> Value {
 fn build_console_state(state_root: &Path) -> Value {
     let mut brain = load_console_brain_state(state_root);
     let catalog = brain["catalog"].take();
+    let setup = onboarding::choices(state_root, &brain, &catalog);
     let prefs = load_prefs(state_root);
     // renderAll() uses this same preference on each refresh, including changes
     // made from the HUD. Only the window thread may repaint the native frame.
@@ -795,6 +874,7 @@ fn build_console_state(state_root: &Path) -> Value {
         "version": env!("CARGO_PKG_VERSION"),
         "state_root": state_root.display().to_string(),
         "brain": brain,
+        "setup": setup,
         "catalog": catalog,
         "prefs": prefs,
         "budget": budget,
@@ -834,7 +914,8 @@ fn handle_connection(stream: &mut TcpStream, state_root: &Path, port: u16, token
             "<script>window.__BP_TOKEN__={};</script></head>",
             serde_json::to_string(token).unwrap_or_else(|_| "\"\"".into())
         );
-        let html = CONSOLE_HTML.replacen("</head>", &injected, 1);
+        let html = CONSOLE_HTML.replacen("</head>", &injected, 1)
+            .replacen("<!-- onboarding -->", include_str!("console/onboarding.html"), 1);
         write_http_response(stream, 200, "OK", "text/html; charset=utf-8", html.as_bytes());
         return;
     }
@@ -869,6 +950,10 @@ fn handle_connection(stream: &mut TcpStream, state_root: &Path, port: u16, token
             let catalog = crate::model_catalog::refresh_view(state_root);
             write_json(stream, 200, &json!({"ok":true, "catalog":catalog}));
         }
+        ("POST", "/api/onboarding") => match onboarding::save(state_root, &body_json) {
+            Ok(()) => write_json(stream, 200, &json!({"ok":true})),
+            Err(code) => write_json(stream, 400, &json!({"ok":false,"error":code})),
+        },
         ("POST", "/api/brain") => match save_console_brain_config(state_root, &body_json) {
             Ok(brain) => write_json(stream, 200, &json!({ "ok": true, "brain": brain })),
             Err(e) => write_json(stream, 400, &json!({ "ok": false, "error": e })),

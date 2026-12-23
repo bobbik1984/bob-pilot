@@ -4,11 +4,11 @@
 
 ## 快速使用
 
-**分发方式**　仅 EXE 即可运行，未配置其他来源时使用内置预设。新电脑使用离线 ZIP 时，将其中的 `bob-pilot` 目录解压到 `%LOCALAPPDATA%`，再运行 `bob-pilot/bin/bob-pilot.exe`。程序从用户配置目录加载随包的 `models.json`，不会自动扫描运行目录。已有订阅或自定义文件的电脑只更新 EXE，保留原有配置。目录快照只含公开元数据，模型服务仍需用户单独配置凭据。
+**分发方式**　P22d 正式版只需一个 EXE。首次正常启动独立桌宠时，若未指定其他本地目录、未配置订阅且用户目录下没有 `models.json`，程序将内置公开预设写到 `%LOCALAPPDATA%\bob-pilot\models.json`。启动目录不参与搜索。MCP、doctor、HUD 冒烟与只读查询不会生成这个文件。密钥由用户在界面中单独配置，绝不放进模型目录。
 
-**本地文件**　把示例另存为 `%LOCALAPPDATA%\bob-pilot\models.json`。该文件优先于订阅。修改后刷新高级设置，或开始下一项模型任务即可读取新值。已经开始的任务保留原目录快照。
+**本地文件**　可直接修改自动生成的文件，或使用标准目录替换。自动副本的可选顶层字段 `_bob_pilot_seed` 是用于识别内容变化的标记，没有授权作用。未修改的副本不固定模型版本，程序仍优先使用订阅或当前 EXE 的内置预设，升级不会自动覆盖磁盘上的副本。用户改动内容、删除标记或显式指定本地路径后，合法本地目录优先。修改后刷新高级设置，或开始下一项模型任务即可读取新值。已经开始的任务保留原目录快照。
 
-**指定文件或订阅**　在同一目录创建独立的 `model_catalog.toml`。下面两项可单独使用。只订阅时删除路径行，并确保没有默认本地文件。
+**指定文件或订阅**　在同一目录创建独立的 `model_catalog.toml`。下面两项可单独使用。只订阅时删除路径行，并确保没有手工维护的默认本地文件。未修改的自动副本可以保留。
 
 ```toml
 model_catalog_path = "catalogs/work.json"
@@ -80,7 +80,7 @@ Windows 默认使用 `%LOCALAPPDATA%\bob-pilot`，非 Windows 的目录约定为
 
 ### 手动刷新
 
-高级设置的可用模型列表提供「刷新目录」。命令行可用 `bob-pilot.exe catalog --refresh`，两者都不修改用户配置。本地文件有效时只重读文件。订阅模式跳过六小时缓存与上次失败的短时退避，并发请求合并。连接失败或内容损坏时保留同源缓存，缓存不可用才回退内置表。响应的 `refresh_status` 为 updated、failed、local 或 disabled。可同时检查 `source`、`schema_version`、`updated_at`、`fetched_at` 和 `subscription_status`，避免把缓存回退误认为刷新成功。刷新不会自动切换主力或提交未保存编辑。
+高级设置的可用模型列表提供「刷新目录」。命令行可用 `bob-pilot.exe catalog --refresh`，两者都不修改用户配置。用户指定或修改的本地文件有效时只重读文件。订阅模式跳过六小时缓存与上次失败的短时退避，并发请求合并。连接失败或内容损坏时保留同源缓存，缓存不可用才回退内置表。响应的 `refresh_status` 为 updated、failed、local 或 disabled。可同时检查 `source`、`schema_version`、`updated_at`、`fetched_at` 和 `subscription_status`，避免把缓存回退误认为刷新成功。刷新不会自动切换主力或提交未保存编辑。
 
 ### 思考能力与参数预览
 

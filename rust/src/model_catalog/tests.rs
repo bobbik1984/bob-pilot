@@ -321,3 +321,44 @@ fn vision_unknown_is_distinct_from_negative_or_conflicting_evidence() {
     data["providers"]["demo"]["models"][1]["vision"]["verified"] = json!(false);
     assert_eq!(get(&data)["vision"], false);
 }
+
+#[test]
+fn starter_is_public_editable_and_never_pins_a_later_subscription() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let path = root.join("models.json");
+    assert_eq!(passive(root).source, "builtin");
+    assert!(!path.exists());
+    assert!(ensure_starter(root).unwrap());
+    let mut data = read(&path).unwrap();
+    assert!(!forbidden(&data));
+    assert_eq!(data["schema_version"], "1.0.0");
+    assert_eq!(data["providers"], decode(BUNDLED.as_bytes()).unwrap()["providers"]);
+    assert_eq!(passive(root).source, "builtin");
+    assert_eq!(choose(root, settings(), true, Some(sample)).source, "cache");
+    let explicit = Settings {path:Some("models.json".into()), ..settings()};
+    assert_eq!(choose(root, explicit, true, None).source, "local");
+    data["updated_at"] = json!("custom");
+    fs::write(&path, data.to_string()).unwrap();
+    assert!(!ensure_starter(root).unwrap());
+    let result = choose(root, settings(), true, Some(|_| panic!("unexpected GET")));
+    assert_eq!(result.source, "local");
+    assert_eq!(result.updated_at, "custom");
+    assert_eq!(read(&path).unwrap(), data);
+}
+
+#[test]
+fn starter_respects_custom_sources_and_preserves_malformed_files() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    for setting in [format!("model_catalog_url = {URL:?}"), "model_catalog_path = \"custom.json\"".to_string()] {
+        fs::write(root.join("model_catalog.toml"), setting).unwrap();
+        assert!(!ensure_starter(root).unwrap());
+        assert!(!root.join("models.json").exists());
+    }
+    let other = tempdir().unwrap();
+    let path = other.path().join("models.json");
+    fs::write(&path, b"{").unwrap();
+    assert!(!ensure_starter(other.path()).unwrap());
+    assert_eq!(fs::read(path).unwrap(), b"{");
+}
