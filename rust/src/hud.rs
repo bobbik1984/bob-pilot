@@ -2355,8 +2355,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     st.debug_history.steer(st.request_seq, &trimmed);
                     sq.push_back(trimmed.clone());
                 }
-                let brief: String = trimmed.chars().take(24).collect();
-                st.working_text = format!("已收到提示：{brief}");
+                st.working_text = crate::brain::progress::Activity::Adjusting.label(&st.lang).into();
                 return Some(SubmitMode::Steered {
                     edit_hwnd: st.edit_hwnd,
                     input_hwnd: st.input_hwnd,
@@ -2409,7 +2408,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             st.answering = st.pending_question.is_some();
             st.current_prompt = if st.answering { String::new() } else { trimmed.clone() };
             st.paused_task_prompt = None;
-            st.working_text = "正在思考下一步…".to_string();
+            st.working_text = crate::brain::progress::Activity::Thinking.label(&st.lang).into();
             Some(SubmitMode::Spawn {
                 edit_hwnd: st.edit_hwnd,
                 input_hwnd: st.input_hwnd,
@@ -2687,7 +2686,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 progress.as_str()
             } else if st.is_working {
                 if st.working_text.is_empty() {
-                    "运行中 · 直接输入可随时纠偏…"
+                    crate::brain::progress::Activity::Thinking.label(&st.lang)
                 } else {
                     st.working_text.as_str()
                 }
@@ -3395,8 +3394,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                 }
                                 HudUiEvent::Trace { seq, step } => st.debug_history.step(seq, step),
                                 HudUiEvent::Progress { seq, text } => {
-                                    if seq == st.request_seq {
-                                        // Latest single live action only (never concatenate step chain).
+                                    if seq == st.request_seq && st.working_text != text {
+                                        // Skip repaints for repeated observations of the same phase.
                                         st.working_text = text;
                                         inv_input = Some((st.edit_hwnd, st.input_hwnd));
                                     }

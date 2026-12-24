@@ -1,6 +1,6 @@
 # BobPilot — 当前阶段与施工合同（CURRENT_STAGE）
 
-**正式版 [P30 · 0.3.0](evidence/2026-12-24-p30.md#release)** · 2026-12-24 · [GitHub Release](https://github.com/bobbik1984/bob-pilot/releases/tag/p30)。Windows x64 单 EXE，保留独立桌宠、WebView2 设置与 28 个 MCP 工具。308 项离线测试、32 组回归通过，已验证从 [P22d](evidence/2026-12-23-onboarding.md#release) 升级。后续实机验证范围见 [P30 验收](#p30-任务可靠性验收)。
+**正式版 [P30.1 · 0.3.1](evidence/2026-12-24-p30.md#release-031)** · 2026-12-24 · [GitHub Release](https://github.com/bobbik1984/bob-pilot/releases/tag/p30.1)。Windows x64 单 EXE，保留独立桌宠、WebView2 设置与 28 个 MCP 工具。309 项离线测试、32 组回归通过。P30 已验证从 [P22d](evidence/2026-12-23-onboarding.md#release) 升级。后续实机验证范围见 [P30 验收](#p30-任务可靠性验收)。
 
 <details><summary>历史候选证据与各轮验证边界</summary>
 

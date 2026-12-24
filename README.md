@@ -6,9 +6,11 @@
 
 ## 当前源码与正式版
 
-[下载 Windows x64 ZIP（含中文说明）](https://github.com/bobbik1984/bob-pilot/releases/download/p30/bob-pilot-0.3.0-windows-x64.zip) · [只下载 EXE](https://github.com/bobbik1984/bob-pilot/releases/download/p30/bob-pilot.exe) · [发布说明与文件校验](https://github.com/bobbik1984/bob-pilot/releases/tag/p30)
+[下载 Windows x64 ZIP（含中文说明）](https://github.com/bobbik1984/bob-pilot/releases/download/p30.1/bob-pilot-0.3.1-windows-x64.zip) · [只下载 EXE](https://github.com/bobbik1984/bob-pilot/releases/download/p30.1/bob-pilot.exe) · [发布说明与文件校验](https://github.com/bobbik1984/bob-pilot/releases/tag/p30.1)
 
-当前正式版 **[P30 · 0.3.0](docs/evidence/2026-12-24-p30.md#release)**。Windows x64 只需双击 `bob-pilot.exe`。首次运行自动生成基础模型目录，引导选择服务商、模型和自己的 API Key。选「稍后设置」后可以直接进入桌宠，整个小球缓慢明暗变化时，点小球即可继续设置。升级时从小球菜单正常退出旧桌宠，替换 EXE 后启动，沿用原配置。
+当前正式版 **[P30.1 · 0.3.1](docs/evidence/2026-12-24-p30.md#release-031)**。Windows x64 只需双击 `bob-pilot.exe`。首次运行自动生成基础模型目录，引导选择服务商、模型和自己的 API Key。选「稍后设置」后可以直接进入桌宠，整个小球缓慢明暗变化时，点小球即可继续设置。升级时从小球菜单正常退出旧桌宠，替换 EXE 后启动，沿用原配置。
+
+桌宠用「思考中」「查看中」「分析中」「执行中」提示进度。右键小球打开「调试历史」可以查看具体步骤。
 
 P30 在用户操作其他窗口时等待空档，再短暂借用鼠标，操作后尝试归还。动态列表会重新核对目标。查看未读消息时，打开会话可能标记已读，请确认授权范围。详见[任务核对与限制](docs/FEATURES.md#p30-任务可靠性)。
 

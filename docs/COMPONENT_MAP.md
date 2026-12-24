@@ -41,6 +41,7 @@
 | `rust/src/brain/delegate.rs` | 接收 MCP 单次文本委托，按独立版配置解析模型引用，检查授权和预算，收敛错误并记录用量 | `implemented` |
 | `rust/src/mcp.rs` | **28 工具**原生 stdio JSON-RPC 2.0 MCP Server（含 `initialize.instructions`、`connect --json`、`mcp --self-test`、`pilot_doctor` 能力矩阵、`SKILL.md` 生成与 `duration_ms` 遥测） | `implemented` |
 | `rust/src/input_guard.rs` | 在途输入计数、关闭屏障和短写逆序补偿 | `implemented` |
+| `rust/src/brain/progress.rs` | 中英文进度提示与内部工具名分离 | 0.3.1 |
 | `rust/src/brain/evidence.rs`、`rust/src/brain/unread.rs` | 有序回执、动态行定位与正文覆盖核对 | P30 |
 | `rust/src/win32_desktop/observe.rs`、`scripts/check-p29.py --p30` | 局部稳定取图、点击前复核、变更拒绝回归 | P30 |
 | `rust/src/diagnostics.rs`、`rust/src/settings_panel.rs` | 本地白名单报告与菜单入口 | P30 |

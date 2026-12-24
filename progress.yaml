@@ -1,9 +1,9 @@
 project_id: &project_id bob_pilot
 name: &project_name bob-pilot
 stage: dev
-current_phase: P30
+current_phase: P30.1
 current_candidate: null
-release_baseline: P30
+release_baseline: P30.1
 overall_percent: 99
 updated_at: "2026-12-24"
 
@@ -383,6 +383,11 @@ milestones: &milestones
 
   - id: P30
     title: "P30 正式版 0.3.0（MCP 实测，独立模型验收待补）"
+    status: done
+    evidence: docs/evidence/2026-12-24-p30.md
+
+  - id: P30.1
+    title: "正式版 0.3.1 简明双语进度提示"
     status: done
     evidence: docs/evidence/2026-12-24-p30.md
 

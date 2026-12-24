@@ -3,6 +3,7 @@
 mod readback;
 mod unread;
 mod evidence;
+pub(crate) mod progress;
 use readback::{Evidence, ReadGaps};
 use crate::safety::{ActionGate, ActionRequest, DesktopWriterLock, KillSwitch};
 use crate::state::{
@@ -2742,11 +2743,9 @@ fn run_agent_turn_inner(
                 spend_summary: spend_str(state_root),
             };
         }
-        on_progress(if turn == 0 {
-            "正在思考下一步…".to_string()
-        } else {
-            "正在读取界面并决定下一步…".to_string()
-        });
+        use progress::Activity;
+        let show = |phase: Activity| on_progress(phase.label(&prefs.lang).into());
+        show(if turn == 0 { Activity::Thinking } else { Activity::Analyzing });
 
         // Live mid-task steering: inject user corrections right into the active conversation.
         let steer_hints = drain_steer_messages(steer_queue);
@@ -2769,7 +2768,7 @@ fn run_agent_turn_inner(
             frames = Default::default();
             repeated_writes.clear();
             page.clear();
-            on_progress("已吸收你的实时提示，调整操作…".to_string());
+            show(Activity::Adjusting);
             messages.push(json!({
                 "role": "user",
                 "content": format!("[用户实时纠偏，请立刻按此调整后续操作]\n{}", steer_hints.join("\n"))
@@ -2833,7 +2832,9 @@ fn run_agent_turn_inner(
         let live = prefs.resource_mode == "live"
             && (cfg.provider=="openai" || (cfg.provider=="deepseek" && !use_responses));
         let mut response = if live {
-            transport.post_live(&cfg, &payload, &|| cancel_flag.load(Ordering::Acquire) || ks.is_triggered(), on_progress)
+            // A partial stream is not a dispatched action. Never surface transport notes.
+            transport.post_live(&cfg, &payload, &|| cancel_flag.load(Ordering::Acquire) || ks.is_triggered(),
+                &|_| show(Activity::Analyzing))
         } else {
             transport.post_chat(&cfg, &payload)
         };
@@ -2860,7 +2861,7 @@ fn run_agent_turn_inner(
                     if let Some(fb) = cfg.fallback_config() {
                         fallback_used = true;
                         cfg = fb;
-                        on_progress(format!("主模型异常，已按授权切换备用 {}…", cfg.model));
+                        show(Activity::Fallback);
                         continue;
                     }
                 }
@@ -3296,11 +3297,7 @@ fn run_agent_turn_inner(
                 continue;
             }
 
-            if fn_name==unread::REQUEST {
-                on_progress(if prefs.lang.starts_with("en") {"Confirm unread review"} else {"请确认是否打开未读会话"}.into());
-            } else if fn_name=="desktop_focus_window" {
-                on_progress(if prefs.lang.starts_with("en") {"Checking the window"} else {"正在核对目标窗口…"}.into());
-            } else {on_progress(format!("正在执行 {fn_name}…"));}
+            show(Activity::for_tool(&fn_name));
             if repeated_writes.iter().any(|(name,args)| name == &fn_name && args == &parsed_args) {
                 return AgentReply {
                     ok:false, status:"duplicate_write_blocked".into(), paused_for_user:false, checkpoint:None,
@@ -3549,7 +3546,7 @@ fn run_agent_turn_inner(
                 }
                 if asked {
                     task_started += start.elapsed();
-                    on_progress(if en {"Permission received. Checking the target."} else {"已授权，正在复核目标…"}.into());
+                    show(Activity::for_tool(&fn_name));
                     original_mode = load_prefs(state_root).control_mode;
                     #[cfg(windows)]
                     if let Some(w) = &bound {
@@ -3821,8 +3818,7 @@ fn run_agent_turn_inner(
                 unresolved.retain(|(name, args, _)| name != &fn_name || args != &parsed_args);
             }
             if read_timeout {
-                on_progress(if prefs.lang.starts_with("en") {"Window controls timed out. Checking other available views."}
-                    else {"读取控件超时，正在检查其他可用的读取方式…"}.into());
+                show(Activity::Viewing);
             }
             if failed && !read_timeout {
                 unresolved.push((fn_name.clone(), parsed_args.clone(), short_tool_reason(&tool_res)));
@@ -3832,7 +3828,7 @@ fn run_agent_turn_inner(
                         fallback_used = true;
                         cfg = fb;
                         consecutive_failures = 0;
-                        on_progress(format!("连续 2 次异常，已按授权切换备用 {}…", cfg.model));
+                        show(Activity::Fallback);
                     }
                 }
             } else {
@@ -4534,7 +4530,12 @@ mod tests {
         let mut hist = Vec::new();
         let cancel = Arc::new(AtomicBool::new(false));
         let steer = Arc::new(Mutex::new(VecDeque::new()));
-        let res = run_agent_turn(td.path(), "测试", &mut hist, &cancel, &steer, &mock, &|_| {});
+        let cues = Mutex::new(Vec::new());
+        let res = run_agent_turn(td.path(), "测试", &mut hist, &cancel, &steer, &mock,
+            &|s| cues.lock().unwrap().push(s));
+        let cues = cues.into_inner().unwrap();
+        assert!(cues.len() >= 3);
+        assert!(cues.iter().all(|s| !s.contains("nonexistent_tool")));
         assert!(!res.ok);
         assert_eq!(res.status, "incomplete_after_tool_error");
 

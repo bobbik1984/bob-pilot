@@ -243,6 +243,7 @@ fn compound_unread_request_continues_only_on_local_choice() {
             let mock = Model {
                 stage: Mutex::new(0),
             };
+            let cues = Mutex::new(Vec::new());
             let reply = run_agent_turn(
                 root,
                 query,
@@ -250,8 +251,17 @@ fn compound_unread_request_continues_only_on_local_choice() {
                 &Arc::new(AtomicBool::new(false)),
                 &Default::default(),
                 &mock,
-                &|_| {},
+                &|s| cues.lock().unwrap().push(s),
             );
+            let cues = cues.into_inner().unwrap();
+            let lang = load_prefs(root).lang;
+            let showed = |a: progress::Activity| cues.iter().any(|s| s == a.label(&lang));
+            assert!(showed(progress::Activity::Thinking));
+            assert!(showed(progress::Activity::Viewing));
+            assert!(showed(progress::Activity::Analyzing));
+            assert!(showed(progress::Activity::ReviewConsent));
+            assert_eq!(showed(progress::Activity::Acting), decision == Choice::Once);
+            assert!(cues.iter().all(|s| !s.contains('_')));
             assert_eq!(
                 OPENED.get(),
                 if decision == Choice::Once { 2 } else { 0 },

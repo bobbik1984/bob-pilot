@@ -42,7 +42,7 @@ GUIDE = """
 
 
 RELEASE_EXE = DIST / "bob-pilot.exe"
-RELEASE_ZIP = DIST / "bob-pilot-0.3.0-windows-x64.zip"
+RELEASE_ZIP = DIST / "bob-pilot-0.3.1-windows-x64.zip"
 
 
 def check_build_paths(exe):
@@ -75,7 +75,7 @@ def main():
     source, package = trial_paths()
     release = source == RELEASE_EXE
     exe = source.read_bytes()
-    title = "BobPilot  ·  Windows x64\nP30  单文件正式版 · 0.3.0" if release else "BobPilot  ·  Windows x64 试用版\n单文件试用候选版"
+    title = "BobPilot  ·  Windows x64\nP30  单文件正式版 · 0.3.1" if release else "BobPilot  ·  Windows x64 试用版\n单文件试用候选版"
     if source.name == "bob-pilot-p30-preview.exe":
         title += "\nP30 · 先退出旧桌宠。右键小球查看调试历史或导出本机脱敏诊断报告。"
     if source.name == "bob-pilot-p29-preview.exe":
