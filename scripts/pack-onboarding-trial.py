@@ -35,14 +35,19 @@ GUIDE = """
 本包不含密钥或赠送额度。保存本身不发起模型请求，测试连接和对话可能计费。
 视觉模型会收到与任务相关的屏幕画面。需要操作电脑时，选择「允许并记住」「仅本次」或「取消」。
 右键小球即可关闭自动操作。输入「教我做」可让助手提供指引。
-打开未读会话可能标记已读，请在本机确认范围。右键小球可查看调试历史或导出本地脱敏诊断。
+打开未读会话可能标记已读，请在本机确认范围。
+
+4  回看刚才的回答
+
+把鼠标移回小球，输入框和本次运行的上一轮回复会一起展开。
+右键小球选「问答历史」，可以查看以前的对话。排障和导出请打开「高级设置 → 诊断与日志」。
 本机加密保存对话 7 天、临时文字 2 小时、步骤 24 小时。诊断报告由你主动导出，请自行保管。
 初次试用建议使用虚构信息，避免发送敏感内容，遵守所在单位的数据使用规定。
 """
 
 
 RELEASE_EXE = DIST / "bob-pilot.exe"
-RELEASE_ZIP = DIST / "bob-pilot-0.3.1-windows-x64.zip"
+RELEASE_ZIP = DIST / "bob-pilot-0.3.2-windows-x64.zip"
 
 
 def check_build_paths(exe):
@@ -75,9 +80,9 @@ def main():
     source, package = trial_paths()
     release = source == RELEASE_EXE
     exe = source.read_bytes()
-    title = "BobPilot  ·  Windows x64\nP30  单文件正式版 · 0.3.1" if release else "BobPilot  ·  Windows x64 试用版\n单文件试用候选版"
+    title = "BobPilot  ·  Windows x64\nP30  单文件正式版 · 0.3.2" if release else "BobPilot  ·  Windows x64 试用版\n单文件试用候选版"
     if source.name == "bob-pilot-p30-preview.exe":
-        title += "\nP30 · 先退出旧桌宠。右键小球查看调试历史或导出本机脱敏诊断报告。"
+        title += "\nP30 · 先退出旧桌宠。"
     if source.name == "bob-pilot-p29-preview.exe":
         title += "\nP29 · 请先退出旧桌宠。右键小球，确认调试历史首行显示 P29。"
     if source.name == "bob-pilot-p28h-preview.exe":

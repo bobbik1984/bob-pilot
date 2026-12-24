@@ -348,19 +348,29 @@ impl History {
         }
         self.save();
     }
+    // Diagnostics are fetched separately. Never send chat text, failure messages,
+    // model inputs or temporary excerpts into the settings WebView.
+    pub(crate) fn diagnostics(&self) -> String {
+        let mut out = String::new();
+        let time = now();
+        for t in self.data.turns.iter().filter(|t| time.saturating_sub(t.at) < DAY).take(12) {
+            let _ = writeln!(out, "#{} · {} · {}m", t.seq, t.status, time.saturating_sub(t.at)/60);
+            for step in &t.steps {
+                let _ = writeln!(out, "  {}", step.0);
+            }
+        }
+        out
+    }
     pub(super) fn render(&self, en: bool) -> String {
         self.search(en, "")
     }
     pub(super) fn search(&self, en: bool, keyword: &str) -> String {
         let mut out = if en {
-            "History · 7 days · steps 24h · sources 2h\n/history keyword · #12 question"
+            "Q&A history · 7 days\n/history keyword · #12 question"
         } else {
-            "历史 · 对话 7 天 · 步骤 24 小时 · 资料 2 小时\n/history 关键词 · 输入 #编号 和问题追问"
+            "问答历史 · 近 7 天\n/history 关键词 · 输入 #编号 和问题追问"
         }
         .to_owned();
-        if let Some(tag) = option_env!("BOB_PILOT_PREVIEW_TAG").filter(|s| !s.is_empty()) {
-            out.insert_str(0, &format!("BobPilot · {tag}\n"));
-        }
         if self.store.error {
             out.push_str(if en {
                 "\nEncrypted storage unavailable."
@@ -378,6 +388,8 @@ impl History {
                     return n.parse::<u64>().ok() == Some(t.seq);
                 }
                 t.prompt.to_lowercase().contains(&key) || t.answer.to_lowercase().contains(&key)
+                    || (t.status == "review" && unverified_summary(&t.diagnostic)
+                        .is_some_and(|s| s.to_lowercase().contains(&key)))
             })
             .peekable();
         if hits.peek().is_none() && !key.is_empty() {
@@ -419,22 +431,40 @@ impl History {
             if !t.answer.is_empty() {
                 let _ = write!(out, "\nBob  {}", t.answer);
             }
-            if !t.diagnostic.is_empty() {
-                let _ = write!(out, "\n · {}", t.diagnostic);
-            }
-            if !t.sources.is_empty() {
-                out.push_str(if en {
-                    "\n · Temporary excerpts available"
-                } else {
-                    "\n · 可追问临时片段"
-                });
-            }
-            for step in &t.steps {
-                let _ = write!(out, "\n · {}", step.0);
+            if t.status == "review" {
+                if let Some(summary) = unverified_summary(&t.diagnostic) {
+                    let _ = write!(out, "\nBob  {summary}");
+                }
             }
         }
         out
     }
+}
+
+// Older turns store incomplete results together with technical details.
+// Only recover the explicitly labelled model response, preserving its warning.
+fn unverified_summary(text: &str) -> Option<&str> {
+    let (_, tail) = text.split_once("\n\n")?;
+    (tail.starts_with("模型补充（待核实）\n") || tail.starts_with("Model response (unverified)\n")
+        || tail.starts_with("以下内容尚未核实\n") || tail.starts_with("Unverified response\n")).then_some(tail)
+}
+
+pub(super) fn user_reply(r: &AgentReply) -> String {
+    if r.status == "incomplete_after_tool_error" && r.reply.contains("\n• ") {
+        let lead = r.reply.lines().next().unwrap_or_default();
+        return match unverified_summary(&r.reply) {
+            Some(summary) => format!("{lead}\n\n{summary}"),
+            None => lead.to_owned(),
+        };
+    }
+    if r.paused_for_user {
+        if let Some((body,code)) = r.reply.rsplit_once(" (") {
+            if matches!(code,"anchor_unavailable)"|"paused_user_busy)"|"focus_lost)"|"human_takeover)"|"capture_pending)"|"target_changed)"|"WAITING_FOR_HUMAN)") {
+                return body.to_owned();
+            }
+        }
+    }
+    r.reply.clone()
 }
 
 #[cfg(test)]
@@ -476,6 +506,31 @@ mod tests {
         reply.paused_for_user = false;
         reply.reply = "fixture-response".into();
         h.finish(id, &reply);
+    }
+    #[test]
+    fn chat_and_diagnostics_do_not_echo_each_other() {
+        let mut h = History::default();
+        answered(&mut h, 1);
+        h.begin(2, "second query", false);
+        h.step(2, Step::new("desktop_click", "not_executed"));
+        let mut r = crate::brain::handoff_reply(false);
+        r.ok = false;
+        r.paused_for_user = false;
+        r.status = "incomplete_after_tool_error".into();
+        r.reply = "Check result\n• desktop_click: blocked\n\nModel response (unverified)\nPartial answer".into();
+        h.finish(2, &r);
+        let chat = h.render(true);
+        assert!(chat.contains("fixture-response") && chat.contains("Model response (unverified)\nPartial answer"));
+        assert!(h.search(true, "Partial answer").contains("second query"));
+        assert!(!h.search(true, "blocked").contains("second query"));
+        for content in [chat, h.search(false, "#2"), user_reply(&r)] {
+            assert!(!content.contains("desktop_") && !content.contains("not_executed"));
+        }
+        let log = h.diagnostics();
+        assert!(log.contains("desktop_zoom_crop") && log.contains("desktop_click"));
+        for private in ["read messages", "fixture-response", "second query", "Partial answer", "source-A", "blocked"] {
+            assert!(!log.contains(private));
+        }
     }
     #[test]
     fn fresh_requests_do_not_inherit_incidental_history() {
@@ -526,7 +581,7 @@ mod tests {
             h.save();
             h = History::open(root);
             assert_eq!(h.len(), count);
-            assert_eq!(h.render(true).contains("desktop_zoom_crop"), steps);
+            assert_eq!(h.diagnostics().contains("desktop_zoom_crop"), steps);
             assert!(h.data.turns.iter().all(|v| v.sources.is_empty()));
             assert!(h.prepare(7, "#1 原文", false, false).is_err());
             if age < 7 * DAY {
@@ -634,7 +689,8 @@ mod tests {
             .push_str(" (anchor_unavailable)\nBearer something-private");
         h.finish(1, &reply);
         let s = h.render(false);
-        assert!(s.contains("无法核对原窗口") && s.contains("desktop_click · not_executed"));
+        assert!(s.contains("无法核对原窗口") && !s.contains("desktop_click"));
+        assert!(h.diagnostics().contains("desktop_click · not_executed"));
         for key in ["测试秘密", "fixture", "raw-", "123456", "something-private"] {
             assert!(!s.contains(key));
         }

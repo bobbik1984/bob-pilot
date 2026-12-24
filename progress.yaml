@@ -1,9 +1,9 @@
 project_id: &project_id bob_pilot
 name: &project_name bob-pilot
 stage: dev
-current_phase: P30.1
+current_phase: P30.2
 current_candidate: null
-release_baseline: P30.1
+release_baseline: P30.2
 overall_percent: 99
 updated_at: "2026-12-24"
 
@@ -388,6 +388,11 @@ milestones: &milestones
 
   - id: P30.1
     title: "正式版 0.3.1 简明双语进度提示"
+    status: done
+    evidence: docs/evidence/2026-12-24-p30.md
+
+  - id: P30.2
+    title: "正式版 0.3.2 悬停回看与问答历史"
     status: done
     evidence: docs/evidence/2026-12-24-p30.md
 

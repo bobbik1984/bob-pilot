@@ -167,6 +167,15 @@ def simulate(exe, root):
         js, socket = attach(root)
         js("el('Advanced').click()")
         wait(lambda: js("el('').hidden && !el('Open').hidden"), "manual settings")
+        if js("document.querySelector('[data-tab=diagnostics]') !== null"):
+            js("document.querySelector('[data-tab=diagnostics]').click()")
+            wait(lambda: js("document.getElementById('diagnosticSteps').textContent===uiText('noSteps')"),
+                 "empty diagnostic history not rendered")
+            assert js("document.getElementById('exportReport').getBoundingClientRect().width>0")
+            assert js("document.getElementById('verTag').textContent.includes(STATE.version)")
+            js("document.querySelector('[data-tab=models]').click()")
+            assert js("!document.getElementById('diagnosticSteps').textContent")
+            print("PASS native diagnostics tab, version, export control and leaving tab", flush=True)
         js("el('Open').click()")
         wait(lambda: js("!el('').hidden"), "manual quick setup")
         dismiss(js, socket, pid, "Skip")

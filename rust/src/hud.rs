@@ -1206,6 +1206,12 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         VoiceError { session: Arc<AtomicBool>, message: String },
     }
 
+    struct RecentReply {
+        text: String,
+        finished_at: Instant,
+        ok: bool,
+    }
+
     struct HudState {
         reopen: Option<ReopenHud>,
         standalone: bool,
@@ -1292,8 +1298,14 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         steer_queue: Arc<Mutex<VecDeque<String>>>,
         working_text: String,
         last_reply_text: String,
+        // Only a task result can be recalled on hover. Menus, notices and history
+        // reuse the reply window but never replace this session-only copy.
+        last_result: Option<RecentReply>,
+        orb_hovered: bool,
+        #[cfg(test)]
+        test_pointer: Option<POINT>,
         debug_history: debug_history::History,
-        debug_view: bool,
+        history_view: bool,
         current_prompt: String,
         selecting: Option<Arc<AtomicBool>>,
         pending_question: Option<crate::guidance::Question>,
@@ -1727,7 +1739,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
 
     // Inspecting history must not activate the login or resume buttons underneath.
     fn visible_login(st: &HudState) -> Option<LoginChoice> {
-        if st.debug_view { None } else { login_card(st) }
+        if st.history_view { None } else { login_card(st) }
     }
 
     fn login_footer(st: &HudState) -> i32 {
@@ -1750,7 +1762,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             let st = b.as_mut()?;
             if login_card(st).is_none() || st.ks.is_triggered() || st.is_recording || st.is_transcribing
                 || !st.session.choose_login(choice) { return None; }
-            st.debug_view = false;
+            st.history_view = false;
             st.last_reply_text = login::message(choice, st.lang.starts_with("en")).into();
             (st.reply_content_h, st.reply_h) = measure_reply_metrics(
                 st.reply_hwnd, st.font_ui, &st.last_reply_text, st.reply_w, st.scale);
@@ -1804,7 +1816,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             chrome_alpha: st.reply_chrome_alpha,
             quota_remaining: rem,
             quota_hovered: st.quota_hovered,
-            copy_enabled: !st.debug_view,
+            copy_enabled: !st.history_view,
             copy_hovered: st.copy_hovered,
             copied,
             close_hovered: st.reply_close_hovered,
@@ -1969,6 +1981,38 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         }
         DeleteDC(mem_dc);
         ReleaseDC(std::ptr::null_mut(), screen_dc);
+    }
+
+    // Edge-triggered so closing the card never fights the animation timer.
+    unsafe fn recall_on_hover(st: &mut HudState, over_orb: bool) -> Option<LayoutSnapshot> {
+        let entered = over_orb && !st.orb_hovered;
+        st.orb_hovered = over_orb;
+        if !entered || st.reply_visible || st.minimized || st.menu_open || st.dragging
+            || st.is_working || st.is_recording || st.is_transcribing || st.selecting.is_some()
+            || st.pending_question.is_some() || st.paused_task_prompt.is_some() || login_card(st).is_some() {
+            return None;
+        }
+        st.last_result.as_ref()?;
+        // Settings can clear the vault while the HUD is hidden.
+        st.debug_history.refresh(true);
+        if st.debug_history.last_seq() != st.request_seq || st.debug_history.len() == 0 {
+            st.last_result = None;
+            return None;
+        }
+        let body = &st.last_result.as_ref()?.text;
+        if st.last_reply_text != *body || st.history_view {
+            st.last_reply_text.clone_from(body);
+            st.reply_scroll_y = 0;
+        }
+        st.history_view = false;
+        st.reply_chrome_alpha = 0.;
+        st.reply_fade_alpha = 236.;
+        st.reply_auto_hide_secs = 5;
+        st.reply_shown_at = Some(Instant::now());
+        st.reply_visible = true;
+        (st.reply_content_h, st.reply_h) = measure_reply_metrics(
+            st.reply_hwnd, st.font_ui, &st.last_reply_text, st.reply_w, st.scale);
+        Some(compute_layout(st))
     }
 
     unsafe fn paint_reply_card_now() {
@@ -2180,6 +2224,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
     }
 
     fn stop_task(st: &mut HudState) {
+        st.last_result = None;
         st.debug_history.interrupt(st.request_seq, true);
         crate::standby::stop();
         hide_login_card(st);
@@ -2320,6 +2365,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         enum SubmitMode {
             Steered { edit_hwnd: HWND, input_hwnd: HWND },
             Spawn {
+                reply_hwnd: HWND,
                 edit_hwnd: HWND,
                 input_hwnd: HWND,
                 root: std::path::PathBuf,
@@ -2400,6 +2446,11 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 st.session.stop();
                 st.session=Default::default();
             }
+            st.last_result = None;
+            st.reply_visible = false;
+            st.reply_shown_at = None;
+            st.last_reply_text.clear();
+            st.history_view = false;
             st.request_seq=next;
             let seq = st.request_seq;
             let cancel = Arc::new(AtomicBool::new(false));
@@ -2410,6 +2461,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             st.paused_task_prompt = None;
             st.working_text = crate::brain::progress::Activity::Thinking.label(&st.lang).into();
             Some(SubmitMode::Spawn {
+                reply_hwnd: st.reply_hwnd,
                 edit_hwnd: st.edit_hwnd,
                 input_hwnd: st.input_hwnd,
                 root: st.state_root.clone(),
@@ -2433,6 +2485,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 InvalidateRect(input_hwnd, std::ptr::null(), 0);
             }
             Some(SubmitMode::Spawn {
+                reply_hwnd,
                 edit_hwnd,
                 input_hwnd,
                 root,
@@ -2447,6 +2500,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 cancel,
             }) => {
                 // Update Win32 controls strictly AFTER releasing HUD_STATE borrow_mut().
+                ShowWindow(reply_hwnd, SW_HIDE);
                 SetWindowTextW(edit_hwnd, wide("").as_ptr());
                 InvalidateRect(edit_hwnd, std::ptr::null(), 1);
                 InvalidateRect(input_hwnd, std::ptr::null(), 0);
@@ -2580,7 +2634,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             OrbState::Think
         } else if st.paused_task_prompt.is_some() {
             OrbState::Paused
-        } else if st.reply_visible && !st.debug_view && st.reply_auto_hide_secs==5 && st.reply_shown_at.is_some_and(|t|t.elapsed().as_millis()<650) {
+        } else if st.reply_visible && !st.history_view && st.last_result.as_ref()
+            .is_some_and(|r| r.ok && r.finished_at.elapsed().as_millis() < 650) {
             OrbState::Done
         } else if setup_idle(st) {
             OrbState::Setup
@@ -3099,7 +3154,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                     st.reply_visible = false;
                                     st.reply_shown_at = None;
                                     hide = Some(st.reply_hwnd);
-                                } else if !st.debug_view && pt_in_circle(x, y, copy_c) && !st.last_reply_text.is_empty() {
+                                } else if !st.history_view && pt_in_circle(x, y, copy_c) && !st.last_reply_text.is_empty() {
                                     st.copied_until = Some(Instant::now() + Duration::from_millis(1200));
                                     st.reply_shown_at = Some(Instant::now());
                                     copy = Some(st.last_reply_text.clone());
@@ -3238,7 +3293,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                         _=>unreachable!()
                                     };
                                     if !history && (st.is_working || st.pending_question.is_some() || st.paused_task_prompt.is_some()) { continue; }
-                                    st.debug_view = history;
+                                    st.history_view = history;
                                     st.last_reply_text =body.clone();
                                     st.reply_scroll_y=0;
                                     st.reply_chrome_alpha=0.0;
@@ -3276,7 +3331,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                             format!("{message} ({reason})")
                                         }
                                     };
-                                    st.debug_view = false;
+                                    st.history_view = false;
                                     st.last_reply_text = body.clone();
                                     st.reply_scroll_y = 0;
                                     st.reply_chrome_alpha = 0.0;
@@ -3374,7 +3429,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                     if st.voice_point {discard_selection(st);}
                                     if message != "cancelled" {
                                         let message = crate::voice::user_error(&st.lang, &message);
-                                        st.debug_view = false;
+                                        st.history_view = false;
                                         st.last_reply_text = message.clone();
                                         st.reply_scroll_y = 0;
                                         st.reply_chrome_alpha = 0.0;
@@ -3424,21 +3479,19 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                         reply.reply = login::message(choice, st.lang.starts_with("en")).into();
                                     }
                                     st.debug_history.finish(seq, &reply);
-                                    // Keep stable codes in diagnostic history, not in the reply card.
-                                    if reply.paused_for_user {
-                                        if let Some((body,code))=reply.reply.rsplit_once(" ("){
-                                            if matches!(code,"anchor_unavailable)"|"paused_user_busy)"|"focus_lost)"|"human_takeover)"|"capture_pending)"|"target_changed)"|"WAITING_FOR_HUMAN)") {
-                                                reply.reply=body.to_string();
-                                            }
-                                        }
-                                    }
+                                    reply.reply = debug_history::user_reply(&reply);
+                                    st.last_result = (!is_paused && !reply.reply.trim().is_empty()
+                                        && st.debug_history.last_seq() == seq)
+                                        .then(|| RecentReply {
+                                            text: reply.reply.clone(), finished_at: Instant::now(), ok: reply.ok,
+                                        });
                                     st.last_model = reply.model.clone();
-                                    st.debug_view = false;
+                                    st.history_view = false;
                                     st.last_reply_text = reply.reply.clone();
                                     st.reply_scroll_y = 0;
                                     st.reply_chrome_alpha = 0.0;
                                     st.reply_fade_alpha = 236.0;
-                                    st.reply_auto_hide_secs = if reply.ok { 5 } else { 12 };
+                                    st.reply_auto_hide_secs = if reply.ok { 10 } else { 12 };
                                     st.reply_shown_at = Some(Instant::now());
                                     st.reply_visible = true;
                                     finished = Some(ReplyFinished {
@@ -3504,6 +3557,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     if !minimized() { place_orb(None); }
                 }
                 let mut topmost_handles: Vec<HWND> = Vec::new();
+                let mut recalled = None;
                 let mut show_input_pair: Option<(HWND, HWND)> = None;
                 let mut hide_input_pair: Option<(HWND, HWND)> = None;
                 let mut input_alpha_val: Option<u8> = None;
@@ -3524,8 +3578,15 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                             }
                         }
                         if wparam == TIMER_SYNC {
-                            if st.debug_history.refresh(false) && (st.debug_view || st.debug_history.len()==0) {
-                                st.debug_view=false;
+                            let refreshed = st.debug_history.refresh(false);
+                            if st.last_result.as_ref().is_some_and(|r| {
+                                st.debug_history.last_seq() != st.request_seq || st.debug_history.len() == 0
+                                    || r.finished_at.elapsed() >= Duration::from_secs(86400)
+                            }) {
+                                st.last_result = None;
+                            }
+                            if refreshed && (st.history_view || st.debug_history.len()==0) {
+                                st.history_view=false;
                                 st.last_reply_text.clear();
                                 st.reply_visible=false;
                                 hide_reply_hwnd=Some(st.reply_hwnd);
@@ -3592,6 +3653,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                             let mut cur = POINT { x: 0, y: 0 };
                             GetCursorPos(&mut cur);
 
+                            #[cfg(test)]
+                            if let Some(point) = st.test_pointer { cur = point; }
                             // Reveal both shoulder buttons together, including the path from the orb.
                             let rel_x = (cur.x - st.orb_x) as f32;
                             let rel_y = (cur.y - st.orb_y) as f32;
@@ -3602,6 +3665,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                             let min_c = orb_minimize_button(st.stage_w, st.stage_h, st.orb_size, st.scale);
                             let over_button = pt_in_circle(rel_x,rel_y,close_c) || pt_in_circle(rel_x,rel_y,min_c);
                             let over_orb = dist_orb <= base_r * 1.18;
+                            recalled = recall_on_hover(st, over_orb && !over_button);
                             let in_corridor = st.close_btn_alpha > 0.05
                                 && rel_x >= min_c.0 - min_c.2 - 4.0
                                 && rel_x <= close_c.0 + close_c.2 + 4.0
@@ -3703,7 +3767,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                 }
                             }
 
-                            // Pure reply board: hover-only micro-controls + 5s auto-fade back to minimum state
+                            // Reply card: keep visible along the path from the orb to the input.
                             if st.reply_visible {
                                 let mut rp_rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
                                 GetWindowRect(st.reply_hwnd, &mut rp_rc);
@@ -3722,7 +3786,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                     st.reply_chrome_alpha = (st.reply_chrome_alpha - 0.16).max(0.0);
                                 }
                                 let next_quota = over_rp && st.reply_chrome_alpha > 0.15 && pt_in_circle(lx, ly, quota_c);
-                                let next_copy = !st.debug_view && over_rp && st.reply_chrome_alpha > 0.15 && pt_in_circle(lx, ly, copy_c);
+                                let next_copy = !st.history_view && over_rp && st.reply_chrome_alpha > 0.15 && pt_in_circle(lx, ly, copy_c);
                                 let next_close = over_rp && st.reply_chrome_alpha > 0.15 && pt_in_circle(lx, ly, close_c);
                                 let mut need_rep_inv = (st.reply_chrome_alpha - prev_alpha).abs() > 0.005
                                     || next_quota != st.quota_hovered
@@ -3743,7 +3807,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                 }
 
                                 // 5-second idle auto-fade
-                                let keep_alive = over_rp || over_input || focused || st.is_working || st.menu_open || login_card(st).is_some();
+                                let keep_alive = over_orb || gap_corridor || over_rp || over_input || focused || st.is_working || st.menu_open || login_card(st).is_some();
                                 if keep_alive {
                                     st.reply_shown_at = Some(Instant::now());
                                     if st.reply_fade_alpha < 236.0 {
@@ -3806,7 +3870,12 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     ShowWindow(eh, SW_HIDE);
                     ShowWindow(ih, SW_HIDE);
                 }
-                if reply_alpha_upd.is_some() || inv_reply_hwnd.is_some() {
+                if let Some(layout) = recalled {
+                    let rp = layout.reply_hwnd;
+                    apply_layout(layout);
+                    paint_reply_card_now();
+                    if !minimized() { ShowWindow(rp, SW_SHOWNOACTIVATE); }
+                } else if reply_alpha_upd.is_some() || inv_reply_hwnd.is_some() {
                     paint_reply_card_now();
                 }
                 if let Some(rh) = hide_reply_hwnd {
@@ -4100,18 +4169,9 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                 set_pref("theme", if nd { "dark" } else { "light" });
                             }
                         }
-                        PanelCommand::ExportDiagnostic | PanelCommand::DebugHistory | PanelCommand::CopyAgentConnect | PanelCommand::OpenWorkEdge => {
-                            let history = matches!(cmd, PanelCommand::DebugHistory);
-                            let body = if matches!(cmd,PanelCommand::ExportDiagnostic) {
-                                let en=HUD_STATE.with(|cell|cell.try_borrow().ok().and_then(|s|s.as_ref().map(|v|v.lang.starts_with("en"))).unwrap_or(false));
-                                match crate::diagnostics::export(&root) {
-                                    Ok(path)=>{
-                                        let _=std::process::Command::new("explorer.exe").arg(path.parent().unwrap()).spawn();
-                                        if en {"Saved local diagnostic report. No chat or images."}else{"诊断报告已保存至本机，不含对话或截图。"}.to_string()
-                                    },
-                                    Err(_)=>if en {"Could not save the report."}else{"诊断报告保存失败，请检查目录权限。"}.to_string()
-                                }
-                            } else if history {
+                        PanelCommand::ChatHistory | PanelCommand::CopyAgentConnect | PanelCommand::OpenWorkEdge => {
+                            let history = matches!(cmd, PanelCommand::ChatHistory);
+                            let body = if history {
                                 let Some(text) = HUD_STATE.with(|cell| {
                                     let mut b = cell.try_borrow_mut().ok()?;
                                     let st = b.as_mut()?;
@@ -4134,7 +4194,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                             let info = HUD_STATE.with(|cell| {
                                 let mut b = cell.try_borrow_mut().ok()?;
                                 let st = b.as_mut()?;
-                                st.debug_view = history;
+                                st.history_view = history;
                                 st.login_press = None;
                                 st.last_reply_text = body.clone();
                                 st.reply_scroll_y = 0;
@@ -4174,7 +4234,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                     return None;
                                 }
                                 st.debug_history=debug_history::History::open(&root);
-                                st.debug_view = false;
+                                st.last_result = None;
+                                st.history_view = false;
                                 st.last_reply_text.clear();
                                 st.paused_task_prompt = None;
                                 st.reply_visible = false;
@@ -4487,8 +4548,12 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             steer_queue: Arc::new(Mutex::new(VecDeque::new())),
             working_text: String::new(),
             last_reply_text: String::new(),
+            last_result: None,
+            orb_hovered: false,
+            #[cfg(test)]
+            test_pointer: None,
             debug_history: init_history,
-            debug_view: false,
+            history_view: false,
             current_prompt: String::new(),
             selecting: None, pending_question: None, answering: false,
             session: Default::default(),
@@ -4559,23 +4624,73 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 q.push_back(HudUiEvent::Finished {seq, reply, exchange: Default::default()});
             });
             SendMessageW(orb_hwnd, WM_HUD_EVENT, 0, 0);
-            command(PanelCommand::DebugHistory);
+            command(PanelCommand::ChatHistory);
             assert_ne!(IsWindowVisible(reply_hwnd), 0);
-            SendMessageW(reply_hwnd, WM_MOUSEWHEEL, ((-120i16 as u16) as usize)<<16, 0);
             HUD_STATE.with(|c| {
-                let b = c.borrow();
-                let st = b.as_ref().unwrap();
-                assert!(st.debug_view && st.reply_scroll_y > 0);
+                let mut b = c.borrow_mut();
+                let st = b.as_mut().unwrap();
+                assert!(st.history_view && st.last_result.is_none());
                 assert!(st.last_reply_text.contains("fixture-query"));
-                assert!(st.last_reply_text.contains("anchor_unavailable"));
-                assert!(st.last_reply_text.contains("desktop_list_windows · ok"));
+                assert!(!st.last_reply_text.contains("anchor_unavailable"));
+                assert!(!st.last_reply_text.contains("desktop_list_windows"));
                 let persisted = debug_history::History::open(&st.state_root);
-                assert_eq!(persisted.len(),1);
-                assert!(persisted.render(true).contains("fixture-query"));
+                let log = persisted.diagnostics();
+                assert!(log.contains("anchor_unavailable") && log.contains("desktop_list_windows · ok"));
+                assert!(!log.contains("fixture-query"));
+                st.request_seq += 1;
+                let seq = st.request_seq;
+                st.debug_history.begin(seq, "fixture-next", false);
+                let mut reply = crate::brain::handoff_reply(false);
+                reply.ok = true;
+                reply.paused_for_user = false;
+                reply.status = "ok".into();
+                reply.reply = "fixture-answer\n".repeat(45);
+                st.event_queue.lock().unwrap().push_back(HudUiEvent::Finished {seq, reply, exchange: Default::default()});
+            });
+            SendMessageW(orb_hwnd, WM_HUD_EVENT, 0, 0);
+            let tick = |hover: bool, expire: bool| {
+                HUD_STATE.with(|c| {
+                    let mut b = c.borrow_mut();
+                    let st = b.as_mut().unwrap();
+                    let (x,y) = orb_center(st.stage_w,st.stage_h,st.orb_size);
+                    st.test_pointer = Some(if hover {
+                        POINT {x:st.orb_x+x as i32,y:st.orb_y+y as i32}
+                    } else { POINT {x:st.orb_x-4096,y:st.orb_y-4096} });
+                    if expire {
+                        st.reply_shown_at = Some(Instant::now()-Duration::from_secs(120));
+                        st.reply_fade_alpha = 1.;
+                    }
+                });
+                SendMessageW(orb_hwnd, WM_TIMER, TIMER_ANIM, 0);
+            };
+            tick(false,true);
+            assert_eq!(IsWindowVisible(reply_hwnd),0);
+            let before = windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow();
+            tick(true,false);
+            assert_ne!(IsWindowVisible(input_hwnd),0);
+            assert_ne!(IsWindowVisible(reply_hwnd),0);
+            assert_eq!(before, windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow());
+            tick(true,true);
+            assert_ne!(IsWindowVisible(reply_hwnd),0);
+            SendMessageW(reply_hwnd, WM_MOUSEWHEEL, ((-120i16 as u16) as usize)<<16, 0);
+            HUD_STATE.with(|c| assert!(c.borrow().as_ref().unwrap().reply_scroll_y > 0));
+            SendMessageW(edit_hwnd, WM_KEYDOWN, 0x1B, 0);
+            tick(true,false);
+            assert_eq!(IsWindowVisible(reply_hwnd),0);
+            command(PanelCommand::ChatHistory);
+            tick(false,true);
+            tick(true,false);
+            HUD_STATE.with(|c| {
+                let b=c.borrow();
+                let st=b.as_ref().unwrap();
+                assert!(st.reply_visible && !st.history_view);
+                assert_eq!(st.last_reply_text, "fixture-answer\n".repeat(45));
             });
             command(PanelCommand::ClearHistory);
+            tick(false,false);
+            tick(true,false);
             assert_eq!(IsWindowVisible(reply_hwnd), 0);
-            command(PanelCommand::DebugHistory);
+            command(PanelCommand::ChatHistory);
             HUD_STATE.with(|c| assert!(!c.borrow().as_ref().unwrap().last_reply_text.contains("fixture-query")));
         }
         #[cfg(test)]
@@ -4765,7 +4880,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
 fn hud_session_history() {
     assert!(std::env::var_os("BP_TEST_HISTORY").is_some());
     let tmp = tempfile::tempdir().unwrap();
-    crate::state::save_prefs_patch(tmp.path(),serde_json::json!({"mouse_only":true,"pin_input":true}).as_object().unwrap()).unwrap();
+    crate::state::save_prefs_patch(tmp.path(),serde_json::json!({"mouse_only":true,"pin_input":false}).as_object().unwrap()).unwrap();
     run_hud(tmp.path().to_path_buf(),Some(400)).unwrap();
 }
 

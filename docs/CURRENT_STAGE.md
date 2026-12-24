@@ -1,6 +1,8 @@
 # BobPilot — 当前阶段与施工合同（CURRENT_STAGE）
 
-**正式版 [P30.1 · 0.3.1](evidence/2026-12-24-p30.md#release-031)** · 2026-12-24 · [GitHub Release](https://github.com/bobbik1984/bob-pilot/releases/tag/p30.1)。Windows x64 单 EXE，保留独立桌宠、WebView2 设置与 28 个 MCP 工具。309 项离线测试、32 组回归通过。P30 已验证从 [P22d](evidence/2026-12-23-onboarding.md#release) 升级。后续实机验证范围见 [P30 验收](#p30-任务可靠性验收)。
+**正式版 [P30.2 · 0.3.2](evidence/2026-12-24-p30.md#release-032)** · 2026-12-24 · [GitHub Release](https://github.com/bobbik1984/bob-pilot/releases/tag/p30.2)。Windows x64 单 EXE，保留独立桌宠、WebView2 设置与 28 个 MCP 工具。310 项离线测试、32 组回归通过。P30 已验证从 [P22d](evidence/2026-12-23-onboarding.md#release) 升级。后续实机验证范围见 [P30 验收](#p30-任务可靠性验收)。
+
+[桌宠回复回看](FEATURES.md#桌宠回复回看)。悬停展开输入框与上一轮结果。右键小球打开「问答历史」，排障与导出移至「高级设置 → 诊断与日志」。[模拟窗口及成品验证](evidence/2026-12-24-p30.md#release-032)。
 
 <details><summary>历史候选证据与各轮验证边界</summary>
 

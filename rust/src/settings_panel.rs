@@ -17,8 +17,7 @@ pub enum PanelCommand {
     ToggleTheme,
     CopyAgentConnect,
     OpenWorkEdge,
-    DebugHistory,
-    ExportDiagnostic,
+    ChatHistory,
     ClearHistory,
     ToggleKillSwitch,
     Quit,
@@ -145,7 +144,6 @@ pub struct MenuLayout {
     pub row_point: PanelRect,
     pub row_region: PanelRect,
     pub row_advanced: PanelRect,
-    pub row_export: PanelRect,
     pub row_edge: PanelRect,
     pub row_copy: PanelRect,
     pub row_clear: PanelRect,
@@ -210,8 +208,7 @@ fn compute_menu_layout(scale: f32, paused_task_present: bool, trim: i32) -> Menu
     let row_motion = PanelRect::new(pad,y,half,row_h);
     let row_watch = PanelRect::new(pad + inner_w - half,y,half,row_h);
     y = row_watch.bottom()+s(1.0);
-    let row_edge = PanelRect::new(pad, y, half, row_h);
-    let row_export = PanelRect::new(pad + inner_w - half,y,half,row_h);
+    let row_edge = PanelRect::new(pad, y, inner_w, row_h);
     y = row_edge.bottom() + s(1.0);
     let row_copy = PanelRect::new(pad, y, half, row_h);
     let row_clear = PanelRect::new(pad + inner_w - half, y, half, row_h);
@@ -241,7 +238,6 @@ fn compute_menu_layout(scale: f32, paused_task_present: bool, trim: i32) -> Menu
         div2_y,
         row_point, row_region,row_motion,row_watch,
         row_advanced,
-        row_export,
         row_edge,
         row_copy,
         row_clear,
@@ -264,7 +260,6 @@ pub fn hover_zone_id(layout: &MenuLayout, px: i32, py: i32) -> u16 {
     if layout.row_point.contains(px, py) { return 44; }
     if layout.row_region.contains(px, py) { return 45; }
     if layout.row_advanced.contains(px, py) { return 40; }
-    if layout.row_export.contains(px,py) {return 49;}
     if layout.row_edge.contains(px, py) { return 41; }
     if layout.row_copy.contains(px, py) { return 42; }
     if layout.row_clear.contains(px, py) { return 43; }
@@ -446,7 +441,7 @@ pub fn render_menu_bgra(buf: &mut [u8], layout: &MenuLayout, st: &MenuRenderStat
         if adv_hov { pal.accent } else { pal.accent_soft },
         1.0,
     );
-    for rect in [layout.row_minimize,layout.row_history,layout.row_point,layout.row_region,layout.row_motion,layout.row_watch,layout.row_export,layout.row_edge, layout.row_copy, layout.row_clear] {
+    for rect in [layout.row_minimize,layout.row_history,layout.row_point,layout.row_region,layout.row_motion,layout.row_watch,layout.row_edge, layout.row_copy, layout.row_clear] {
         if rect.contains(st.hover_x, st.hover_y) {
             fill_round_rect_bgra(buf, bw, bh, rect, r_sm, pal.surface2, 1.0);
         }
@@ -544,8 +539,8 @@ mod win32_menu {
                         (MENU_TEXT, 400, "允许自动操作电脑", l.toggle_control.w - px(54.0)),
                         (MENU_TEXT, 400, "Allow automatic control", l.toggle_control.w - px(54.0)),
                         (MENU_TEXT, 400, "工作浏览器", l.row_edge.w - px(16.0)),
-                        (MENU_TEXT, 400, "Debug history", l.row_history.w - px(16.0)),
-                        (MENU_TEXT, 400, "调试历史", l.row_history.w - px(16.0)),
+                        (MENU_TEXT, 400, "Q&A history", l.row_history.w - px(16.0)),
+                        (MENU_TEXT, 400, "问答历史", l.row_history.w - px(16.0)),
                         (MENU_TEXT, 400, "Ask at point", l.row_point.w - px(16.0)),
                         (MENU_TEXT, 400, "Read sticker", l.row_motion.w - px(16.0)),
                         (MENU_TEXT, 400, "复制接入配置", l.row_copy.w - px(16.0)),
@@ -679,8 +674,7 @@ mod win32_menu {
                         close_panel();
                     }
                     30 => { emit(PanelCommand::TogglePinInput); close_panel(); }
-                    49 => { emit(PanelCommand::ExportDiagnostic); close_panel(); }
-                    48 => { emit(PanelCommand::DebugHistory); close_panel(); }
+                    48 => { emit(PanelCommand::ChatHistory); close_panel(); }
                     31 => { emit(PanelCommand::Minimize); close_panel(); }
                     32 => { emit(PanelCommand::ToggleTheme); close_panel(); }
                     41 => { emit(PanelCommand::OpenWorkEdge); close_panel(); }
@@ -793,13 +787,12 @@ mod win32_menu {
 
                         for (r, lbl) in [
                             (m.layout.row_minimize, if m.english { "Minimize" } else { "最小化" }),
-                            (m.layout.row_history, if m.english { "Debug history" } else { "调试历史" }),
+                            (m.layout.row_history, if m.english { "Q&A history" } else { "问答历史" }),
                             (m.layout.row_point, if m.english { "Ask at point" } else { "指向提问" }),
                             (m.layout.row_region, if m.english { "Ask region" } else { "框选提问" }),
                             (m.layout.row_motion, if m.english {"Read sticker"} else {"框选表情"}),
                             (m.layout.row_watch, match (m.english,crate::standby::active()){
                                 (true,true)=>"● Standby…",(false,true)=>"● 待命管理…",(true,false)=>"Standby…",_=>"待命…"}),
-                            (m.layout.row_export, if m.english {"Export report"}else{"导出诊断"}),
                             (m.layout.row_edge, if m.english {"Work browser"}else{"工作浏览器"}),
                             (m.layout.row_copy, if m.english {"Copy MCP"}else{"复制接入配置"}),
                             (m.layout.row_clear, if m.english {"Clear chat"}else{"清空对话"}),

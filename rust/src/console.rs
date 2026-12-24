@@ -1014,6 +1014,22 @@ fn handle_connection(stream: &mut TcpStream, state_root: &Path, port: u16, token
                 Err(e) => write_json(stream, 400, &json!({ "ok": false, "error": e })),
             }
         }
+        #[cfg(windows)]
+        ("GET", "/api/diagnostics/history") => {
+            let history = crate::hud::debug_history::History::open(state_root);
+            write_json(stream, 200, &json!({"steps": history.diagnostics(),
+                "candidate": option_env!("BOB_PILOT_PREVIEW_TAG")}));
+        }
+        ("POST", "/api/diagnostics/export") => match crate::diagnostics::export(state_root) {
+            Ok(path) => {
+                #[cfg(windows)]
+                if let Some(dir) = path.parent() {
+                    let _ = std::process::Command::new("explorer.exe").arg(dir).spawn();
+                }
+                write_json(stream, 200, &json!({"ok":true,"file":path.file_name().and_then(|s| s.to_str())}));
+            }
+            Err(_) => write_json(stream, 500, &json!({"error":"export_failed"})),
+        },
         ("POST", "/api/chat/clear") => match clear_recent_chat(state_root) {
             Ok(()) => write_json(stream, 200, &json!({ "ok": true, "chat_turns": 0 })),
             Err(e) => write_json(stream, 400, &json!({ "ok": false, "error": e })),
@@ -1081,6 +1097,17 @@ mod tests {
             let _ = s.read_to_string(&mut out);
             out
         };
+
+        for (method, action) in [("GET","history"), ("POST","export")] {
+            let req = format!("{method} /api/diagnostics/{action} HTTP/1.1\r\nHost: {addr}\r\nContent-Length: 0\r\n");
+            assert!(send_raw(&format!("{req}\r\n")).starts_with("HTTP/1.1 401"));
+            #[cfg(windows)]
+            if action == "history" {
+                let result = send_raw(&format!("{req}X-BobPilot-Token: {}\r\n\r\n", handle.token));
+                assert!(result.starts_with("HTTP/1.1 200") && result.contains("\"steps\":\"\""));
+            }
+        }
+        assert!(!td.path().join("diagnostics").exists());
 
         // Bad Host -> 403
         let r_host = send_raw(&format!("GET /api/state HTTP/1.1\r\nHost: evil.com\r\nX-BobPilot-Token: {}\r\n\r\n", handle.token));

@@ -33,7 +33,7 @@ $groups = [ordered]@{
     '26-review-and-setup' = @('hud::debug_history::tests::partial_reads_expire_without_upgrading_to_success','hud::tests::unconfigured_orb_breathes_in_all_quadrants_without_motion','brain::tests::review_click_scope_and_tutor_arguments_are_separate')
     '25-encrypted-history' = @('hud::debug_history::tests::encrypted_restart_and_independent_expiry','hud::debug_history::tests::clear_wins_inflight_and_corruption_is_not_overwritten','hud::debug_history::tests::refuses_unscoped_and_sensitive_material','brain::tests::historical_questions_are_tool_free_and_provider_bound')
     '24-focus-preflight' = @('hitl::tests::preflight_pause_can_resume_only_the_same_unstarted_visit','hitl::tests::focus_yield_keeps_existing_business_anchor_and_locks')
-    '23-session-history' = @('hud::debug_history::tests::session_only_bounded_newest_first_and_no_stale_completion','hud::debug_history::tests::masks_credentials_and_never_accepts_untrusted_steps','brain::tests::unread_overview_guides_list_first_with_no_injected_history')
+    '23-session-history' = @('hud::debug_history::tests::chat_and_diagnostics_do_not_echo_each_other','hud::debug_history::tests::session_only_bounded_newest_first_and_no_stale_completion','hud::debug_history::tests::masks_credentials_and_never_accepts_untrusted_steps','brain::tests::unread_overview_guides_list_first_with_no_injected_history')
 }
 $build = & cargo test --manifest-path $manifest --offline --no-run --message-format=json
 if ($LASTEXITCODE -ne 0) { throw 'Offline test compilation failed.' }

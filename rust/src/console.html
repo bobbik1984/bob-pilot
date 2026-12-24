@@ -220,13 +220,14 @@ tr:hover td { background: var(--bg-secondary); }
     <span class="brand-dot"></span>
     <div>
       <div class="brand-title">BobPilot</div>
-      <div class="brand-sub" id="verTag">v0.3.1 · 高级设置</div>
+      <div class="brand-sub" id="verTag">v0.3.2 · 高级设置</div>
     </div>
   </div>
   <button class="nav-item active" data-tab="models">模型设置</button>
   <button class="nav-item" data-tab="safety">安全与权限</button>
   <button class="nav-item" data-tab="rules">习惯与记忆</button>
   <button class="nav-item" data-tab="telemetry">用量与连接</button>
+  <button class="nav-item" data-tab="diagnostics" data-label="diagnostics"></button>
   <div class="sidebar-foot">
     <div>本地运行 · 密钥仅存本机</div>
     <div style="margin-top:8px"><button class="btn sm" id="themeToggleBtn">切换深浅外观</button></div>
@@ -422,6 +423,19 @@ tr:hover td { background: var(--bg-secondary); }
     </div>
   </section>
 
+  <section class="tab-pane" id="tab-diagnostics">
+    <div class="page-head">
+      <div><h1 data-label="diagnostics"></h1><p data-label="debugNote"></p></div>
+      <button class="btn sm" id="exportReport" data-label="exportReport"></button>
+    </div>
+    <div class="card">
+      <div class="card-title"><span data-label="debugHistory"></span>
+        <button class="btn sm" id="reloadSteps" data-label="reloadSteps"></button>
+      </div>
+      <pre class="pre-box" id="diagnosticSteps"></pre>
+    </div>
+  </section>
+
   <!-- TAB 4: Telemetry & MCP -->
   <section class="tab-pane" id="tab-telemetry">
     <div class="page-head"><div><h1>用量与连接</h1><p>查看本月估算花费、连接其他 AI 助手与最近操作记录</p></div></div>
@@ -482,8 +496,8 @@ async function api(path, method = "GET", body = null) {
 }
 
 const labels = {
-  zh: {autoControl:"允许自动操作电脑",safety:"重要操作仍需单独确认，使用鼠标或键盘时会礼让。",controlNote:"开启后可切窗、点击和输入。关闭后，桌宠需要操作时会先询问。想自己操作时，可以直接说「教我做」。",refresh:"刷新目录",busy:"正在刷新…",updated:"目录已更新",failed:"刷新失败，已保留可用目录",disabled:"未订阅 · 内置目录",unavailable:"订阅不可用 · 内置目录",fresh:"订阅缓存有效",stale:"使用上次缓存",local:"本地文件优先",schema:"格式",published:"更新",fetched:"同步",direct:"原厂直连",gateway:"转接",unverified:"视觉待核实",visionUnknown:"此线路的图像输入能力尚未核实，默认不发送截图。",visionOff:"截图已关闭",textOnly:"仅文字",visionOn:"可看屏幕",unknown:"未核实思考参数，仅使用厂商默认。",fixed:"此模型不支持调整思考强度。",defaultLevel:"厂商默认",levels:"只显示当前模型支持的档位。", region:"切换国内 / 国际端点", resave:"请选择与密钥匹配的端点并保存。", missing:"当前端点未配置密钥。",saved:"已保存端点和凭据设置。",custom:"自定义模型按服务端默认设置。"},
-  en: {autoControl:"Allow automatic computer control",safety:"Sensitive actions still require confirmation. Your mouse and keyboard take priority.",controlNote:"Allow switching windows, clicking and typing. When off, BobPilot asks first. Say “show me how” for guidance.",refresh:"Refresh catalog",busy:"Refreshing…",updated:"Catalog updated",failed:"Refresh failed. Kept available catalog.",disabled:"No subscription · Built-in",unavailable:"Subscription unavailable · Built-in",fresh:"Subscription cache current",stale:"Using last cache",local:"Local file first",schema:"Schema",published:"Updated",fetched:"Synced",direct:"Direct",gateway:"Gateway",unverified:"Vision unverified",visionUnknown:"Image input is unverified. Screenshots are off by default.",visionOff:"Screenshots off",textOnly:"Text only",visionOn:"Image input",unknown:"Unverified controls. Using provider defaults.",fixed:"No adjustable reasoning control.",defaultLevel:"Provider default",levels:"Only supported levels are shown.", region:"Switch CN / global", resave:"Choose the endpoint for this key and save.", missing:"No key for this endpoint.",saved:"Endpoint and credential preferences saved.",custom:"Custom deployments use the service default."}
+  zh: {diagnostics:"诊断与日志",debugNote:"最近 24 小时的任务编号和操作状态。导出报告不含对话或截图。",debugHistory:"调试历史",exportReport:"导出诊断",reloadSteps:"刷新",noSteps:"暂无调试记录",debugError:"操作失败，请稍后重试",exported:"诊断报告已保存至本机",autoControl:"允许自动操作电脑",safety:"重要操作仍需单独确认，使用鼠标或键盘时会礼让。",controlNote:"开启后可切窗、点击和输入。关闭后，桌宠需要操作时会先询问。想自己操作时，可以直接说「教我做」。",refresh:"刷新目录",busy:"正在刷新…",updated:"目录已更新",failed:"刷新失败，已保留可用目录",disabled:"未订阅 · 内置目录",unavailable:"订阅不可用 · 内置目录",fresh:"订阅缓存有效",stale:"使用上次缓存",local:"本地文件优先",schema:"格式",published:"更新",fetched:"同步",direct:"原厂直连",gateway:"转接",unverified:"视觉待核实",visionUnknown:"此线路的图像输入能力尚未核实，默认不发送截图。",visionOff:"截图已关闭",textOnly:"仅文字",visionOn:"可看屏幕",unknown:"未核实思考参数，仅使用厂商默认。",fixed:"此模型不支持调整思考强度。",defaultLevel:"厂商默认",levels:"只显示当前模型支持的档位。", region:"切换国内 / 国际端点", resave:"请选择与密钥匹配的端点并保存。", missing:"当前端点未配置密钥。",saved:"已保存端点和凭据设置。",custom:"自定义模型按服务端默认设置。"},
+  en: {diagnostics:"Diagnostics",debugNote:"Task IDs and steps from the past 24 hours. Reports exclude chats and screenshots.",debugHistory:"Debug history",exportReport:"Export report",reloadSteps:"Refresh",noSteps:"No recent steps",debugError:"Could not complete this action. Try again later.",exported:"Report saved locally",autoControl:"Allow automatic computer control",safety:"Sensitive actions still require confirmation. Your mouse and keyboard take priority.",controlNote:"Allow switching windows, clicking and typing. When off, BobPilot asks first. Say “show me how” for guidance.",refresh:"Refresh catalog",busy:"Refreshing…",updated:"Catalog updated",failed:"Refresh failed. Kept available catalog.",disabled:"No subscription · Built-in",unavailable:"Subscription unavailable · Built-in",fresh:"Subscription cache current",stale:"Using last cache",local:"Local file first",schema:"Schema",published:"Updated",fetched:"Synced",direct:"Direct",gateway:"Gateway",unverified:"Vision unverified",visionUnknown:"Image input is unverified. Screenshots are off by default.",visionOff:"Screenshots off",textOnly:"Text only",visionOn:"Image input",unknown:"Unverified controls. Using provider defaults.",fixed:"No adjustable reasoning control.",defaultLevel:"Provider default",levels:"Only supported levels are shown.", region:"Switch CN / global", resave:"Choose the endpoint for this key and save.", missing:"No key for this endpoint.",saved:"Endpoint and credential preferences saved.",custom:"Custom deployments use the service default."}
 };
 const uiText = key => labels[STATE?.prefs?.lang?.startsWith("en") ? "en" : "zh"][key];
 let probeSerial = 0;
@@ -505,8 +519,9 @@ function renderAll() {
   if (!STATE) return;
   const theme = STATE.prefs?.theme === "light" ? "light" : "dark";
   document.documentElement.setAttribute("data-theme", theme);
-  document.getElementById("verTag").textContent = "v" + (STATE.version || "0.3.1") + " · 高级设置";
+  document.getElementById("verTag").textContent = "v" + (STATE.version || "0.3.2") + " · 高级设置";
   setupGuide.sync(STATE);
+  document.querySelectorAll("[data-label]").forEach(el => el.textContent = uiText(el.dataset.label));
 
   clearProbe();
   const b = STATE.brain;
@@ -920,12 +935,37 @@ async function refresh() {
   } catch (e) { if (!setupGuide.failed()) toast("加载失败: " + e.message); }
 }
 
+const stepBox = document.getElementById("diagnosticSteps");
+let stepsRequest = 0;
+async function reloadSteps() {
+  const id = ++stepsRequest;
+  stepBox.textContent = "";
+  try {
+    const {candidate, steps} = await api("/api/diagnostics/history");
+    if (id === stepsRequest) stepBox.textContent = (candidate ? candidate + "\n" : "") + (steps || uiText("noSteps"));
+  } catch {
+    if (id === stepsRequest) stepBox.textContent = uiText("debugError");
+  }
+}
+document.getElementById("reloadSteps").onclick = reloadSteps;
+document.getElementById("exportReport").onclick = async e => {
+  const button = e.currentTarget;
+  button.disabled = true;
+  try {
+    await api("/api/diagnostics/export", "POST", {});
+    toast(uiText("exported"));
+  } catch { toast(uiText("debugError")); }
+  finally { button.disabled = false; }
+};
+
 // Nav tabs
 document.querySelectorAll(".nav-item").forEach(btn => {
   btn.onclick = () => {
     document.querySelectorAll(".nav-item").forEach(x => x.classList.remove("active"));
     document.querySelectorAll(".tab-pane").forEach(x => x.classList.remove("active"));
     btn.classList.add("active");
+    if (btn.dataset.tab === "diagnostics") reloadSteps();
+    else { ++stepsRequest; stepBox.textContent = ""; }
     document.getElementById("tab-" + btn.dataset.tab).classList.add("active");
   };
 });
