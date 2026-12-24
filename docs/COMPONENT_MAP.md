@@ -7,6 +7,7 @@
 | 路径 | 职责 | 当前状态 |
 |---|---|---|
 | `rust/src/message.rs`、`guidance/native.rs`、`brain/delegate.rs` | 消息裁切提示、局部关键帧、表情标注与按需问答 | P25 候选 |
+| `rust/src/hud/history_card.rs`、`hud/debug_history.rs`、`hud/debug_history/vault.rs`、`hud.rs` | 单轮翻页、本机日历时间、索引检索、重启回看与完整回答加密 | P31 · 0.3.3 |
 | `rust/src/hud/debug_history.rs`、`hud/debug_history/vault.rs`、`recall.rs`、`hud.rs`、`brain.rs`、`console.rs` | 本机加密记录、悬停回看、问答检索与只读追问、独立的诊断视图 | 0.3.2 |
 | `rust/src/standby/im.rs`、`rust/src/standby/im/cng.rs`、`rust/src/standby/im/desktop.rs`、`rust/src/agent/im.md` | IM 来源与权限、组织签名验证、桌宠配对、本机投递及内嵌接入说明 | P27 候选 |
 | `rust/src/standby.rs`、`standby/menu.rs`、`hud.rs`、`settings_panel.rs` | 会话观察、数字识别、原生启动和管理、待命通知 | P26 候选 |

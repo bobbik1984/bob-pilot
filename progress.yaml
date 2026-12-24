@@ -1,9 +1,9 @@
 project_id: &project_id bob_pilot
 name: &project_name bob-pilot
 stage: dev
-current_phase: P30.2
+current_phase: P31
 current_candidate: null
-release_baseline: P30.2
+release_baseline: P31
 overall_percent: 99
 updated_at: "2026-12-24"
 
@@ -395,6 +395,11 @@ milestones: &milestones
     title: "正式版 0.3.2 悬停回看与问答历史"
     status: done
     evidence: docs/evidence/2026-12-24-p30.md
+
+  - id: P31
+    title: "正式版 0.3.3 重启回看、问答卡片与加密全文"
+    status: done
+    evidence: docs/evidence/2026-12-24-p31.md
 
 # 复用现有字段，供 project_aligner 和通用看板读取。
 project: {id: *project_id, name: *project_name}

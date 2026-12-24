@@ -108,6 +108,8 @@ fn voice_session_current(
 
 #[cfg(windows)]
 pub(crate) mod debug_history;
+#[cfg(windows)]
+mod history_card;
 mod login;
 
 fn is_stop_phrase(text: &str) -> bool {
@@ -1195,6 +1197,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
     enum HudUiEvent {
         LocalNotice(String),
         HistoryView(String),
+        Browse(String),
         PointReady { token: Arc<AtomicBool>, result: Result<crate::guidance::Question, &'static str> },
         Trace { seq: u64, step: debug_history::Step },
         Progress { seq: u64, text: String },
@@ -1306,6 +1309,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         test_pointer: Option<POINT>,
         debug_history: debug_history::History,
         history_view: bool,
+        card: Option<history_card::Card>,
+        font_question: HFONT,
         current_prompt: String,
         selecting: Option<Arc<AtomicBool>>,
         pending_question: Option<crate::guidance::Question>,
@@ -1401,6 +1406,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     return None;
                 }
                 fonts = Some((st.font_ui, st.font_small, ui, st.edit_hwnd));
+                DeleteObject(st.font_question);
+                st.font_question = hud_font(16., scale, 600);
                 st.font_ui = ui;
                 st.font_small = small;
                 st.scale = scale;
@@ -1413,6 +1420,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 (st.reply_content_h, st.reply_h) =
                     measure_reply_metrics(st.reply_hwnd, ui, &st.last_reply_text, st.reply_w, scale);
                 st.reply_h += login_footer(st);
+                measure_card(st);
                 st.reply_scroll_y = 0;
             }
             st.display = area;
@@ -1762,6 +1770,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             let st = b.as_mut()?;
             if login_card(st).is_none() || st.ks.is_triggered() || st.is_recording || st.is_transcribing
                 || !st.session.choose_login(choice) { return None; }
+            st.card = None;
             st.history_view = false;
             st.last_reply_text = login::message(choice, st.lang.starts_with("en")).into();
             (st.reply_content_h, st.reply_h) = measure_reply_metrics(
@@ -1788,7 +1797,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         let s = st.scale.max(0.8);
         let pad_x = (16.0 * s).round() as i32;
         let (pad_top, pad_bot) = reply_padding(s);
-        let pad_bot = pad_bot + login_footer(st);
+        let pad_bot = pad_bot + login_footer(st) + card_inset(st);
         let view_h = (h as i32 - pad_top - pad_bot).max(16);
         let max_scroll = (st.reply_content_h - view_h).max(0);
         let show_thumb = max_scroll > 2;
@@ -1816,7 +1825,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             chrome_alpha: st.reply_chrome_alpha,
             quota_remaining: rem,
             quota_hovered: st.quota_hovered,
-            copy_enabled: !st.history_view,
+            copy_enabled: can_copy(st),
             copy_hovered: st.copy_hovered,
             copied,
             close_hovered: st.reply_close_hovered,
@@ -1856,24 +1865,30 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             let old = SelectObject(mem_dc, hbm);
             std::ptr::copy_nonoverlapping(buf.as_ptr(), bits as *mut u8, buf.len());
 
-            // Draw pure answer text clipped cleanly to viewport
-            let saved = SaveDC(mem_dc);
-            IntersectClipRect(mem_dc, pad_x, pad_top, w as i32 - pad_x, h as i32 - pad_bot);
-            let old_font = SelectObject(mem_dc, st.font_ui);
-            SetBkMode(mem_dc, TRANSPARENT as i32);
-            SetTextColor(mem_dc, if p.dark_mode { rgb(238, 243, 252) } else { rgb(18, 24, 38) });
-            let normalized = st.last_reply_text.replace("\r\n", "\n").replace('\n', "\r\n");
-            let mut tw = wide(&normalized);
-            let tl = tw.len().saturating_sub(1) as i32;
-            let mut tr = RECT {
-                left: pad_x,
-                top: pad_top - st.reply_scroll_y,
-                right: w as i32 - pad_x - (4.0 * s).round() as i32,
-                bottom: h as i32 - pad_bot + st.reply_scroll_y + 4096,
-            };
-            DrawTextW(mem_dc, tw.as_mut_ptr(), tl, &mut tr, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
-            SelectObject(mem_dc, old_font);
-            RestoreDC(mem_dc, saved);
+            if let Some(card) = &st.card {
+                card.draw(mem_dc, s, p.dark_mode, st.font_ui, st.font_small, st.font_question,
+                    st.reply_scroll_y, &st.last_reply_text);
+            } else {
+                // Draw pure answer text clipped cleanly to viewport
+                let saved = SaveDC(mem_dc);
+                IntersectClipRect(mem_dc, pad_x, pad_top, w as i32 - pad_x, h as i32 - pad_bot);
+                let old_font = SelectObject(mem_dc, st.font_ui);
+                SetBkMode(mem_dc, TRANSPARENT as i32);
+                SetTextColor(mem_dc, if p.dark_mode { rgb(238, 243, 252) } else { rgb(18, 24, 38) });
+                let normalized = st.last_reply_text.replace("\r\n", "\n").replace('\n', "\r\n");
+                let mut tw = wide(&normalized);
+                let tl = tw.len().saturating_sub(1) as i32;
+                let mut tr = RECT {
+                    left: pad_x,
+                    top: pad_top - st.reply_scroll_y,
+                    right: w as i32 - pad_x - (4.0 * s).round() as i32,
+                    bottom: h as i32 - pad_bot + st.reply_scroll_y + 4096,
+                };
+                DrawTextW(mem_dc, tw.as_mut_ptr(), tl, &mut tr, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
+                SelectObject(mem_dc, old_font);
+                RestoreDC(mem_dc, saved);
+
+            }
 
             if let Some(choice) = visible_login(st) {
                 let labels = login::labels(choice, st.lang.starts_with("en"));
@@ -1983,6 +1998,88 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         ReleaseDC(std::ptr::null_mut(), screen_dc);
     }
 
+    fn can_copy(st: &HudState) -> bool {
+        !st.history_view || st.card.as_ref().and_then(|c| c.entry()).is_some_and(|row| {
+            st.debug_history.answer(row.seq).is_some_and(|s| !s.is_empty())
+        })
+    }
+
+    fn card_inset(st: &HudState) -> i32 {
+        // Body viewport starts at 34 and ends at 217, in logical pixels.
+        if st.card.is_none() { return 0; }
+        let (top, bottom) = reply_padding(st.scale);
+        st.reply_h - top - bottom - (183. * st.scale).round() as i32
+    }
+
+    unsafe fn measure_card(st: &mut HudState) {
+        let Some(card) = st.card.as_mut() else { return; };
+        st.reply_h = (history_card::HEIGHT as f32 * st.scale).round() as i32;
+        if let Some(row) = card.entry() {
+            let measure = |font, text: &str| measure_reply_metrics(
+                st.reply_hwnd, font, text, st.reply_w, st.scale).0;
+            card.question_height = measure(st.font_question, &row.question);
+            st.reply_content_h = card.question_height + (10. * st.scale).round() as i32
+                + measure(st.font_ui, &st.last_reply_text);
+        } else {
+            st.reply_content_h = 0;
+        }
+    }
+
+    fn open_index(st: &mut HudState, query: &str) -> String {
+        st.debug_history.refresh(true);
+        let card = history_card::Card::new(&st.debug_history,st.lang.starts_with("en"),query,None);
+        let text = card.body(&st.debug_history);
+        st.card = Some(card);
+        st.login_press = None;
+        text
+    }
+
+    unsafe fn navigate_card(action: history_card::Action) {
+        if action == history_card::Action::Search {
+            let controls = HUD_STATE.with(|c| {
+                let b = c.try_borrow().ok()?;
+                let st = b.as_ref()?;
+                if st.is_recording || st.is_transcribing || st.pending_question.is_some() {return None;}
+                Some((st.input_hwnd, st.edit_host_hwnd, st.edit_hwnd))
+            });
+            if let Some((pill,host,edit)) = controls {
+                show_focused_input(pill,host,edit);
+                // Keep any draft as the local search query. Never submit it on click.
+                let mut buf = vec![0u16; GetWindowTextLengthW(edit) as usize + 1];
+                let n = GetWindowTextW(edit, buf.as_mut_ptr(), buf.len() as i32);
+                let text = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
+                if !text.starts_with("/history ") {
+                    let query = if text.trim() == "/history" { "" } else { &text };
+                    SetWindowTextW(edit, wide(&format!("/history {query}")).as_ptr());
+                }
+                let end = GetWindowTextLengthW(edit);
+                SendMessageW(edit, windows_sys::Win32::UI::Controls::EM_SETSEL, end as usize, end as isize);
+            }
+            return;
+        }
+        let hide = HUD_STATE.with(|cell| {
+            let mut b = cell.try_borrow_mut().ok()?;
+            let st = b.as_mut()?;
+            if st.debug_history.refresh(true) || st.debug_history.unavailable() {
+                st.card = None;
+                st.last_reply_text.clear();
+                st.reply_visible = false;
+                return Some(st.reply_hwnd);
+            }
+            let card = st.card.as_mut()?;
+            card.navigate(action, &st.debug_history);
+            st.last_reply_text = card.body(&st.debug_history);
+            st.history_view = true;
+            st.reply_scroll_y = 0;
+            st.copied_until = None;
+            st.reply_shown_at = Some(Instant::now());
+            st.reply_auto_hide_secs = 90;
+            measure_card(st);
+            None
+        });
+        if let Some(hwnd) = hide { ShowWindow(hwnd,SW_HIDE); } else { paint_reply_card_now(); }
+    }
+
     // Edge-triggered so closing the card never fights the animation timer.
     unsafe fn recall_on_hover(st: &mut HudState, over_orb: bool) -> Option<LayoutSnapshot> {
         let entered = over_orb && !st.orb_hovered;
@@ -1992,26 +2089,30 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             || st.pending_question.is_some() || st.paused_task_prompt.is_some() || login_card(st).is_some() {
             return None;
         }
-        st.last_result.as_ref()?;
-        // Settings can clear the vault while the HUD is hidden.
+        // Recheck the vault, including a clear from settings. Startup does not
+        // reconstruct a login choice, checkpoint, model context or a completion pulse.
         st.debug_history.refresh(true);
-        if st.debug_history.last_seq() != st.request_seq || st.debug_history.len() == 0 {
+        if st.debug_history.last_seq() != st.request_seq || st.debug_history.len() == 0
+            || st.debug_history.unavailable() {
             st.last_result = None;
             return None;
         }
-        let body = &st.last_result.as_ref()?.text;
-        if st.last_reply_text != *body || st.history_view {
-            st.last_reply_text.clone_from(body);
+        let body = match &st.last_result {
+            Some(live) => live.text.as_str(),
+            None => st.debug_history.latest_answer()?.1,
+        };
+        if st.last_reply_text != body || st.history_view {
+            st.last_reply_text = body.to_owned();
             st.reply_scroll_y = 0;
         }
+        st.card = Some(history_card::Card::new(&st.debug_history,st.lang.starts_with("en"),"",Some(st.request_seq)));
         st.history_view = false;
         st.reply_chrome_alpha = 0.;
         st.reply_fade_alpha = 236.;
         st.reply_auto_hide_secs = 5;
         st.reply_shown_at = Some(Instant::now());
         st.reply_visible = true;
-        (st.reply_content_h, st.reply_h) = measure_reply_metrics(
-            st.reply_hwnd, st.font_ui, &st.last_reply_text, st.reply_w, st.scale);
+        measure_card(st);
         Some(compute_layout(st))
     }
 
@@ -2308,7 +2409,15 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         }
     }
 
+    fn is_history_query(text: &str) -> bool {
+        text == "/history" || text.starts_with("/history ")
+    }
+
     unsafe fn submit_prompt(prompt: String) {
+        if is_history_query(prompt.trim()) {
+            start_turn(prompt, false);
+            return;
+        }
         let cmd = prompt
             .trim()
             .trim_end_matches(['。', '！', '!', '.'])
@@ -2385,10 +2494,9 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             let st = b.as_mut()?;
             if st.selecting.is_some() || st.answering || (resume && (st.pending_question.is_some() || st.is_recording || st.is_transcribing)) { return None; }
             // A local lookup never steers a running task or consumes a paused checkpoint.
-            if trimmed=="/history" || trimmed.starts_with("/history ") {
-                st.debug_history.refresh(true);
-                let body=st.debug_history.search(st.lang.starts_with("en"),trimmed.trim_start_matches("/history"));
-                if let Ok(mut q)=st.event_queue.lock(){q.push_back(HudUiEvent::HistoryView(body));}
+            if is_history_query(&trimmed) {
+                let query = trimmed.trim_start_matches("/history").trim().to_owned();
+                if let Ok(mut q)=st.event_queue.lock(){q.push_back(HudUiEvent::Browse(query));}
                 PostMessageW(st.orb_hwnd,WM_HUD_EVENT,0,0);
                 return Some(SubmitMode::Steered{edit_hwnd:st.edit_hwnd,input_hwnd:st.input_hwnd});
             }
@@ -2450,6 +2558,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             st.reply_visible = false;
             st.reply_shown_at = None;
             st.last_reply_text.clear();
+            st.card = None;
             st.history_view = false;
             st.request_seq=next;
             let seq = st.request_seq;
@@ -3057,7 +3166,10 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             windows_sys::Win32::UI::WindowsAndMessaging::WM_CAPTURECHANGED => {
                 HUD_STATE.with(|c| {
                     if let Ok(mut b) = c.try_borrow_mut() {
-                        if let Some(st) = b.as_mut() { st.login_press = None; }
+                        if let Some(st) = b.as_mut() {
+                            st.login_press = None;
+                            if let Some(card) = st.card.as_mut() {card.press=None;}
+                        }
                     }
                 });
                 0
@@ -3071,7 +3183,16 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     let press = st.login_press.take()?;
                     Some((press, login_hit(st, x, y)))
                 });
-                if let Some((press, now)) = pressed {
+                let nav = HUD_STATE.with(|cell| {
+                    let mut b = cell.try_borrow_mut().ok()?;
+                    let st = b.as_mut()?;
+                    let card = st.card.as_mut()?;
+                    Some((card.press.take()?,card.hit(x,y,st.scale)))
+                });
+                if let Some((down, up)) = nav {
+                    ReleaseCapture();
+                    if Some(down)==up { navigate_card(down); }
+                } else if let Some((press, now)) = pressed {
                     ReleaseCapture();
                     if now == Some(press) {
                         if let Some(c) = login::action(press.1,press.2) {
@@ -3098,7 +3219,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                         if let Some(st) = b.as_mut() {
                             let s = st.scale.max(0.8);
                             let (top, bottom) = reply_padding(s);
-                            let view_h = (st.reply_h - login_footer(st) - top - bottom).max(16);
+                            let view_h = (st.reply_h - login_footer(st) - card_inset(st) - top - bottom).max(16);
                             let max_scroll = (st.reply_content_h - view_h).max(0);
                             let next = (st.reply_scroll_y + step).clamp(0, max_scroll);
                             if next != st.reply_scroll_y {
@@ -3123,6 +3244,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     c.try_borrow()
                         .ok()
                         .and_then(|b| b.as_ref().map(|s| s.copy_hovered || s.reply_close_hovered || s.quota_hovered
+                            || s.card.as_ref().is_some_and(|c| c.hit(pt.x,pt.y,s.scale).is_some())
                             || login_hit(s, pt.x, pt.y).is_some()))
                         .unwrap_or(false)
                 });
@@ -3136,10 +3258,19 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 let pressed = HUD_STATE.with(|cell| {
                     let mut b = cell.try_borrow_mut().ok()?;
                     let st = b.as_mut()?;
-                    st.login_press = login_hit(st,x as i32,y as i32);
+                    if let Some(card) = st.card.as_mut() {
+                        card.press=card.hit(x as i32,y as i32,st.scale);
+                        return card.press;
+                    }
+                    None
+                });
+                let login = HUD_STATE.with(|cell| {
+                    let mut b = cell.try_borrow_mut().ok()?;
+                    let st = b.as_mut()?;
+                    st.login_press=login_hit(st,x as i32,y as i32);
                     st.login_press
                 });
-                if pressed.is_some() {
+                if login.is_some() || pressed.is_some() {
                     SetCapture(hwnd);
                     return 0;
                 }
@@ -3154,7 +3285,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                     st.reply_visible = false;
                                     st.reply_shown_at = None;
                                     hide = Some(st.reply_hwnd);
-                                } else if !st.history_view && pt_in_circle(x, y, copy_c) && !st.last_reply_text.is_empty() {
+                                } else if can_copy(st) && pt_in_circle(x, y, copy_c) && !st.last_reply_text.is_empty() {
                                     st.copied_until = Some(Instant::now() + Duration::from_millis(1200));
                                     st.reply_shown_at = Some(Instant::now());
                                     copy = Some(st.last_reply_text.clone());
@@ -3286,13 +3417,15 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     if let Some(st) = state.as_mut() {
                         for ev in events {
                             match ev {
-                                event @ (HudUiEvent::LocalNotice(_) | HudUiEvent::HistoryView(_)) => {
+                                event @ (HudUiEvent::LocalNotice(_) | HudUiEvent::HistoryView(_) | HudUiEvent::Browse(_)) => {
                                     let (body,history)=match event {
-                                        HudUiEvent::HistoryView(v)=>(v,true),
+                                        HudUiEvent::Browse(query)=>(open_index(st, &query),true),
+                                        HudUiEvent::HistoryView(v)=>{st.card=None;(v,true)},
                                         HudUiEvent::LocalNotice(v)=>(v,false),
                                         _=>unreachable!()
                                     };
                                     if !history && (st.is_working || st.pending_question.is_some() || st.paused_task_prompt.is_some()) { continue; }
+                                    if !history {st.card=None;}
                                     st.history_view = history;
                                     st.last_reply_text =body.clone();
                                     st.reply_scroll_y=0;
@@ -3331,6 +3464,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                             format!("{message} ({reason})")
                                         }
                                     };
+                                    st.card = None;
                                     st.history_view = false;
                                     st.last_reply_text = body.clone();
                                     st.reply_scroll_y = 0;
@@ -3429,6 +3563,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                     if st.voice_point {discard_selection(st);}
                                     if message != "cancelled" {
                                         let message = crate::voice::user_error(&st.lang, &message);
+                                        st.card = None;
                                         st.history_view = false;
                                         st.last_reply_text = message.clone();
                                         st.reply_scroll_y = 0;
@@ -3486,6 +3621,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                             text: reply.reply.clone(), finished_at: Instant::now(), ok: reply.ok,
                                         });
                                     st.last_model = reply.model.clone();
+                                    st.card = st.last_result.as_ref().map(|_| history_card::Card::new(
+                                        &st.debug_history, st.lang.starts_with("en"), "", Some(seq)));
                                     st.history_view = false;
                                     st.last_reply_text = reply.reply.clone();
                                     st.reply_scroll_y = 0;
@@ -3520,6 +3657,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                         st.quota_cap_usd = cap;
                         st.reply_content_h = content_h;
                         st.reply_h = card_h + login_footer(st);
+                        measure_card(st);
                         Some(compute_layout(st))
                     });
                     if let Some(s) = snap {
@@ -3585,7 +3723,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                             }) {
                                 st.last_result = None;
                             }
-                            if refreshed && (st.history_view || st.debug_history.len()==0) {
+                            if refreshed && (st.history_view || st.card.is_some() || st.debug_history.len()==0) {
+                                st.card = None;
                                 st.history_view=false;
                                 st.last_reply_text.clear();
                                 st.reply_visible=false;
@@ -3786,12 +3925,17 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                     st.reply_chrome_alpha = (st.reply_chrome_alpha - 0.16).max(0.0);
                                 }
                                 let next_quota = over_rp && st.reply_chrome_alpha > 0.15 && pt_in_circle(lx, ly, quota_c);
-                                let next_copy = !st.history_view && over_rp && st.reply_chrome_alpha > 0.15 && pt_in_circle(lx, ly, copy_c);
+                                let next_copy = can_copy(st) && over_rp && st.reply_chrome_alpha > 0.15 && pt_in_circle(lx, ly, copy_c);
                                 let next_close = over_rp && st.reply_chrome_alpha > 0.15 && pt_in_circle(lx, ly, close_c);
                                 let mut need_rep_inv = (st.reply_chrome_alpha - prev_alpha).abs() > 0.005
                                     || next_quota != st.quota_hovered
                                     || next_copy != st.copy_hovered
                                     || next_close != st.reply_close_hovered;
+                                if let Some(card)=st.card.as_mut() {
+                                    let next=if over_rp { card.hit(lx as i32,ly as i32,st.scale) } else {None};
+                                    need_rep_inv |= card.hover!=next;
+                                    card.hover=next;
+                                }
                                 st.quota_hovered = next_quota;
                                 st.copy_hovered = next_copy;
                                 st.reply_close_hovered = next_close;
@@ -4175,8 +4319,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                 let Some(text) = HUD_STATE.with(|cell| {
                                     let mut b = cell.try_borrow_mut().ok()?;
                                     let st = b.as_mut()?;
-                                    st.debug_history.refresh(true);
-                                    Some(st.debug_history.render(st.lang.starts_with("en")))
+                                    Some(open_index(st, ""))
                                 }) else { continue; };
                                 text
                             } else if matches!(cmd, PanelCommand::OpenWorkEdge) {
@@ -4194,6 +4337,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                             let info = HUD_STATE.with(|cell| {
                                 let mut b = cell.try_borrow_mut().ok()?;
                                 let st = b.as_mut()?;
+                                if !history {st.card=None;}
                                 st.history_view = history;
                                 st.login_press = None;
                                 st.last_reply_text = body.clone();
@@ -4212,6 +4356,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                     let st = b.as_mut()?;
                                     st.reply_content_h = content_h;
                                     st.reply_h = card_h + login_footer(st);
+                                    measure_card(st);
                                     Some(compute_layout(st))
                                 });
                                 if let Some(s) = snap {
@@ -4235,6 +4380,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                 }
                                 st.debug_history=debug_history::History::open(&root);
                                 st.last_result = None;
+                                st.card = None;
                                 st.history_view = false;
                                 st.last_reply_text.clear();
                                 st.paused_task_prompt = None;
@@ -4275,6 +4421,10 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                         if !st.card_brush.is_null() {
                             DeleteObject(st.card_brush);
                             st.card_brush = std::ptr::null_mut();
+                        }
+                        if !st.font_question.is_null() {
+                            DeleteObject(st.font_question);
+                            st.font_question = std::ptr::null_mut();
                         }
                         if !st.font_ui.is_null() {
                             DeleteObject(st.font_ui);
@@ -4554,6 +4704,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             test_pointer: None,
             debug_history: init_history,
             history_view: false,
+            card: None,
+            font_question: hud_font(16., scale, 600),
             current_prompt: String::new(),
             selecting: None, pending_question: None, answering: false,
             session: Default::default(),
@@ -4630,7 +4782,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 let mut b = c.borrow_mut();
                 let st = b.as_mut().unwrap();
                 assert!(st.history_view && st.last_result.is_none());
-                assert!(st.last_reply_text.contains("fixture-query"));
+                assert!(st.card.as_ref().unwrap().is_index());
+                assert!(st.last_reply_text.is_empty());
                 assert!(!st.last_reply_text.contains("anchor_unavailable"));
                 assert!(!st.last_reply_text.contains("desktop_list_windows"));
                 let persisted = debug_history::History::open(&st.state_root);
@@ -4639,12 +4792,12 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 assert!(!log.contains("fixture-query"));
                 st.request_seq += 1;
                 let seq = st.request_seq;
-                st.debug_history.begin(seq, "fixture-next", false);
+                st.debug_history.begin(seq, "请帮我检查本周三个项目的进展", false);
                 let mut reply = crate::brain::handoff_reply(false);
                 reply.ok = true;
                 reply.paused_for_user = false;
                 reply.status = "ok".into();
-                reply.reply = "fixture-answer\n".repeat(45);
+                reply.reply = format!("合成回答\n\n计划中的三个项目有两个已经完成。\n\n1. 整理会议纪要\n2. 确认明天的安排\n3. 复核表格中的结果\n{}", "fixture-answer\n".repeat(45));
                 st.event_queue.lock().unwrap().push_back(HudUiEvent::Finished {seq, reply, exchange: Default::default()});
             });
             SendMessageW(orb_hwnd, WM_HUD_EVENT, 0, 0);
@@ -4684,7 +4837,41 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 let b=c.borrow();
                 let st=b.as_ref().unwrap();
                 assert!(st.reply_visible && !st.history_view);
-                assert_eq!(st.last_reply_text, "fixture-answer\n".repeat(45));
+                assert_eq!(st.last_reply_text, format!("合成回答\n\n计划中的三个项目有两个已经完成。\n\n1. 整理会议纪要\n2. 确认明天的安排\n3. 复核表格中的结果\n{}", "fixture-answer\n".repeat(45)));
+            });
+            let click = |x:i32,y:i32| {
+                let point = ((y as f32 * scale).round() as isize)<<16 | (x as f32 * scale).round() as isize;
+                SendMessageW(reply_hwnd,WM_LBUTTONDOWN,1,point);
+                SendMessageW(reply_hwnd,WM_LBUTTONUP,0,point);
+            };
+            click(54,238);
+            HUD_STATE.with(|c| {
+                let b=c.borrow();
+                let st=b.as_ref().unwrap();
+                assert_eq!(st.card.as_ref().unwrap().entry().unwrap().question,"fixture-query");
+                assert_eq!(st.reply_scroll_y,0);
+                assert!(!st.last_reply_text.contains("desktop_list_windows"));
+            });
+            click(302,238);
+            click(175,238);
+            HUD_STATE.with(|c| assert!(c.borrow().as_ref().unwrap().card.as_ref().unwrap().is_index()));
+            click(122,55);
+            HUD_STATE.with(|c| assert!(c.borrow().as_ref().unwrap().last_reply_text.contains("fixture-answer")));
+            HUD_STATE.with(|c| {
+                let mut b=c.borrow_mut();
+                let st=b.as_mut().unwrap();
+                st.debug_history=debug_history::History::open(&st.state_root);
+                st.last_result=None;
+                st.card=None;
+                st.last_reply_text.clear();
+                st.reply_visible=false;
+            });
+            tick(false,false);
+            tick(true,false);
+            HUD_STATE.with(|c| {
+                let b=c.borrow();
+                let st=b.as_ref().unwrap();
+                assert!(st.last_result.is_none() && st.reply_visible && st.last_reply_text.contains("fixture-answer"));
             });
             command(PanelCommand::ClearHistory);
             tick(false,false);

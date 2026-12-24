@@ -47,7 +47,7 @@ GUIDE = """
 
 
 RELEASE_EXE = DIST / "bob-pilot.exe"
-RELEASE_ZIP = DIST / "bob-pilot-0.3.2-windows-x64.zip"
+RELEASE_ZIP = DIST / "bob-pilot-0.3.3-windows-x64.zip"
 
 
 def check_build_paths(exe):
@@ -68,7 +68,7 @@ def trial_paths():
     parser = ArgumentParser()
     target = parser.add_mutually_exclusive_group()
     target.add_argument("--release", action="store_true")
-    target.add_argument("--candidate", choices=["p23", "p23a", "p23b", "p23c", "p23d", "p24", "p26", "p26b", "p27", "p27b", "p27c", "p28", "p28b", "p28c", "p28d", "p28e", "p28f", "p28g", "p28h", "p29", "p30"], default="p23")
+    target.add_argument("--candidate", choices=["p23", "p23a", "p23b", "p23c", "p23d", "p24", "p26", "p26b", "p27", "p27b", "p27c", "p28", "p28b", "p28c", "p28d", "p28e", "p28f", "p28g", "p28h", "p29", "p30", "p31"], default="p23")
     args = parser.parse_args()
     if args.release:
         return RELEASE_EXE, RELEASE_ZIP
@@ -80,14 +80,20 @@ def main():
     source, package = trial_paths()
     release = source == RELEASE_EXE
     exe = source.read_bytes()
-    title = "BobPilot  ·  Windows x64\nP30  单文件正式版 · 0.3.2" if release else "BobPilot  ·  Windows x64 试用版\n单文件试用候选版"
+    title = "BobPilot  ·  Windows x64\nP31  单文件正式版 · 0.3.3" if release else "BobPilot  ·  Windows x64 试用版\n单文件试用候选版"
     if source.name == "bob-pilot-p30-preview.exe":
         title += "\nP30 · 先退出旧桌宠。"
     if source.name == "bob-pilot-p29-preview.exe":
         title += "\nP29 · 请先退出旧桌宠。右键小球，确认调试历史首行显示 P29。"
     if source.name == "bob-pilot-p28h-preview.exe":
         title += "\nP28h · 请先正常退出旧桌宠。打开后右键小球，确认调试历史首行显示 P28h。"
-    guide = (title + GUIDE).replace("\n", "\r\n").encode("utf-8-sig")
+    if source.name == "bob-pilot-p31-preview.exe":
+        title += "\nP31 · 请先从小球菜单退出旧版。重启后移回小球可查看最近一次回答。"
+    body = GUIDE
+    if release or source.name == "bob-pilot-p31-preview.exe":
+        body = body.replace("本次运行的上一轮回复会一起展开。", "上一次保存的回复会一起展开，重启后也可以回看。")
+        body = body.replace("可以查看以前的对话。", "按本地时间查看记录。点卡片底部两侧翻页，点中间页码打开目录。\n点「搜索」补充关键词后按回车，仅在本机查找。旧版已截短的回答无法补回。\n")
+    guide = (title + body).replace("\n", "\r\n").encode("utf-8-sig")
     if not exe.startswith(b"MZ"):
         raise ValueError("Expected a Windows executable")
     check_build_paths(exe)

@@ -3,7 +3,7 @@ param(
     [switch]$SkipBuild,
     [switch]$CandidateOnly,
     [switch]$DebugCandidate,
-    [ValidateSet("catalog","thinking","vision","af01","af01b","af01c","p12","p13","p13b","p12c","p12d","p12e","p14","p14b","p14c","p14d","p20","p20a","p20b","p20b-slow","p20b-dots","p21","p22","p22b","p22c","onboarding","starter","p23","p23a","p23b","p23c","p23d","p24","p26","p26b","p27","p27b","p27c","p28","p28b","p28c","p28d","p28e","p28f","p28g","p28h","p29","p30")][string]$CandidateTag = "catalog",
+    [ValidateSet("catalog","thinking","vision","af01","af01b","af01c","p12","p13","p13b","p12c","p12d","p12e","p14","p14b","p14c","p14d","p20","p20a","p20b","p20b-slow","p20b-dots","p21","p22","p22b","p22c","onboarding","starter","p23","p23a","p23b","p23c","p23d","p24","p26","p26b","p27","p27b","p27c","p28","p28b","p28c","p28d","p28e","p28f","p28g","p28h","p29","p30","p31")][string]$CandidateTag = "catalog",
     [switch]$KillHud
 )
 

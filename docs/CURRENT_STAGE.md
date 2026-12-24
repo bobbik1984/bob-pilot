@@ -1,8 +1,8 @@
 # BobPilot — 当前阶段与施工合同（CURRENT_STAGE）
 
-**正式版 [P30.2 · 0.3.2](evidence/2026-12-24-p30.md#release-032)** · 2026-12-24 · [GitHub Release](https://github.com/bobbik1984/bob-pilot/releases/tag/p30.2)。Windows x64 单 EXE，保留独立桌宠、WebView2 设置与 28 个 MCP 工具。310 项离线测试、32 组回归通过。P30 已验证从 [P22d](evidence/2026-12-23-onboarding.md#release) 升级。后续实机验证范围见 [P30 验收](#p30-任务可靠性验收)。
+**正式版 [P31 · 0.3.3](evidence/2026-12-24-p31.md#release-033)** · 2026-12-24 · [GitHub Release](https://github.com/bobbik1984/bob-pilot/releases/tag/p31)。Windows x64 单 EXE，独立桌宠、WebView2 设置与 28 个 MCP 工具。支持重启回看、单轮翻页、按本地时间浏览和搜索，沿用本机加密记录。见[回看规则](FEATURES.md#桌宠回复回看)与[验证流程](#preview)。
 
-[桌宠回复回看](FEATURES.md#桌宠回复回看)。悬停展开输入框与上一轮结果。右键小球打开「问答历史」，排障与导出移至「高级设置 → 诊断与日志」。[模拟窗口及成品验证](evidence/2026-12-24-p30.md#release-032)。
+上一版 [P30.2 · 0.3.2](evidence/2026-12-24-p30.md#release-032) 为升级与回退基线。旧版已截去的内容不能恢复。排障与导出仍在「高级设置 → 诊断与日志」。其他实机验证边界见 [P30 验收](#p30-任务可靠性验收)。
 
 <details><summary>历史候选证据与各轮验证边界</summary>
 
@@ -227,7 +227,23 @@
 - [ ] 用户实机终验：`gpt-6.1-terra` / `gpt-6.2-sol` 线上 Responses 连续工具调用与回复卡不同 DPI 观感。
 
 <a id="preview"></a>
-## 3. 候选版验证
+## 3. 版本验证
+
+### P31 问答卡片与本地历史
+
+在临时目录中解压上一版正式 ZIP，确认旧 EXE 与[发布记录](evidence/2026-12-24-p30.md#release-032)一致。测试时指针停在屏幕内部，临时小球会定位到指针下方。夹具只使用合成记录。正式构建会同步到用户安装目录，需有明确授权。
+
+~~~powershell
+.\scripts\build-rs.ps1 -Offline
+python -B -X utf8 scripts/pack-onboarding-trial.py --release
+python -B -X utf8 scripts/check-history-cards.py dist/bob-pilot.exe "$env:TEMP\bp-032\bob-pilot.exe"
+python -B -X utf8 scripts/check-history-trial.py dist/bob-pilot.exe
+python -B -X utf8 scripts/check-onboarding-trial.py --release
+~~~
+
+仅验证候选版时构建参数追加 `-CandidateOnly -CandidateTag p31`，打包与引导验证改用 `--candidate p31`，历史测试的第一个参数改用 `dist/bob-pilot-p31-preview.exe`。
+
+### P23d 历史验证
 
 P23d 使用以下命令构建候选和校验合成目标。最后一项在当前桌面短暂显示空白测试窗口，仅在允许切窗时手动运行。
 

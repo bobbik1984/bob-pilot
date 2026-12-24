@@ -64,6 +64,25 @@ fn read(path: &Path) -> Result<Records, ()> {
     plain.fill(0);
     data
 }
+// Keep whole turns, newest first. Reserve space for the record envelope
+// and DPAPI overhead. A single oversize answer must not wipe the old vault.
+pub(super) fn fit_records(data: &mut Records, mut budget: u64) -> Result<(), ()> {
+    let mut keep = 0;
+    for turn in &data.turns {
+        let size = serde_json::to_vec(turn).map_err(|_| ())?.len() as u64 + 1;
+        let Some(left) = budget.checked_sub(size) else {
+            if keep == 0 {
+                return Err(());
+            }
+            break;
+        };
+        budget = left;
+        keep += 1;
+    }
+    data.turns.truncate(keep);
+    Ok(())
+}
+
 fn write(path: &Path, data: &Records) -> Result<(), ()> {
     let mut plain = serde_json::to_vec(data).map_err(|_| ())?;
     let encrypted = transform(&mut plain, true);
@@ -173,7 +192,8 @@ impl History {
                 .front()
                 .is_some_and(|t| t.status == "running")
                 .then(|| self.data.turns.pop_front().unwrap());
-            let result = write(p, &self.data);
+            let result = fit_records(&mut self.data, MAX_FILE - 64 * 1024)
+                .and_then(|_| write(p, &self.data));
             if let Some(t) = running {
                 self.data.turns.push_front(t)
             }

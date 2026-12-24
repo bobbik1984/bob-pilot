@@ -20,11 +20,22 @@ impl Step {
                 .filter_map(|v| Some(v["function"]["name"].as_str()?.to_owned()))
                 .collect()
         });
-        let name = if matches!(name,"request_unread_review"|"plan_checks"|"verify_observation"|"model"|"focus_return") { name } else { names
-            .iter()
-            .find(|n| *n == name)
-            .map(String::as_str)
-            .unwrap_or("tool") };
+        let name = if matches!(
+            name,
+            "request_unread_review"
+                | "plan_checks"
+                | "verify_observation"
+                | "model"
+                | "focus_return"
+        ) {
+            name
+        } else {
+            names
+                .iter()
+                .find(|n| *n == name)
+                .map(String::as_str)
+                .unwrap_or("tool")
+        };
         let status = match status {
             "confirmed"
             | "dispatched"
@@ -45,7 +56,10 @@ impl Step {
             | "invalid_click_arguments"
             | "guide_requires_tutor"
             | "focus_not_confirmed"
-            | "verification_required" | "retry_read" | "activation_declined" | "focus_unverified"
+            | "verification_required"
+            | "retry_read"
+            | "activation_declined"
+            | "focus_unverified"
             | "replay_blocked"
             | "target_changed"
             | "outside_cooperation"
@@ -78,6 +92,8 @@ struct Turn {
     seq: u64,
     prompt: String,
     answer: String,
+    #[serde(default)]
+    full_answer: bool,
     diagnostic: String,
     status: String,
     steps: Vec<Step>,
@@ -191,9 +207,25 @@ impl History {
             "previous answer",
         ]
         .iter()
-        .any(|k| text.trim_start_matches("请").trim_start_matches("帮我").trim_start().starts_with(k));
+        .any(|k| {
+            text.trim_start_matches("请")
+                .trim_start_matches("帮我")
+                .trim_start()
+                .starts_with(k)
+        });
         let action = [
-            "看看", "看一下", "查看", "读取", "去查", "查一下", "现在", "当前", "最新", "刷新", "check ", "read ",
+            "看看",
+            "看一下",
+            "查看",
+            "读取",
+            "去查",
+            "查一下",
+            "现在",
+            "当前",
+            "最新",
+            "刷新",
+            "check ",
+            "read ",
             "重新",
             "再打开",
             "点击",
@@ -265,8 +297,8 @@ impl History {
             ex.source_expired = expired && base.had_source;
             ex.reference = Some(
                 serde_json::json!({
-                    "turn":base.seq,"question":base.prompt,"answer":base.answer,
-                    "last_followup":t.parent.map(|_|(&t.prompt,&t.answer)),
+                    "turn":base.seq,"question":base.prompt,"answer":base.context_answer(),
+                    "last_followup":t.parent.map(|_|(&t.prompt,t.context_answer())),
                     "unverified_excerpts":if available {&base.sources[..]}else{&[]},
                     "source_available":available,"incomplete_task":partial,
                 })
@@ -293,6 +325,7 @@ impl History {
             seq,
             prompt: snippet(prompt, 600),
             answer: String::new(),
+            full_answer: true,
             diagnostic: String::new(),
             status: "running".into(),
             steps: vec![],
@@ -337,10 +370,15 @@ impl History {
             "review"
         }
         .into();
-        if r.ok && !r.paused_for_user {
-            t.answer = snippet(&r.reply, 2400);
+        if t.status == "ok" {
+            t.answer = snippet(&r.reply, usize::MAX);
         } else {
             t.diagnostic = snippet(&r.reply, 1200);
+            if t.status == "review" {
+                if let Some(summary) = unverified_summary(&r.reply) {
+                    t.answer = snippet(summary, usize::MAX);
+                }
+            }
         }
         if t.steps.is_empty() {
             t.steps
@@ -353,91 +391,114 @@ impl History {
     pub(crate) fn diagnostics(&self) -> String {
         let mut out = String::new();
         let time = now();
-        for t in self.data.turns.iter().filter(|t| time.saturating_sub(t.at) < DAY).take(12) {
-            let _ = writeln!(out, "#{} · {} · {}m", t.seq, t.status, time.saturating_sub(t.at)/60);
+        for t in self
+            .data
+            .turns
+            .iter()
+            .filter(|t| time.saturating_sub(t.at) < DAY)
+            .take(12)
+        {
+            let _ = writeln!(
+                out,
+                "#{} · {} · {}m",
+                t.seq,
+                t.status,
+                time.saturating_sub(t.at) / 60
+            );
             for step in &t.steps {
                 let _ = writeln!(out, "  {}", step.0);
             }
         }
         out
     }
-    pub(super) fn render(&self, en: bool) -> String {
-        self.search(en, "")
-    }
-    pub(super) fn search(&self, en: bool, keyword: &str) -> String {
-        let mut out = if en {
-            "Q&A history · 7 days\n/history keyword · #12 question"
-        } else {
-            "问答历史 · 近 7 天\n/history 关键词 · 输入 #编号 和问题追问"
-        }
-        .to_owned();
-        if self.store.error {
-            out.push_str(if en {
-                "\nEncrypted storage unavailable."
-            } else {
-                "\n本地加密记录暂不可用。"
-            });
-        }
-        let key = keyword.trim().to_lowercase();
-        let mut hits = self
-            .data
+    pub(super) fn entries(&self, query: &str, en: bool) -> Vec<Entry> {
+        let key = query.trim().to_lowercase();
+        self.data
             .turns
             .iter()
             .filter(|t| {
                 if let Some(n) = key.strip_prefix('#') {
                     return n.parse::<u64>().ok() == Some(t.seq);
                 }
-                t.prompt.to_lowercase().contains(&key) || t.answer.to_lowercase().contains(&key)
-                    || (t.status == "review" && unverified_summary(&t.diagnostic)
-                        .is_some_and(|s| s.to_lowercase().contains(&key)))
+                key.is_empty()
+                    || t.prompt.to_lowercase().contains(&key)
+                    || t.visible_answer().to_lowercase().contains(&key)
             })
-            .peekable();
-        if hits.peek().is_none() && !key.is_empty() {
-            out.push_str(if en {
-                "\nNo matches."
-            } else {
-                "\n未找到相关对话。"
-            });
-        } else if self.data.turns.is_empty() {
-            out.push_str(if en {
-                "\nNo tasks yet."
-            } else {
-                "\n暂无对话。发送指令后可在这里回看。"
-            });
+            .map(|t| Entry {
+                seq: t.seq,
+                at: t.at,
+                question: t.prompt.clone(),
+                state: t.label(en),
+                excerpt: !t.full_answer && t.visible_answer().ends_with('…'),
+            })
+            .collect()
+    }
+
+    pub(super) fn answer(&self, seq: u64) -> Option<&str> {
+        self.data
+            .turns
+            .iter()
+            .find(|t| t.seq == seq)
+            .map(Turn::visible_answer)
+    }
+
+    // A historical pause is not a live checkpoint. Do not resurface an older
+    // success as the outcome of a newer, stopped or unresolved task.
+    pub(super) fn latest_answer(&self) -> Option<(u64, &str)> {
+        if self.store.error {
+            return None;
         }
-        for t in hits.take(12) {
-            let label = match (t.status.as_str(), en) {
-                ("running", false) => "执行中",
-                ("paused", false) => "已暂停",
-                ("waiting", false) => "等待你处理",
-                ("stopped", false) => "已停止",
-                ("ok", false) => "已回复",
-                ("review", false) => "待核对",
-                ("anchor_unavailable", false) => "暂停 · 无法核对原窗口",
-                ("anchor_unavailable", true) => "Paused · Cannot verify the original window",
-                (s, _) => s,
-            };
-            let role = match (t.resume, en) {
-                (true, true) => "Resume",
-                (true, false) => "继续",
-                (false, true) => "You",
-                (false, false) => "你",
-            };
-            let _ = write!(out, "\n\n#{}  ·  {}\n{}  {}", t.seq, label, role, t.prompt);
-            let minutes = now().saturating_sub(t.at) / 60;
-            if minutes > 0 {
-                let _ = write!(out, "  ({}h {}m)", minutes / 60, minutes % 60);
-            }
-            if !t.answer.is_empty() {
-                let _ = write!(out, "\nBob  {}", t.answer);
-            }
-            if t.status == "review" {
-                if let Some(summary) = unverified_summary(&t.diagnostic) {
-                    let _ = write!(out, "\nBob  {summary}");
-                }
-            }
+        let t = self.data.turns.front()?;
+        let text = t.visible_answer();
+        (!text.is_empty()).then_some((t.seq, text))
+    }
+
+    pub(super) fn unavailable(&self) -> bool {
+        self.store.error
+    }
+}
+
+pub(super) struct Entry {
+    pub seq: u64,
+    pub at: u64,
+    pub question: String,
+    pub state: &'static str,
+    pub excerpt: bool,
+}
+
+impl Turn {
+    fn visible_answer(&self) -> &str {
+        match self.status.as_str() {
+            "ok" => &self.answer,
+            "review" if !self.answer.is_empty() => &self.answer,
+            "review" => unverified_summary(&self.diagnostic).unwrap_or_default(),
+            _ => "",
         }
-        out
+    }
+    fn context_answer(&self) -> String {
+        // Local retention must not expand the context sent to a provider.
+        if self.status == "ok" {
+            snippet(&self.answer, 2400)
+        } else {
+            String::new()
+        }
+    }
+    fn label(&self, en: bool) -> &'static str {
+        let (zh, english) = match self.status.as_str() {
+            "running" => ("执行中", "In progress"),
+            "paused" => ("已暂停", "Paused"),
+            "waiting" => ("等待处理", "Waiting"),
+            "stopped" => ("已停止", "Stopped"),
+            "ok" if self.resume => ("已继续", "Resumed"),
+            "ok" => ("已回复", "Answered"),
+            "anchor_unavailable" => ("暂停 · 无法核对原窗口", "Paused · Window unavailable"),
+            _ => ("待核对", "Unverified"),
+        };
+        if en {
+            english
+        } else {
+            zh
+        }
     }
 }
 
@@ -445,8 +506,11 @@ impl History {
 // Only recover the explicitly labelled model response, preserving its warning.
 fn unverified_summary(text: &str) -> Option<&str> {
     let (_, tail) = text.split_once("\n\n")?;
-    (tail.starts_with("模型补充（待核实）\n") || tail.starts_with("Model response (unverified)\n")
-        || tail.starts_with("以下内容尚未核实\n") || tail.starts_with("Unverified response\n")).then_some(tail)
+    (tail.starts_with("模型补充（待核实）\n")
+        || tail.starts_with("Model response (unverified)\n")
+        || tail.starts_with("以下内容尚未核实\n")
+        || tail.starts_with("Unverified response\n"))
+    .then_some(tail)
 }
 
 pub(super) fn user_reply(r: &AgentReply) -> String {
@@ -458,8 +522,17 @@ pub(super) fn user_reply(r: &AgentReply) -> String {
         };
     }
     if r.paused_for_user {
-        if let Some((body,code)) = r.reply.rsplit_once(" (") {
-            if matches!(code,"anchor_unavailable)"|"paused_user_busy)"|"focus_lost)"|"human_takeover)"|"capture_pending)"|"target_changed)"|"WAITING_FOR_HUMAN)") {
+        if let Some((body, code)) = r.reply.rsplit_once(" (") {
+            if matches!(
+                code,
+                "anchor_unavailable)"
+                    | "paused_user_busy)"
+                    | "focus_lost)"
+                    | "human_takeover)"
+                    | "capture_pending)"
+                    | "target_changed)"
+                    | "WAITING_FOR_HUMAN)"
+            ) {
                 return body.to_owned();
             }
         }
@@ -477,14 +550,15 @@ mod tests {
             h.begin(i, &format!("turn-{i}."), false);
             h.interrupt(i, true);
         }
-        let s = h.render(true);
-        assert!(!s.contains("turn-1.") && s.find("turn-13.").unwrap() < s.find("turn-2.").unwrap());
+        let entries = h.entries("", true);
+        assert_eq!(entries.len(), 13);
+        assert_eq!((entries[0].seq, entries[12].seq), (13, 1));
         h.begin(14, "resume", true);
         h.finish(13, &crate::brain::handoff_reply(false));
-        assert!(h.render(true).contains("#14  ·  running"));
+        assert_eq!(h.entries("", true)[0].state, "In progress");
         h = History::default();
         h.finish(14, &crate::brain::handoff_reply(false));
-        assert!(h.render(false).contains("暂无对话"));
+        assert!(h.entries("", false).is_empty());
     }
     fn answered(h: &mut History, id: u64) {
         h.begin(id, "read messages", false);
@@ -517,29 +591,121 @@ mod tests {
         r.ok = false;
         r.paused_for_user = false;
         r.status = "incomplete_after_tool_error".into();
-        r.reply = "Check result\n• desktop_click: blocked\n\nModel response (unverified)\nPartial answer".into();
+        r.reply =
+            "Check result\n• desktop_click: blocked\n\nModel response (unverified)\nPartial answer"
+                .into();
         h.finish(2, &r);
-        let chat = h.render(true);
-        assert!(chat.contains("fixture-response") && chat.contains("Model response (unverified)\nPartial answer"));
-        assert!(h.search(true, "Partial answer").contains("second query"));
-        assert!(!h.search(true, "blocked").contains("second query"));
-        for content in [chat, h.search(false, "#2"), user_reply(&r)] {
+        assert_eq!(h.answer(1), Some("fixture-response"));
+        assert_eq!(
+            h.entries("Partial answer", true)[0].question,
+            "second query"
+        );
+        assert!(h.entries("blocked", true).is_empty());
+        assert_eq!(h.entries("#2", false).len(), 1);
+        for content in [h.answer(2).unwrap(), &user_reply(&r)] {
+            assert!(content.contains("Model response (unverified)"));
             assert!(!content.contains("desktop_") && !content.contains("not_executed"));
         }
         let log = h.diagnostics();
         assert!(log.contains("desktop_zoom_crop") && log.contains("desktop_click"));
-        for private in ["read messages", "fixture-response", "second query", "Partial answer", "source-A", "blocked"] {
+        for private in [
+            "read messages",
+            "fixture-response",
+            "second query",
+            "Partial answer",
+            "source-A",
+            "blocked",
+        ] {
             assert!(!log.contains(private));
         }
     }
     #[test]
+    fn full_answers_survive_restart_without_enlarging_followups() {
+        let td = tempfile::tempdir().unwrap();
+        let mut h = History::open(td.path());
+        let mut r = crate::brain::handoff_reply(false);
+        r.ok = true;
+        r.status = "ok".into();
+        r.paused_for_user = false;
+        r.reply = format!(
+            "{}\n验证码 123456\n结尾 END",
+            "完整的长回答 🏡。\n".repeat(1100)
+        );
+        h.begin(1, "长文测试", false);
+        h.attach(
+            1,
+            Exchange {
+                destination: "fixture".into(),
+                ..Default::default()
+            },
+        );
+        h.finish(1, &r);
+        drop(h);
+        let raw = std::fs::read(td.path().join("memory/history.dat")).unwrap();
+        assert!(!raw.windows(6).any(|s| s == "结尾".as_bytes()));
+        let mut h = History::open(td.path());
+        let (id, body) = h.latest_answer().unwrap();
+        assert_eq!(id, 1);
+        assert!(body.ends_with("结尾 END") && !body.contains("123456"));
+        assert_eq!(body.matches("🏡").count(), 1100);
+        assert_eq!(h.entries("结尾", false).len(), 1);
+        let compact = h
+            .prepare(2, "#1 compare", false, true)
+            .unwrap()
+            .reference
+            .unwrap();
+        assert!(!compact.contains("结尾 END"));
+        h.interrupt(2, true);
+        assert!(History::open(td.path()).latest_answer().is_none());
+        History::clear(td.path()).unwrap();
+        h.refresh(true);
+        assert!(h.latest_answer().is_none() && h.entries("", false).is_empty());
+    }
+
+    #[test]
+    fn legacy_turn_and_capacity_keep_whole_answers() {
+        let mut h = History::default();
+        answered(&mut h, 1);
+        let mut legacy = serde_json::to_value(&h.data.turns[0]).unwrap();
+        legacy.as_object_mut().unwrap().remove("full_answer");
+        legacy["answer"] = serde_json::json!("old text…");
+        h.data.turns[0] = serde_json::from_value(legacy).unwrap();
+        assert!(h.entries("", true)[0].excerpt);
+        assert_eq!(h.latest_answer(), Some((1, "old text…")));
+        answered(&mut h, 2);
+        let budget = serde_json::to_vec(&h.data.turns[0]).unwrap().len() as u64 + 1;
+        assert!(vault::fit_records(&mut h.data, budget - 1).is_err());
+        assert_eq!(h.len(), 2);
+        vault::fit_records(&mut h.data, budget).unwrap();
+        assert_eq!(h.len(), 1);
+        assert_eq!(h.latest_answer(), Some((2, "fixture-response")));
+    }
+
+    #[test]
     fn fresh_requests_do_not_inherit_incidental_history() {
-        let td=tempfile::tempdir().unwrap();
-        let mut h=History::open(td.path());
-        answered(&mut h,1);
-        assert!(h.prepare(2,"看一下润工作还有哪几条未读，哪些需要我处理",false,false).unwrap().reference.is_none());
-        assert!(h.prepare(3,"刚才说的列表，再查看当前未读",false,false).unwrap().reference.is_none());
-        assert!(h.prepare(4,"#1 再看看具体内容",false,false).unwrap().reference.is_some());
+        let td = tempfile::tempdir().unwrap();
+        let mut h = History::open(td.path());
+        answered(&mut h, 1);
+        assert!(h
+            .prepare(
+                2,
+                "看一下润工作还有哪几条未读，哪些需要我处理",
+                false,
+                false
+            )
+            .unwrap()
+            .reference
+            .is_none());
+        assert!(h
+            .prepare(3, "刚才说的列表，再查看当前未读", false, false)
+            .unwrap()
+            .reference
+            .is_none());
+        assert!(h
+            .prepare(4, "#1 再看看具体内容", false, false)
+            .unwrap()
+            .reference
+            .is_some());
     }
 
     #[test]
@@ -558,8 +724,8 @@ mod tests {
             assert!(!raw.windows(private.len()).any(|w| w == private.as_bytes()));
         }
         let mut h = History::open(root);
-        assert!(h.search(false, "response").contains("read messages"));
-        assert!(!h.search(false, "source-A").contains("read messages"));
+        assert_eq!(h.entries("response", false)[0].question, "read messages");
+        assert!(h.entries("source-A", false).is_empty());
         let ex = h.prepare(2, "刚才差多少", false, false).unwrap();
         assert!(ex.reference.unwrap().contains("source-A"));
         h.interrupt(2, true);
@@ -688,7 +854,13 @@ mod tests {
             .reply
             .push_str(" (anchor_unavailable)\nBearer something-private");
         h.finish(1, &reply);
-        let s = h.render(false);
+        let entry = &h.entries("", false)[0];
+        let s = format!(
+            "{} {} {}",
+            entry.state,
+            entry.question,
+            h.answer(1).unwrap()
+        );
         assert!(s.contains("无法核对原窗口") && !s.contains("desktop_click"));
         assert!(h.diagnostics().contains("desktop_click · not_executed"));
         for key in ["测试秘密", "fixture", "raw-", "123456", "something-private"] {

@@ -220,7 +220,7 @@ tr:hover td { background: var(--bg-secondary); }
     <span class="brand-dot"></span>
     <div>
       <div class="brand-title">BobPilot</div>
-      <div class="brand-sub" id="verTag">v0.3.2 · 高级设置</div>
+      <div class="brand-sub" id="verTag">v0.3.3 · 高级设置</div>
     </div>
   </div>
   <button class="nav-item active" data-tab="models">模型设置</button>
@@ -519,7 +519,7 @@ function renderAll() {
   if (!STATE) return;
   const theme = STATE.prefs?.theme === "light" ? "light" : "dark";
   document.documentElement.setAttribute("data-theme", theme);
-  document.getElementById("verTag").textContent = "v" + (STATE.version || "0.3.2") + " · 高级设置";
+  document.getElementById("verTag").textContent = "v" + (STATE.version || "0.3.3") + " · 高级设置";
   setupGuide.sync(STATE);
   document.querySelectorAll("[data-label]").forEach(el => el.textContent = uiText(el.dataset.label));
 

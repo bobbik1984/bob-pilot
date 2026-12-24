@@ -141,7 +141,7 @@ def check_intents(js, root):
     print("PASS intent edit, pin, disable, delete and learning switch", flush=True)
 
 
-def simulate(exe, root):
+def simulate(exe, root, candidate=""):
     cfg = root / "brain_config.json"
     catalog = root / "models.json"
     assert not root.exists()
@@ -169,7 +169,8 @@ def simulate(exe, root):
         wait(lambda: js("el('').hidden && !el('Open').hidden"), "manual settings")
         if js("document.querySelector('[data-tab=diagnostics]') !== null"):
             js("document.querySelector('[data-tab=diagnostics]').click()")
-            wait(lambda: js("document.getElementById('diagnosticSteps').textContent===uiText('noSteps')"),
+            prefix = json.dumps(candidate + "\n" if candidate else "")
+            wait(lambda: js(f"document.getElementById('diagnosticSteps').textContent==={prefix}+uiText('noSteps')"),
                  "empty diagnostic history not rendered")
             assert js("document.getElementById('exportReport').getBoundingClientRect().width>0")
             assert js("document.getElementById('verTag').textContent.includes(STATE.version)")
@@ -326,7 +327,8 @@ def main(temp, source, archive):
     os.environ["LOCALAPPDATA"] = str(local)
     os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (
         "--remote-debugging-port=0 --remote-debugging-address=127.0.0.1 --disable-background-networking")
-    simulate(exe, root)
+    tag = source.stem.removeprefix("bob-pilot-").removesuffix("-preview")
+    simulate(exe, root, "P" + tag[1:] if source.stem.endswith("-preview") else "")
     assert set(p.name for p in exe.parent.iterdir()) == {"bob-pilot.exe", "初次使用.txt"}
     print("PASS no profile files in distribution folder", flush=True)
     # Repeat first launch without WebView instrumentation.
