@@ -3,7 +3,7 @@ param(
     [switch]$SkipBuild,
     [switch]$CandidateOnly,
     [switch]$DebugCandidate,
-    [ValidateSet("catalog","thinking","vision","af01","af01b","af01c","p12","p13","p13b","p12c","p12d","p12e","p14","p14b","p14c","p14d","p20","p20a","p20b","p20b-slow","p20b-dots","p21","p22","p22b","p22c","onboarding","starter")][string]$CandidateTag = "catalog",
+    [ValidateSet("catalog","thinking","vision","af01","af01b","af01c","p12","p13","p13b","p12c","p12d","p12e","p14","p14b","p14c","p14d","p20","p20a","p20b","p20b-slow","p20b-dots","p21","p22","p22b","p22c","onboarding","starter","p23","p23a","p23b","p23c","p23d","p24","p26","p26b","p27","p27b","p27c","p28","p28b","p28c","p28d","p28e","p28f","p28g","p28h","p29","p30")][string]$CandidateTag = "catalog",
     [switch]$KillHud
 )
 
@@ -111,10 +111,13 @@ if (-not $SkipBuild) {
     }
     Write-Host "Running: cargo $($CargoArgs -join ' ')"
     $PreviousFlags = $env:CARGO_ENCODED_RUSTFLAGS
+    $PreviousTag = $env:BOB_PILOT_PREVIEW_TAG
     try {
+        $env:BOB_PILOT_PREVIEW_TAG = if ($CandidateOnly) { "P" + $CandidateTag.Substring(1) } else { $null }
         if (-not $DebugCandidate) { $env:CARGO_ENCODED_RUSTFLAGS = Get-ReleaseRustFlags }
         & cargo @CargoArgs
     } finally {
+        $env:BOB_PILOT_PREVIEW_TAG = $PreviousTag
         $env:CARGO_ENCODED_RUSTFLAGS = $PreviousFlags
     }
     if ($LASTEXITCODE -ne 0) {

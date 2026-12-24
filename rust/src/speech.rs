@@ -536,6 +536,26 @@ pub(crate) enum Decision {
     Submit,
     Discard,
 }
+// On an idle desktop "read my unread messages, don't send anything" is a
+// bounded new request. Never reinterpret an interrupt during a live task.
+pub(crate) fn final_intent(text:&str, busy:bool)->Intent {
+    let control=intent(text);
+    if !busy && control==Intent::Pause && crate::brain::unread_guard(text) {
+        let first=text.split(['，',',','。','！','!','、']).next().unwrap_or("");
+        if intent(first)==Intent::Other && crate::brain::unread_guard(first) {
+            return Intent::Other
+        }
+    }
+    control
+}
+#[test]
+fn negative_constraint_is_not_an_idle_interrupt(){
+    let q="查看未读消息，不要发送";
+    assert_eq!(final_intent(q,false),Intent::Other);
+    assert_eq!(final_intent(q,true),Intent::Pause);
+    assert_eq!(final_intent("暂停，查看未读",false),Intent::Pause);
+    assert_eq!(final_intent("停，查看未读",false),Intent::Stop);
+}
 pub(crate) fn decide(
     command: Intent,
     held: bool,

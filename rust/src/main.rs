@@ -2,6 +2,13 @@
 
 mod agent;
 mod brain;
+mod consent;
+mod diagnostics;
+mod intent;
+#[cfg(any(windows,test))]
+mod message;
+#[cfg(windows)]
+mod standby;
 mod cdp;
 mod checkpoint;
 mod console;
@@ -15,6 +22,7 @@ mod mcp;
 mod model_catalog;
 mod ocr;
 mod receipt;
+mod recall;
 mod traversal;
 mod recipe;
 mod safety;
@@ -100,6 +108,10 @@ fn main() {
         install_panic_log(state_root.clone());
     }
     let res: Result<(), String> = match cmd {
+        #[cfg(windows)]
+        "im" => standby::im::cli(&state_root,&args[1..]),
+        #[cfg(windows)]
+        "standby" => standby::cli(&state_root,&args[1..]),
         "constitution" | "guide" => {
             agent::print_guide(cmd, args.iter().any(|s| s == "--json"));
             Ok(())
@@ -337,7 +349,7 @@ fn main() {
             Err(e) => Err(e),
         },
         "launch-edge" => {
-            let mut url = "https://www.youtube.com/".to_string();
+            let mut url = "about:blank".to_string();
             let mut port = 9222u16;
             let mut i = 1usize;
             while i < args.len() {
@@ -402,6 +414,8 @@ fn main() {
         "-h" | "--help" | "help" => {
             println!("bob-pilot (pure Rust v{})\n", env!("CARGO_PKG_VERSION"));
             println!("Commands:");
+            println!("  im guide | session | submit   Opt-in local signed IM requests");
+            println!("  standby <seconds> <change|icon|green|number=N|window> <hwnd> [left top right bottom]");
             println!("  recipe list | validate NAME [JSON] | replay NAME [JSON]");
             println!("  hud [--smoke-exit-ms N]        Launch native Win32 Spinning Fibonacci Orb HUD (default)");
             println!(

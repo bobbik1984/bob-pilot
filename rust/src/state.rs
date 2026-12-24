@@ -113,7 +113,7 @@ impl Default for HudPrefs {
             voice_route: "auto".into(),
             push_key: "V".into(),
             mouse_only:false,
-            control_mode: "copilot".to_string(),
+            control_mode: "observe".to_string(),
             resource_mode: "balanced".to_string(),
             browser_mode: "auto".to_string(),
             wechat_mode: "readonly".to_string(),
@@ -135,7 +135,7 @@ impl HudPrefs {
             self.lang = "zh".to_string();
         }
         if !matches!(self.control_mode.as_str(), "observe" | "tutor" | "copilot" | "auto") {
-            self.control_mode = "copilot".to_string();
+            self.control_mode = "observe".to_string();
         }
         if !matches!(self.resource_mode.as_str(), "eco" | "balanced" | "live") {
             self.resource_mode = "balanced".to_string();
@@ -228,11 +228,13 @@ pub fn load_prefs(root: &Path) -> HudPrefs {
 
 pub fn save_prefs_patch(root: &Path, patch: &Map<String, Value>) -> Result<HudPrefs, String> {
     let path = root.join("hud_prefs.json");
-    let mut map = fs::read_to_string(&path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default();
+    static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _lock = WRITE.lock().map_err(|_| "prefs_busy")?;
+    let mut map = match fs::read(&path) {
+        Ok(raw) => serde_json::from_slice::<Map<String, Value>>(&raw).map_err(|_| "invalid_prefs")?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Map::new(),
+        Err(_) => return Err("unreadable_prefs".into()),
+    };
     for (k, v) in patch {
         map.insert(k.clone(), v.clone());
     }
@@ -433,6 +435,8 @@ pub fn save_agents_md(root: &Path, content: &str) -> Result<(), String> {
 }
 
 pub fn clear_recent_chat(root: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    crate::hud::debug_history::History::clear(root)?;
     let path = root.join("memory").join("recent_chat.json");
     if path.exists() {
         fs::remove_file(&path).map_err(|e| format!("remove recent_chat.json: {e}"))?;
@@ -440,6 +444,7 @@ pub fn clear_recent_chat(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(any(test,not(windows)))]
 pub fn load_recent_chat(root: &Path) -> Vec<(String, String)> {
     let path = root.join("memory").join("recent_chat.json");
     let raw = match fs::read_to_string(&path) {
@@ -468,6 +473,7 @@ pub fn load_recent_chat(root: &Path) -> Vec<(String, String)> {
     out
 }
 
+#[cfg(test)]
 pub fn save_recent_chat(root: &Path, history: &[(String, String)]) {
     let path = root.join("memory").join("recent_chat.json");
     let start = history.len().saturating_sub(6);

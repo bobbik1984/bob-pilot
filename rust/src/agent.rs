@@ -18,6 +18,7 @@ pub fn capabilities() -> Value {
     json!({
         "contract_version":"1.0.0", "product":"bob-pilot", "version":env!("CARGO_PKG_VERSION"),
         "boundary":BOUNDARY, "agent_first":true,
+        "im":{"guide":"im guide","opt_in":true,"requires":"paired_signed_direct_event","commands":["status","remind","pause_watch"],"screen_text_authorizes":false},
         "safety":{"enforced_by":"native","text_can_grant_permission":false,
             "catalog_writes":["personal_model_metadata"],"mcp_reset_stop":false,
             "forbidden_actions":crate::safety::FORBIDDEN_ACTIONS},

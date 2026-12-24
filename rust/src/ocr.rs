@@ -97,6 +97,10 @@ pub fn probe() -> Value {
 
 #[cfg(windows)]
 pub fn recognize(w: u32, h: u32, rgb: &[u8]) -> Value {
+    recognize_layout(w,h,rgb,false)
+}
+#[cfg(windows)]
+pub(crate) fn recognize_layout(w:u32,h:u32,rgb:&[u8],local_geometry:bool)->Value {
     use windows::{
         Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap},
         Storage::Streams::DataWriter,
@@ -111,7 +115,8 @@ pub fn recognize(w: u32, h: u32, rgb: &[u8]) -> Value {
         let Some(engine) = engine else {
             return info;
         };
-        let recognize = || -> windows::core::Result<String> {
+        let mut boxes=Vec::new();
+        let mut recognize = || -> windows::core::Result<String> {
             let pixels: Vec<u8> = rgb
                 .chunks_exact(3)
                 .flat_map(|p| [p[2], p[1], p[0], 255])
@@ -125,10 +130,29 @@ pub fn recognize(w: u32, h: u32, rgb: &[u8]) -> Value {
                 h as i32,
             )?;
             let result = engine.RecognizeAsync(&bitmap)?.get()?;
-            Ok(result.Text()?.to_string_lossy())
+            // Keep line boundaries for per-line redaction in the local history.
+            let lines=result.Lines()?;
+            let mut text=String::new();
+            for idx in 0..lines.Size()? {
+                if !text.is_empty() {text.push('\n');}
+                let line=lines.GetAt(idx)?;
+                text.push_str(&line.Text()?.to_string_lossy());
+                if local_geometry {
+                    let words=line.Words()?;
+                    for k in 0..words.Size()? {
+                        let word=words.GetAt(k)?;
+                        let r=word.BoundingRect()?;
+                        if boxes.len()<5000 {
+                            boxes.push(json!([word.Text()?.to_string_lossy(),1000.*r.X/w as f32,1000.*(r.Y+r.Height/2.)/h as f32]));
+                        }
+                    }
+                }
+            }
+            Ok(text)
         };
         match recognize() {
             Ok(text) => {
+                if local_geometry {return json!({"words":boxes})}
                 let safe = crate::state::sanitize_text(&text);
                 info["status"] = json!(if safe.trim().is_empty() {
                     "empty"

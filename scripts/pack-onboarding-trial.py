@@ -6,8 +6,6 @@ import re
 from zipfile import ZipFile, ZIP_DEFLATED
 
 DIST = Path(__file__).resolve().parents[1] / "dist"
-CANDIDATE = DIST / "bob-pilot-starter-preview.exe"
-PACKAGE = DIST / "BobPilot-Starter-Windows-x64-Trial.zip"
 GUIDE = """
 
 1  解压并打开
@@ -26,7 +24,7 @@ GUIDE = """
 首次使用时，选择服务商，核对服务地址和模型，粘贴自己的 API Key，点击「保存」。
 密钥可在服务商的开发者平台创建。不要输入登录密码或把密钥粘贴到聊天框。
 已有主力模型密钥时直接显示桌宠。选「稍后设置」后，重启不会反复弹窗。
-未配置时小球静止，中心圆点缓慢明暗变化。点小球或「点我配置 AI」即可继续。
+未配置时小球静止，整个小球缓慢明暗变化。点小球或「点我配置 AI」即可继续。
 保存后可自行选择「测试连接」，然后点击「回到桌宠」。
 
 3  试一句话
@@ -35,13 +33,16 @@ GUIDE = """
 右键小球，打开「高级设置与模型」，可以切换模型或调整权限。
 
 本包不含密钥或赠送额度。保存本身不发起模型请求，测试连接和对话可能计费。
-快速设置默认只读，发送截图需要另行勾选。对话和获准的截图可能发给所选服务商。
-试用请使用虚构信息，避免发送敏感内容，遵守所在单位的数据使用规定。
+视觉模型会收到与任务相关的屏幕画面。需要操作电脑时，选择「允许并记住」「仅本次」或「取消」。
+右键小球即可关闭自动操作。输入「教我做」可让助手提供指引。
+打开未读会话可能标记已读，请在本机确认范围。右键小球可查看调试历史或导出本地脱敏诊断。
+本机加密保存对话 7 天、临时文字 2 小时、步骤 24 小时。诊断报告由你主动导出，请自行保管。
+初次试用建议使用虚构信息，避免发送敏感内容，遵守所在单位的数据使用规定。
 """
 
 
 RELEASE_EXE = DIST / "bob-pilot.exe"
-RELEASE_ZIP = DIST / "bob-pilot-0.2.0-windows-x64.zip"
+RELEASE_ZIP = DIST / "bob-pilot-0.3.0-windows-x64.zip"
 
 
 def check_build_paths(exe):
@@ -58,13 +59,29 @@ def check_build_paths(exe):
             raise ValueError("Windows profile path detected. Rebuild with scripts/build-rs.ps1.")
 
 
-def main():
+def trial_paths():
     parser = ArgumentParser()
-    parser.add_argument("--release", action="store_true")
-    release = parser.parse_args().release
-    source, package = (RELEASE_EXE, RELEASE_ZIP) if release else (CANDIDATE, PACKAGE)
+    target = parser.add_mutually_exclusive_group()
+    target.add_argument("--release", action="store_true")
+    target.add_argument("--candidate", choices=["p23", "p23a", "p23b", "p23c", "p23d", "p24", "p26", "p26b", "p27", "p27b", "p27c", "p28", "p28b", "p28c", "p28d", "p28e", "p28f", "p28g", "p28h", "p29", "p30"], default="p23")
+    args = parser.parse_args()
+    if args.release:
+        return RELEASE_EXE, RELEASE_ZIP
+    tag = args.candidate
+    return DIST / f"bob-pilot-{tag}-preview.exe", DIST / f"BobPilot-P{tag[1:]}-Windows-x64-Trial.zip"
+
+
+def main():
+    source, package = trial_paths()
+    release = source == RELEASE_EXE
     exe = source.read_bytes()
-    title = "BobPilot  ·  Windows x64\nP22d  单文件正式版" if release else "BobPilot  ·  Windows x64 试用版\n单文件试用候选版"
+    title = "BobPilot  ·  Windows x64\nP30  单文件正式版 · 0.3.0" if release else "BobPilot  ·  Windows x64 试用版\n单文件试用候选版"
+    if source.name == "bob-pilot-p30-preview.exe":
+        title += "\nP30 · 先退出旧桌宠。右键小球查看调试历史或导出本机脱敏诊断报告。"
+    if source.name == "bob-pilot-p29-preview.exe":
+        title += "\nP29 · 请先退出旧桌宠。右键小球，确认调试历史首行显示 P29。"
+    if source.name == "bob-pilot-p28h-preview.exe":
+        title += "\nP28h · 请先正常退出旧桌宠。打开后右键小球，确认调试历史首行显示 P28h。"
     guide = (title + GUIDE).replace("\n", "\r\n").encode("utf-8-sig")
     if not exe.startswith(b"MZ"):
         raise ValueError("Expected a Windows executable")

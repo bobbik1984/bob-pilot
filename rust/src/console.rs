@@ -8,7 +8,7 @@ use crate::brain::{
 use crate::mcp::build_connect_spec;
 use crate::safety::KillSwitch;
 use crate::state::{
-    clear_recent_chat, load_agents_md, load_prefs, load_recent_chat, read_budget_status,
+    clear_recent_chat, load_agents_md, load_prefs, read_budget_status,
     save_agents_md, save_prefs_patch, AuditLogger,
 };
 use serde_json::{json, Map, Value};
@@ -394,7 +394,8 @@ mod win32_native {
         let prefs = load_prefs(root);
         assert!(prefs.control_mode == "observe");
         let cfg = crate::brain::BrainConfig::load(root);
-        assert!(!cfg.api_key.is_empty() && !cfg.supports_vision);
+        assert!(!cfg.api_key.is_empty());
+        assert_eq!(cfg.supports_vision, cfg.catalog.model(&cfg.provider, &cfg.model).is_some_and(|m| m.vision()));
         assert!(!onboarding::needs_setup(root));
     }
 
@@ -864,7 +865,12 @@ fn build_console_state(state_root: &Path) -> Value {
     let budget = read_budget_status(state_root);
     let ks = KillSwitch::new(state_root).status();
     let agents_md = load_agents_md(state_root);
-    let chat_turns = load_recent_chat(state_root).len();
+    let chat_turns = {
+        #[cfg(windows)]
+        {crate::hud::debug_history::History::open(state_root).len()}
+        #[cfg(not(windows))]
+        {crate::state::load_recent_chat(state_root).len()}
+    };
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("bob-pilot.exe"));
     let connect = build_connect_spec(state_root, &exe);
     let audit = AuditLogger::new(state_root).tail(60);
@@ -880,6 +886,7 @@ fn build_console_state(state_root: &Path) -> Value {
         "budget": budget,
         "kill_switch": ks,
         "agents_md": agents_md,
+        "intents":crate::intent::settings(state_root),
         "chat_turns": chat_turns,
         "connect": connect,
         "mcp_latency": latency,
@@ -982,6 +989,10 @@ fn handle_connection(stream: &mut TcpStream, state_root: &Path, port: u16, token
                 Ok(prefs) => write_json(stream, 200, &json!({ "ok": true, "prefs": prefs })),
                 Err(e) => write_json(stream, 400, &json!({ "ok": false, "error": e })),
             }
+        }
+        ("POST", "/api/intents") => {
+            let response=crate::intent::manage(state_root,&body_json);
+            write_json(stream,200,&response);
         }
         ("POST", "/api/agents-md") => {
             let content = body_json.get("content").and_then(|v| v.as_str()).unwrap_or("");
@@ -1086,6 +1097,10 @@ mod tests {
         assert!(result.contains("\"refresh_status\":\"disabled\""));
         assert!(!result.contains("key_hint"));
 
+        let body=r#"{"op":"learning","enabled":false}"#;
+        let post=format!("POST /api/intents HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Length: {}\r\n",handle.port,body.len());
+        assert!(send_raw(&format!("{post}\r\n{body}")).starts_with("HTTP/1.1 401"));
+        assert!(send_raw(&format!("{post}X-BobPilot-Token: {}\r\n\r\n{body}",handle.token)).contains("\"learning\":false"));
         // Authorized HTML
         let r_html = send_raw(&format!("GET /?token={} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", handle.token, handle.port));
         assert!(r_html.starts_with("HTTP/1.1 200"));

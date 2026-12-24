@@ -22,7 +22,7 @@ def function(name, result, *args):
     return fn
 
 
-def run(exe):
+def run(exe, *, p23=False):
     name = "BobPilotFixture" + uuid4().hex
     create = function("CreateDesktopW", w.HANDLE, w.LPCWSTR, c.c_void_p, c.c_void_p,
                       w.DWORD, w.DWORD, c.c_void_p)
@@ -49,18 +49,26 @@ def run(exe):
             si,pi=Startup(),Info()
             si.cb=c.sizeof(si)
             si.desktop=name
-            command=c.create_unicode_buffer(sp.list2cmdline([sys.executable,"-B","-X","utf8",str(Path(__file__).resolve()),"--fixture",name]))
+            interpreter = Path(sys.executable)
+            script = Path(__file__).resolve()
+            if p23:
+                # A temporary process with the protected client name, on this desktop only.
+                env.update(PYTHONHOME=sys.base_prefix, PATH=sys.base_prefix + os.pathsep + env["PATH"])
+                interpreter = root / "Weixin.exe"
+                shutil.copy2(sys.executable, interpreter)
+                script = script.with_name("check-p23.py")
+            command=c.create_unicode_buffer(sp.list2cmdline([str(interpreter),"-B","-X","utf8",str(script),"--fixture",name]))
             block=c.create_unicode_buffer("\0".join(k+"="+v for k,v in sorted(env.items()))+"\0")
             if not kernel.CreateProcessW(None,command,None,None,False,sp.CREATE_NO_WINDOW|0x400,block,tmp,c.byref(si),c.byref(pi)):
                 raise c.WinError(c.get_last_error())
             kernel.CloseHandle(w.HANDLE(pi.thread))
             try:
-                status=kernel.WaitForSingleObject(w.HANDLE(pi.process),18000)
+                status=kernel.WaitForSingleObject(w.HANDLE(pi.process),35000 if p23 else 18000)
                 log=(root/"fixture.log").read_text(encoding="utf-8")
                 print(log)
                 code=w.DWORD()
                 assert kernel.GetExitCodeProcess(w.HANDLE(pi.process),c.byref(code))
-                assert status==0 and code.value==0 and "P12 OK" in log
+                assert status==0 and code.value==0 and ("P23 OK" if p23 else "P12 OK") in log
             finally:
                 kernel.CloseHandle(w.HANDLE(pi.process))
     finally:

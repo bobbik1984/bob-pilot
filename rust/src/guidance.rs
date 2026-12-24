@@ -6,7 +6,7 @@ mod native;
 #[cfg(windows)]
 mod route;
 #[cfg(windows)]
-pub(crate) use native::{freeze, guide, pick, pointer, prepare};
+pub(crate) use native::{freeze, guide, im_text, pick, pointer, prepare, motion, uncovered};
 #[cfg(windows)]
 pub(crate) use route::{local_command, status};
 static EPOCH: AtomicU64 = AtomicU64::new(0);

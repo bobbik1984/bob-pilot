@@ -6,9 +6,10 @@ use std::{
     time::{Duration, Instant},
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
+pub(crate) mod search;
 mod taskbar;
 
-fn identity(a: &WindowInfo, b: &WindowInfo) -> bool {
+pub(crate) fn identity(a: &WindowInfo, b: &WindowInfo) -> bool {
     a.hwnd == b.hwnd
         && a.pid != 0
         && a.pid == b.pid
@@ -18,24 +19,40 @@ fn identity(a: &WindowInfo, b: &WindowInfo) -> bool {
 fn matches_now(w: &WindowInfo) -> bool {
     get_window_info(Some(w.hwnd)).is_some_and(|v| identity(w, &v) && !v.is_elevated)
 }
+pub(crate) fn obstacle(w: &WindowInfo, gate: &ActionGate) -> Option<&'static str> {
+    if w.hwnd == 0 || w.pid == 0 || w.process_name.is_empty() {
+        return Some("process_unverified");
+    }
+    if w.pid == std::process::id() {
+        return Some("self_window");
+    }
+    if w.is_elevated {
+        return Some(if query_process_info(w.pid).1 == Some(true) {
+            "elevated_window_uipi"
+        } else {
+            "process_unverified"
+        });
+    }
+    if gate
+        .is_privacy_blacklisted(&w.process_name, &w.title)
+        .is_some()
+    {
+        return Some("privacy_blacklist");
+    }
+    let decision = gate.evaluate(
+        &ActionRequest {
+            channel: "desktop".into(),
+            action: "focus_window".into(),
+            origin_or_process: w.process_name.clone(),
+            window_title: w.title.clone(),
+            ..Default::default()
+        },
+        false,
+    );
+    (!decision.allowed).then_some("denied")
+}
 fn eligible(w: &WindowInfo, gate: &ActionGate) -> bool {
-    w.hwnd != 0
-        && !w.process_name.is_empty()
-        && w.pid != std::process::id()
-        && !w.is_elevated
-        && gate.check_control_mode("desktop_focus_window").is_none()
-        && gate
-            .evaluate(
-                &ActionRequest {
-                    channel: "desktop".into(),
-                    action: "focus_window".into(),
-                    origin_or_process: w.process_name.clone(),
-                    window_title: w.title.clone(),
-                    ..Default::default()
-                },
-                false,
-            )
-            .allowed
+    obstacle(w, gate).is_none() && gate.check_control_mode("desktop_focus_window").is_none()
 }
 fn foreground() -> isize {
     unsafe { GetForegroundWindow() as isize }
@@ -142,6 +159,41 @@ fn native(
     watch(w, old, ks, cancel, 650)
 }
 
+fn restore_for_read(
+    w: &WindowInfo,
+    prev: isize,
+    ks: &KillSwitch,
+    cancel: Option<&AtomicBool>,
+    trace: &mut Value,
+) -> Result<bool, String> {
+    let _lease = crate::input_guard::INPUT.enter().ok_or("cancelled")?;
+    wait_for_user_idle(ks, cancel, 0)?;
+    if !matches_now(w) || foreground() != prev || unsafe { IsIconic(w.hwnd as _) == 0 } {
+        return Err("target_changed".into());
+    }
+    trace["method"] = json!("show_no_activate");
+    if unsafe { ShowWindowAsync(w.hwnd as _, SW_SHOWNOACTIVATE) == 0 } {
+        return Err("window_minimized".into());
+    }
+    trace["restore_requested"] = json!(true);
+    let start = Instant::now();
+    loop {
+        wait_for_user_idle(ks, cancel, 0)?;
+        if !matches_now(w) || ![prev, w.hwnd, 0].contains(&foreground()) {
+            return Err("target_changed".into());
+        }
+        if settled(w) {
+            return watch(w, prev, ks, cancel, 220);
+        }
+        if unsafe { IsIconic(w.hwnd as _) == 0 && IsWindowVisible(w.hwnd as _) != 0 }
+            || start.elapsed() >= Duration::from_millis(650)
+        {
+            return Ok(false);
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
 pub(super) fn native_only(
     hwnd: isize,
     ks: &KillSwitch,
@@ -163,6 +215,8 @@ struct ReturnPoint {
     old: WindowInfo,
     target: WindowInfo,
     tick: u32,
+    restored_minimized: bool,
+    browser_owner: Option<WindowInfo>,
 }
 thread_local! {
     static BACK:RefCell<Option<ReturnPoint>>=const{RefCell::new(None)};
@@ -174,7 +228,7 @@ pub(crate) fn bind_hud_origin(origin: Option<(isize, WindowInfo)>) {
 }
 fn first_origin(old: Option<WindowInfo>, gate: &ActionGate) -> Option<WindowInfo> {
     let old = old?;
-    let hint = HUD_ORIGIN.with(|h| h.take());
+    let hint = HUD_ORIGIN.with(|h| h.borrow().clone());
     if let Some(p) = BACK.with(|b| b.borrow().clone()) {
         if identity(&p.target, &old)
             && unchanged(
@@ -185,6 +239,8 @@ fn first_origin(old: Option<WindowInfo>, gate: &ActionGate) -> Option<WindowInfo
         {
             return Some(p.old);
         }
+        // A broken chain cannot nominate a new foreground owner.
+        return None;
     }
     if old.pid == std::process::id() {
         return hint
@@ -200,15 +256,29 @@ pub(crate) fn clear() {
 fn unchanged(saved: u32, now: Option<u32>, agent: u32) -> bool {
     now.is_some_and(|n| n == saved || (agent != 0 && n == agent))
 }
+impl ReturnPoint {
+    fn still_visiting(&self, gate: &ActionGate) -> bool {
+        settled(&self.target)
+            && eligible(&self.target, gate)
+            && self.browser_owner.as_ref().is_none_or(|owner| {
+                matches_now(owner)
+                    && eligible(owner, gate)
+                    && search::owned_surface(&self.target, owner)
+            })
+    }
+}
 fn restore(hwnd: isize, gate: &ActionGate, ks: &KillSwitch, cancel: Option<&AtomicBool>) -> Value {
     let Some(p) = BACK.with(|b| b.take()) else {
         return crate::hitl::reject("target_changed");
     };
-    let reason = if p.target.hwnd != hwnd || !settled(&p.target) {
+    if p.target.hwnd == hwnd && settled(&p.old) && eligible(&p.old, gate) {
+        return json!({"ok":true,"status":"ok","method":"already_returned","foreground_confirmed":true});
+    }
+    let reason = if p.target.hwnd != hwnd || !p.still_visiting(gate) {
         Some("visited_window_changed")
     } else if !eligible(&p.old, gate) {
         Some("policy_denied")
-    } else if !matches_now(&p.old) {
+    } else if !matches_now(&p.old) || unsafe { IsIconic(p.old.hwnd as _) != 0 } {
         Some("origin_changed")
     } else if !unchanged(
         p.tick,
@@ -227,8 +297,9 @@ fn restore(hwnd: isize, gate: &ActionGate, ks: &KillSwitch, cancel: Option<&Atom
     if let Err(s) = wait_for_user_idle(ks, cancel, 0) {
         return crate::hitl::reject(&s);
     }
-    if !settled(&p.target)
+    if !p.still_visiting(gate)
         || !matches_now(&p.old)
+        || unsafe { IsIconic(p.old.hwnd as _) != 0 }
         || !unchanged(
             p.tick,
             input_tick(),
@@ -238,9 +309,39 @@ fn restore(hwnd: isize, gate: &ActionGate, ks: &KillSwitch, cancel: Option<&Atom
         return crate::hitl::reject("target_changed");
     }
     let mut trace = json!({"hwnd":p.old.hwnd,"restoring":true});
-    match native(&p.old, hwnd, ks, cancel, &mut trace) {
+    let mut outcome = native(&p.old, hwnd, ks, cancel, &mut trace);
+    // If the OS declined activation, undo only our own temporary restore.
+    // Windows decides who becomes active. Never force a second switch.
+    if matches!(outcome, Ok(false))
+        && p.restored_minimized
+        && trace["set_foreground_returned"] == false
+        && wait_for_user_idle(ks, cancel, 0).is_ok()
+        && settled(&p.target)
+        && eligible(&p.target, gate)
+        && matches_now(&p.old)
+        && unchanged(
+            p.tick,
+            input_tick(),
+            LAST_AGENT_INPUT_TICK.load(Ordering::Acquire),
+        )
+    {
+        if let Some(_lease) = crate::input_guard::INPUT.enter() {
+            if unsafe { ShowWindowAsync(hwnd as _, SW_MINIMIZE) != 0 } {
+                trace["method"] = json!("undo_temporary_restore");
+                outcome = watch(&p.old, hwnd, ks, cancel, 650);
+            }
+        }
+    }
+    match outcome {
         Ok(ok) => {
             trace["ok"] = json!(ok);
+            trace["foreground_confirmed"] = json!(ok);
+            if !ok {
+                trace["return_reason"] = json!(if trace["set_foreground_returned"]==false {
+                    "activation_declined"
+                } else { "focus_unverified" });
+                trace["next_action"] = json!("leave_focus_with_user");
+            }
             trace["status"] = json!(if ok { "ok" } else { "focus_not_confirmed" });
             trace
         }
@@ -268,38 +369,88 @@ pub(crate) fn focus(
     ks: &KillSwitch,
     cancel: Option<&AtomicBool>,
 ) -> Value {
-    if args["hwnd"].as_i64() != Some(w.hwnd as i64) || !eligible(w, gate) {
-        return crate::hitl::reject("denied");
+    if args["hwnd"].as_i64() != Some(w.hwnd as i64) {
+        return crate::hitl::reject("target_changed");
     }
+    if let Some(r) = gate.check_control_mode("desktop_focus_window") {
+        return r;
+    }
+    if let Some(code) = obstacle(w, gate) {
+        return crate::hitl::reject(code);
+    }
+
     if args["restore_previous"] == true {
         return restore(w.hwnd, gate, ks, cancel);
     }
     let start = Instant::now();
-    if let Err(s) = wait_for_user_idle(ks, cancel, 6000) {
-        return crate::hitl::reject(&s);
+    let target = crate::hitl::hash((w.hwnd, w.pid, &w.process_name, &w.title));
+    let task = crate::hitl::current();
+    let preflight = if args["temporary"] == true && !w.is_foreground && args["taskbar_only"] != true {
+        cooperate::wait(w,ks,cancel).map_err(str::to_owned)
+    } else {wait_for_user_idle(ks, cancel, 6000)};
+    if let Err(s) = preflight {
+        let mut result = crate::hitl::reject(&s);
+        if matches!(s.as_str(), "paused_user_busy" | "focus_lost" | "human_takeover") {
+            if let Some(t) = &task {
+                t.focus_preflight(target, false);
+            }
+            result["phase"] = json!("before_activation");
+        }
+        return result;
+    }
+    if args["temporary"]==true && ks.input_gate().control_mode!=gate.control_mode {
+        return crate::hitl::reject("denied");
+    }
+    if !matches_now(w) || task.as_ref().is_some_and(|t| !t.focus_preflight(target, true)) {
+        return crate::hitl::reject("target_changed");
+    }
+    if let Some(t) = task {
+        t.bind(crate::hitl::Surface::Native(w.hwnd, w.pid));
     }
     let old = get_window_info(None);
     let prev = old.as_ref().map_or(0, |v| v.hwnd);
     let mut trace = json!({"ok":false,"hwnd":w.hwnd,"status":"focus_not_confirmed","was_minimized":w.is_minimized});
     let via_shell = args["taskbar_only"] == true;
     if via_shell && args["taskbar_fallback"] != true {
-        return crate::hitl::reject("denied");
+        return crate::hitl::reject("invalid_taskbar_request");
     }
+    let initial_tick = input_tick();
     let origin = if args["temporary"] == true && prev != w.hwnd {
         first_origin(old, gate)
     } else {
         None
     };
-    let mut result = if via_shell && prev != w.hwnd {
+    // A window-bound read only needs pixels. Never toggle Explorer, activate
+    // the app or retry a foreground write just because WGC needs a surface.
+    let background_read = w.is_minimized
+        && args["read_only_restore"] == true
+        && args["temporary"] == true
+        && !via_shell
+        && prev != w.hwnd;
+    let mut result = if background_read {
+        restore_for_read(w, prev, ks, cancel, &mut trace)
+    } else if via_shell && prev != w.hwnd {
         Ok(false)
     } else {
         native(w, prev, ks, cancel, &mut trace)
     };
+    // Restoration and foreground ownership are independent. Do not toggle an
+    // already restored taskbar button just to read a window-bound WGC frame.
+    let restored = matches!(result, Ok(false))
+        && trace["restore_requested"] == true
+        && get_window_info(Some(w.hwnd)).is_some_and(|v| {
+            identity(w, &v)
+                && !v.is_minimized
+                && !v.is_elevated
+                && unsafe { IsWindowVisible(w.hwnd as _) != 0 }
+        });
+    trace["window_restored"] = json!(restored || (matches!(result, Ok(true)) && w.is_minimized));
     if matches!(result, Ok(false))
+        && !background_read
+        && !(restored && args["read_only_restore"] == true)
         && args["taskbar_fallback"] == true
         && prev != 0
         && foreground() == prev
-        && !crate::uia_html::is_uia_forbidden_process(&w.process_name)
         && matches_now(w)
     {
         result = taskbar::activate(w, prev, gate, ks, cancel, &mut trace);
@@ -312,12 +463,22 @@ pub(crate) fn focus(
                 clear();
             } else if prev != w.hwnd {
                 clear();
-                if let (Some(old), Some(tick)) = (origin, input_tick()) {
-                    if !identity(&old, w) && eligible(&old, gate) && matches_now(&old) {
+                if let (Some(old), Some(tick)) = (origin, initial_tick) {
+                    if unchanged(
+                        tick,
+                        input_tick(),
+                        LAST_AGENT_INPUT_TICK.load(Ordering::Acquire),
+                    ) && !identity(&old, w)
+                        && eligible(&old, gate)
+                        && matches_now(&old)
+                    {
                         BACK.with(|b| {
                             b.replace(Some(ReturnPoint {
                                 old,
                                 target: w.clone(),
+                                browser_owner: None,
+                                restored_minimized: w.is_minimized
+                                    && trace["restore_requested"] == true,
                                 tick,
                             }))
                         });
@@ -327,6 +488,20 @@ pub(crate) fn focus(
             }
         }
         Ok(false) => {
+            if restored && args["read_only_restore"] == true {
+                trace["ok"]=json!(true);
+                trace["status"]=json!("restored_for_read");
+                trace["foreground_confirmed"]=json!(false);
+                trace["next_action"] = json!("read_same_window_only");
+                trace["duration_ms"] = json!(start.elapsed().as_millis() as u64);
+                // The previous visit still owns the foreground, if there was one.
+                return trace;
+            }
+            if background_read {
+                clear();
+                trace["status"] = json!("window_minimized");
+                return trace;
+            }
             trace["next_action"] = json!("wait_for_user_activation");
             if matches_now(w) && wait_for_user_idle(ks, cancel, 0).is_ok() {
                 let f = FLASHWINFO {

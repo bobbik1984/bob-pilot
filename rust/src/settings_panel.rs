@@ -1,4 +1,4 @@
-//! Sleek minimal single-column right-click menu (`256px` wide, zero Win32 child `EDIT` controls).
+//! Sleek minimal single-column right-click menu (`280 logical px` wide, zero Win32 child `EDIT` controls).
 //! Detailed model/thinking/key/telemetry controls live in the embedded Geek Advanced Web Console (`console.rs`).
 
 use std::path::PathBuf;
@@ -7,15 +7,18 @@ use std::path::PathBuf;
 pub enum PanelCommand {
     ResumePaused,
     AskPoint,
+    AskMotion,
+    Standby,
     AskRegion,
     OpenAdvancedConsole,
     SetControlMode(String),
-    SetWechatMode(String),
     TogglePinInput,
     Minimize,
     ToggleTheme,
     CopyAgentConnect,
     OpenWorkEdge,
+    DebugHistory,
+    ExportDiagnostic,
     ClearHistory,
     ToggleKillSwitch,
     Quit,
@@ -31,7 +34,6 @@ pub struct PanelOpenSnapshot {
     pub scale: f32,
     pub dark_mode: bool,
     pub control_mode: String,
-    pub wechat_mode: String,
     pub pin_input: bool,
     #[allow(dead_code)]
     pub is_stopped: bool,
@@ -131,20 +133,19 @@ pub struct MenuLayout {
     pub pad: i32,
     pub header_card: PanelRect,
     pub resume_btn: Option<PanelRect>,
-    pub ctrl_label_y: i32,
-    pub ctrl_group: PanelRect,
-    pub ctrl_segs: [PanelRect; 4],
-    pub wx_label_y: i32,
-    pub wx_group: PanelRect,
-    pub wx_segs: [PanelRect; 3],
+    pub toggle_control: PanelRect,
     pub div1_y: i32,
     pub toggle_pin: PanelRect,
     pub row_minimize: PanelRect,
+    pub row_history: PanelRect,
     pub toggle_theme: PanelRect,
     pub div2_y: i32,
+    pub row_watch: PanelRect,
+    pub row_motion: PanelRect,
     pub row_point: PanelRect,
     pub row_region: PanelRect,
     pub row_advanced: PanelRect,
+    pub row_export: PanelRect,
     pub row_edge: PanelRect,
     pub row_copy: PanelRect,
     pub row_clear: PanelRect,
@@ -153,25 +154,21 @@ pub struct MenuLayout {
     pub btn_quit: PanelRect,
 }
 
-fn split_segments<const N: usize>(group: PanelRect, pad: i32) -> [PanelRect; N] {
-    let inner_w = (group.w - pad * 2).max(N as i32);
-    let seg_w = inner_w / N as i32;
-    let mut out = [PanelRect::new(0, 0, 0, 0); N];
-    for i in 0..N {
-        let x = group.x + pad + i as i32 * seg_w;
-        let w = if i + 1 == N {
-            group.right() - pad - x
-        } else {
-            seg_w
-        };
-        out[i] = PanelRect::new(x, group.y + pad, w.max(1), (group.h - pad * 2).max(1));
+fn menu_for_work_area(scale: f32, paused: bool, available: i32) -> MenuLayout {
+    let layout = compute_menu_layout(scale, paused, 0);
+    if layout.height <= available {
+        return layout;
     }
-    out
+    // Short work areas lose vertical padding first, never character height.
+    let rows = if paused { 11 } else { 10 };
+    let trim = ((layout.height - available + rows - 1) / rows).min((7.0 * scale).round() as i32);
+    compute_menu_layout(scale, paused, trim)
 }
 
-pub fn compute_menu_layout(scale: f32, paused_task_present: bool) -> MenuLayout {
+fn compute_menu_layout(scale: f32, paused_task_present: bool, trim: i32) -> MenuLayout {
     let s = |v: f32| (v * scale.max(0.85)).round() as i32;
-    let width = s(256.0);
+    let width = s(280.0);
+    let row_h = s(34.0) - trim;
     let pad = s(10.0);
     let inner_w = width - pad * 2;
     let mut y = pad;
@@ -180,32 +177,24 @@ pub fn compute_menu_layout(scale: f32, paused_task_present: bool) -> MenuLayout 
     y = header_card.bottom() + s(8.0);
 
     let resume_btn = if paused_task_present {
-        let r = PanelRect::new(pad, y, inner_w, s(32.0));
+        let r = PanelRect::new(pad, y, inner_w, row_h + s(2.0));
         y = r.bottom() + s(8.0);
         Some(r)
     } else {
         None
     };
 
-    let ctrl_label_y = y;
-    y += s(16.0);
-    let ctrl_group = PanelRect::new(pad, y, inner_w, s(28.0));
-    let ctrl_segs = split_segments::<4>(ctrl_group, s(2.0));
-    y = ctrl_group.bottom() + s(8.0);
-
-    let wx_label_y = y;
-    y += s(16.0);
-    let wx_group = PanelRect::new(pad, y, inner_w, s(28.0));
-    let wx_segs = split_segments::<3>(wx_group, s(2.0));
-    y = wx_group.bottom() + s(8.0);
+    let toggle_control = PanelRect::new(pad, y, inner_w, row_h + s(2.0));
+    y = toggle_control.bottom() + s(6.0);
 
     let div1_y = y;
     y += s(7.0);
 
-    let row_h = s(30.0);
     let toggle_pin = PanelRect::new(pad, y, inner_w, row_h);
     y = toggle_pin.bottom() + s(1.0);
-    let row_minimize = PanelRect::new(pad, y, inner_w, row_h);
+    let half = (inner_w - s(4.0)) / 2;
+    let row_minimize = PanelRect::new(pad, y, half, row_h);
+    let row_history = PanelRect::new(pad + inner_w - half, y, half, row_h);
     y = row_minimize.bottom() + s(1.0);
     let toggle_theme = PanelRect::new(pad, y, inner_w, row_h);
     y = toggle_theme.bottom() + s(6.0);
@@ -213,18 +202,19 @@ pub fn compute_menu_layout(scale: f32, paused_task_present: bool) -> MenuLayout 
     let div2_y = y;
     y += s(7.0);
 
-    let act_h = s(29.0);
-    let row_advanced = PanelRect::new(pad, y, inner_w, act_h);
+    let row_advanced = PanelRect::new(pad, y, inner_w, row_h);
     y = row_advanced.bottom() + s(1.0);
-    let half = (inner_w - s(4.0)) / 2;
-    let row_point = PanelRect::new(pad, y, half, act_h);
-    let row_region = PanelRect::new(pad + inner_w - half, y, half, act_h);
+    let row_point = PanelRect::new(pad, y, half, row_h);
+    let row_region = PanelRect::new(pad + inner_w - half, y, half, row_h);
     y = row_point.bottom() + s(1.0);
-    let row_edge = PanelRect::new(pad, y, inner_w, act_h);
+    let row_motion = PanelRect::new(pad,y,half,row_h);
+    let row_watch = PanelRect::new(pad + inner_w - half,y,half,row_h);
+    y = row_watch.bottom()+s(1.0);
+    let row_edge = PanelRect::new(pad, y, half, row_h);
+    let row_export = PanelRect::new(pad + inner_w - half,y,half,row_h);
     y = row_edge.bottom() + s(1.0);
-    let row_copy = PanelRect::new(pad, y, inner_w, act_h);
-    y = row_copy.bottom() + s(1.0);
-    let row_clear = PanelRect::new(pad, y, inner_w, act_h);
+    let row_copy = PanelRect::new(pad, y, half, row_h);
+    let row_clear = PanelRect::new(pad + inner_w - half, y, half, row_h);
     y = row_clear.bottom() + s(6.0);
 
     let div3_y = y;
@@ -232,8 +222,8 @@ pub fn compute_menu_layout(scale: f32, paused_task_present: bool) -> MenuLayout 
 
     let gap = s(8.0);
     let half_w = (inner_w - gap) / 2;
-    let btn_kill = PanelRect::new(pad, y, half_w, s(30.0));
-    let btn_quit = PanelRect::new(pad + half_w + gap, y, inner_w - half_w - gap, s(30.0));
+    let btn_kill = PanelRect::new(pad, y, half_w, row_h);
+    let btn_quit = PanelRect::new(pad + half_w + gap, y, inner_w - half_w - gap, row_h);
     y = btn_kill.bottom() + pad;
 
     MenuLayout {
@@ -242,19 +232,16 @@ pub fn compute_menu_layout(scale: f32, paused_task_present: bool) -> MenuLayout 
         pad,
         header_card,
         resume_btn,
-        ctrl_label_y,
-        ctrl_group,
-        ctrl_segs,
-        wx_label_y,
-        wx_group,
-        wx_segs,
+        toggle_control,
         div1_y,
         toggle_pin,
         row_minimize,
+        row_history,
         toggle_theme,
         div2_y,
-        row_point, row_region,
+        row_point, row_region,row_motion,row_watch,
         row_advanced,
+        row_export,
         row_edge,
         row_copy,
         row_clear,
@@ -267,18 +254,17 @@ pub fn compute_menu_layout(scale: f32, paused_task_present: bool) -> MenuLayout 
 pub fn hover_zone_id(layout: &MenuLayout, px: i32, py: i32) -> u16 {
     if layout.header_card.contains(px, py) { return 1; }
     if layout.resume_btn.map(|r| r.contains(px, py)).unwrap_or(false) { return 2; }
-    for (i, r) in layout.ctrl_segs.iter().enumerate() {
-        if r.contains(px, py) { return 10 + i as u16; }
-    }
-    for (i, r) in layout.wx_segs.iter().enumerate() {
-        if r.contains(px, py) { return 20 + i as u16; }
-    }
+    if layout.toggle_control.contains(px, py) { return 10; }
     if layout.toggle_pin.contains(px, py) { return 30; }
+    if layout.row_history.contains(px, py) { return 48; }
     if layout.row_minimize.contains(px, py) { return 31; }
     if layout.toggle_theme.contains(px, py) { return 32; }
+    if layout.row_motion.contains(px,py) {return 46;}
+    if layout.row_watch.contains(px,py) {return 47;}
     if layout.row_point.contains(px, py) { return 44; }
     if layout.row_region.contains(px, py) { return 45; }
     if layout.row_advanced.contains(px, py) { return 40; }
+    if layout.row_export.contains(px,py) {return 49;}
     if layout.row_edge.contains(px, py) { return 41; }
     if layout.row_copy.contains(px, py) { return 42; }
     if layout.row_clear.contains(px, py) { return 43; }
@@ -291,7 +277,6 @@ pub fn hover_zone_id(layout: &MenuLayout, px: i32, py: i32) -> u16 {
 pub struct MenuRenderState {
     pub dark_mode: bool,
     pub control_mode: String,
-    pub wechat_mode: String,
     pub pin_input: bool,
     #[allow(dead_code)]
     pub is_stopped: bool,
@@ -439,26 +424,10 @@ pub fn render_menu_bgra(buf: &mut [u8], layout: &MenuLayout, st: &MenuRenderStat
         fill_round_rect_bgra(buf, bw, bh, rb, r_sm, if hov { pal.warn } else { pal.warn_soft }, 1.0);
     }
 
-    let draw_segs = |buf: &mut [u8], group: PanelRect, segs: &[PanelRect], active: usize| {
-        fill_round_rect_bgra(buf, bw, bh, group, r_sm, pal.surface2, 1.0);
-        for (i, seg) in segs.iter().enumerate() {
-            if i == active {
-                fill_round_rect_bgra(buf, bw, bh, *seg, r_sm - 1.5, pal.accent, 1.0);
-            } else if seg.contains(st.hover_x, st.hover_y) {
-                fill_round_rect_bgra(buf, bw, bh, *seg, r_sm - 1.5, pal.surface3, 1.0);
-            }
-        }
-    };
-
-    let ctrl_idx = match st.control_mode.as_str() { "observe" => 0, "tutor" => 1, "copilot" => 2, _ => 3 };
-    draw_segs(buf, layout.ctrl_group, &layout.ctrl_segs, ctrl_idx);
-
-    let wx_idx = match st.wechat_mode.as_str() { "readonly" => 0, "draft_assist" => 1, _ => 2 };
-    draw_segs(buf, layout.wx_group, &layout.wx_segs, wx_idx);
-
     draw_divider(buf, bw, bh, layout.pad, layout.width - layout.pad, layout.div1_y, pal.line);
 
     for (rect, on) in [
+        (layout.toggle_control, matches!(st.control_mode.as_str(), "copilot" | "auto")),
         (layout.toggle_pin, st.pin_input),
         (layout.toggle_theme, st.dark_mode),
     ] {
@@ -477,7 +446,7 @@ pub fn render_menu_bgra(buf: &mut [u8], layout: &MenuLayout, st: &MenuRenderStat
         if adv_hov { pal.accent } else { pal.accent_soft },
         1.0,
     );
-    for rect in [layout.row_minimize,layout.row_point,layout.row_region,layout.row_edge, layout.row_copy, layout.row_clear] {
+    for rect in [layout.row_minimize,layout.row_history,layout.row_point,layout.row_region,layout.row_motion,layout.row_watch,layout.row_export,layout.row_edge, layout.row_copy, layout.row_clear] {
         if rect.contains(st.hover_x, st.hover_y) {
             fill_round_rect_bgra(buf, bw, bh, rect, r_sm, pal.surface2, 1.0);
         }
@@ -501,7 +470,7 @@ mod win32_menu {
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE};
     use windows_sys::Win32::Graphics::Gdi::{
-        BitBlt, CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject,
+        BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject,
         DrawTextW, InvalidateRect, SelectObject, SetBkMode, SetTextColor, BITMAPINFO,
         BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
         DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, HFONT, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
@@ -526,7 +495,6 @@ mod win32_menu {
         scale: f32,
         dark_mode: bool,
         control_mode: String,
-        wechat_mode: String,
         pin_input: bool,
         is_stopped: bool,
         #[allow(dead_code)]
@@ -534,6 +502,7 @@ mod win32_menu {
         working: bool,
         english: bool,
         model_label: String,
+        thinking_label: String,
         has_key: bool,
         hover_x: i32,
         hover_y: i32,
@@ -555,9 +524,53 @@ mod win32_menu {
         (c.0.round() as u32) | ((c.1.round() as u32) << 8) | ((c.2.round() as u32) << 16)
     }
 
-    unsafe fn make_font(px: i32, weight: i32) -> HFONT {
-        let face = wide("Microsoft YaHei UI");
-        CreateFontW(px, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr())
+    const MENU_TEXT: f32 = 16.0;
+    const MENU_HINT: f32 = 14.0;
+    const HINT_WIDTH: f32 = 80.0;
+
+    #[test]
+    fn native_menu_labels_fit_at_common_dpis() {
+        use windows_sys::Win32::Graphics::Gdi::{GetTextExtentPoint32W, GetTextMetricsW};
+        unsafe {
+            let dc = CreateCompatibleDC(std::ptr::null_mut());
+            assert!(!dc.is_null());
+            for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 2.5] {
+                let px = |v: f32| (v * scale).round() as i32;
+                for paused in [false, true] {
+                    let max_height = px(440.0);
+                    let l = menu_for_work_area(scale, paused, max_height);
+                    assert!(l.height <= max_height && l.btn_quit.bottom() < l.height);
+                    for (size, weight, label, width) in [
+                        (MENU_TEXT, 400, "允许自动操作电脑", l.toggle_control.w - px(54.0)),
+                        (MENU_TEXT, 400, "Allow automatic control", l.toggle_control.w - px(54.0)),
+                        (MENU_TEXT, 400, "工作浏览器", l.row_edge.w - px(16.0)),
+                        (MENU_TEXT, 400, "Debug history", l.row_history.w - px(16.0)),
+                        (MENU_TEXT, 400, "调试历史", l.row_history.w - px(16.0)),
+                        (MENU_TEXT, 400, "Ask at point", l.row_point.w - px(16.0)),
+                        (MENU_TEXT, 400, "Read sticker", l.row_motion.w - px(16.0)),
+                        (MENU_TEXT, 400, "复制接入配置", l.row_copy.w - px(16.0)),
+                        (MENU_TEXT, 400, "Standby…", l.row_watch.w - px(16.0)),
+                        (MENU_TEXT, 400, "框选提问", l.row_region.w - px(16.0)),
+                        (MENU_TEXT, 600, "解除急停", l.btn_kill.w),
+                        (MENU_HINT, 400, "厂商默认 ↗", px(HINT_WIDTH)),
+                    ] {
+                        let font = crate::hud::hud_font(size, scale, weight);
+                        assert!(!font.is_null());
+                        let prev = SelectObject(dc, font);
+                        let mut metrics = std::mem::zeroed();
+                        assert_ne!(GetTextMetricsW(dc, &mut metrics), 0);
+                        assert_eq!(metrics.tmHeight - metrics.tmInternalLeading, px(size));
+                        let mut extent = std::mem::zeroed();
+                        let text = wide(label);
+                        assert_ne!(GetTextExtentPoint32W(dc, text.as_ptr(), text.len() as i32 - 1, &mut extent), 0);
+                        SelectObject(dc, prev);
+                        DeleteObject(font);
+                        assert!(extent.cx <= width && extent.cy < l.row_point.h, "{label} at {scale}x");
+                    }
+                }
+            }
+            DeleteDC(dc);
+        }
     }
 
     unsafe fn draw_lbl(
@@ -660,20 +673,22 @@ mod win32_menu {
                 match z {
                     1 | 40 => { emit(PanelCommand::OpenAdvancedConsole); close_panel(); }
                     2 => { emit(PanelCommand::ResumePaused); close_panel(); }
-                    10 => { emit(PanelCommand::SetControlMode("observe".into())); close_panel(); }
-                    11 => { emit(PanelCommand::SetControlMode("tutor".into())); close_panel(); }
-                    12 => { emit(PanelCommand::SetControlMode("copilot".into())); close_panel(); }
-                    13 => { emit(PanelCommand::SetControlMode("auto".into())); close_panel(); }
-                    20 => { emit(PanelCommand::SetWechatMode("readonly".into())); close_panel(); }
-                    21 => { emit(PanelCommand::SetWechatMode("draft_assist".into())); close_panel(); }
-                    22 => { emit(PanelCommand::SetWechatMode("interactive_confirm".into())); close_panel(); }
+                    10 => {
+                        let enabled = MENU.with(|c| c.borrow().as_ref().is_some_and(|m| matches!(m.control_mode.as_str(),"auto"|"copilot")));
+                        emit(PanelCommand::SetControlMode(if enabled {"observe"} else {"copilot"}.into()));
+                        close_panel();
+                    }
                     30 => { emit(PanelCommand::TogglePinInput); close_panel(); }
+                    49 => { emit(PanelCommand::ExportDiagnostic); close_panel(); }
+                    48 => { emit(PanelCommand::DebugHistory); close_panel(); }
                     31 => { emit(PanelCommand::Minimize); close_panel(); }
                     32 => { emit(PanelCommand::ToggleTheme); close_panel(); }
                     41 => { emit(PanelCommand::OpenWorkEdge); close_panel(); }
                     42 => { emit(PanelCommand::CopyAgentConnect); close_panel(); }
                     44 => { emit(PanelCommand::AskPoint); close_panel(); }
                     45 => { emit(PanelCommand::AskRegion); close_panel(); }
+                    46 => { emit(PanelCommand::AskMotion); close_panel(); }
+                    47 => { emit(PanelCommand::Standby); close_panel(); }
                     43 => { emit(PanelCommand::ClearHistory); close_panel(); }
                     50 => { emit(PanelCommand::ToggleKillSwitch); close_panel(); }
                     51 => { emit(PanelCommand::Quit); close_panel(); }
@@ -694,7 +709,6 @@ mod win32_menu {
                     let rs = MenuRenderState {
                         dark_mode: m.dark_mode,
                         control_mode: m.control_mode.clone(),
-                        wechat_mode: m.wechat_mode.clone(),
                         pin_input: m.pin_input,
                         is_stopped: m.is_stopped,
                         has_key: m.has_key,
@@ -727,16 +741,16 @@ mod win32_menu {
                         let old = SelectObject(mem_dc, hbm);
                         std::ptr::copy_nonoverlapping(buf.as_ptr(), bits as *mut u8, buf.len());
 
-                        // Header text
-                        let hl = PanelRect::new(
-                            m.layout.header_card.x + (22.0 * s).round() as i32,
-                            m.layout.header_card.y,
-                            m.layout.header_card.w - (72.0 * s).round() as i32,
-                            m.layout.header_card.h,
-                        );
-                        draw_lbl(mem_dc, m.font_bold, hl, &m.model_label, pal.text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-                        let hr = PanelRect::new(m.layout.header_card.right() - (54.0 * s).round() as i32, m.layout.header_card.y, (46.0 * s).round() as i32, m.layout.header_card.h);
-                        draw_lbl(mem_dc, m.font_sm, hr, "高级 ↗", pal.muted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+                        // Keep thinking status visible even when the model ID is long.
+                        let card = m.layout.header_card;
+                        let inset = (8.0 * s).round() as i32;
+                        let hint_w = (HINT_WIDTH * s).round() as i32;
+                        let hint = PanelRect::new(card.right() - inset - hint_w, card.y, hint_w, card.h);
+                        let start = card.x + (22.0 * s).round() as i32;
+                        let title = PanelRect::new(start, card.y, hint.x - inset - start, card.h);
+                        let flags = DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
+                        draw_lbl(mem_dc, m.font_bold, title, &m.model_label, pal.text, DT_LEFT | flags);
+                        draw_lbl(mem_dc, m.font_sm, hint, &m.thinking_label, pal.muted, DT_RIGHT | flags);
 
                         if let Some(rb) = m.layout.resume_btn {
                             let col = if rb.contains(m.hover_x, m.hover_y) {
@@ -759,26 +773,13 @@ mod win32_menu {
                             );
                         }
 
-                        draw_lbl(mem_dc, m.font_sm, PanelRect::new(m.layout.pad + 2, m.layout.ctrl_label_y, 120, 16), "权限", pal.muted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-                        let ctrl_idx = match m.control_mode.as_str() { "observe" => 0, "tutor" => 1, "copilot" => 2, _ => 3 };
-                        for (i, lbl) in ["只看", "指引", "协作", "代办"].iter().enumerate() {
-                            let col = if i == ctrl_idx { pal.accent_ink } else { pal.text };
-                            draw_lbl(mem_dc, m.font_sm, m.layout.ctrl_segs[i], lbl, col, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-                        }
-
-                        draw_lbl(mem_dc, m.font_sm, PanelRect::new(m.layout.pad + 2, m.layout.wx_label_y, 120, 16), "微信", pal.muted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-                        let wx_idx = match m.wechat_mode.as_str() { "readonly" => 0, "draft_assist" => 1, _ => 2 };
-                        for (i, lbl) in ["只读", "草稿", "确认"].iter().enumerate() {
-                            let col = if i == wx_idx { pal.accent_ink } else { pal.text };
-                            draw_lbl(mem_dc, m.font_sm, m.layout.wx_segs[i], lbl, col, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-                        }
-
                         let lp = (8.0 * s).round() as i32;
                         for (r, lbl) in [
+                            (m.layout.toggle_control, if m.english { "Allow automatic control" } else { "允许自动操作电脑" }),
                             (m.layout.toggle_pin, "固定显示输入框"),
                             (m.layout.toggle_theme, "深色外观"),
                         ] {
-                            let tr = PanelRect::new(r.x + lp, r.y, r.w - (48.0 * s).round() as i32, r.h);
+                            let tr = PanelRect::new(r.x + lp, r.y, r.w - (54.0 * s).round() as i32, r.h);
                             draw_lbl(mem_dc, m.font_ui, tr, lbl, pal.text, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
                         }
 
@@ -791,12 +792,17 @@ mod win32_menu {
                         );
 
                         for (r, lbl) in [
-                            (m.layout.row_minimize, if m.english { "Minimize to taskbar" } else { "最小化到任务栏" }),
+                            (m.layout.row_minimize, if m.english { "Minimize" } else { "最小化" }),
+                            (m.layout.row_history, if m.english { "Debug history" } else { "调试历史" }),
                             (m.layout.row_point, if m.english { "Ask at point" } else { "指向提问" }),
                             (m.layout.row_region, if m.english { "Ask region" } else { "框选提问" }),
-                            (m.layout.row_edge, "打开专用工作浏览器"),
-                            (m.layout.row_copy, "复制给其他 AI 接入"),
-                            (m.layout.row_clear, "清空当前对话"),
+                            (m.layout.row_motion, if m.english {"Read sticker"} else {"框选表情"}),
+                            (m.layout.row_watch, match (m.english,crate::standby::active()){
+                                (true,true)=>"● Standby…",(false,true)=>"● 待命管理…",(true,false)=>"Standby…",_=>"待命…"}),
+                            (m.layout.row_export, if m.english {"Export report"}else{"导出诊断"}),
+                            (m.layout.row_edge, if m.english {"Work browser"}else{"工作浏览器"}),
+                            (m.layout.row_copy, if m.english {"Copy MCP"}else{"复制接入配置"}),
+                            (m.layout.row_clear, if m.english {"Clear chat"}else{"清空对话"}),
                         ] {
                             let tr = PanelRect::new(r.x + lp, r.y, r.w - lp * 2, r.h);
                             draw_lbl(mem_dc, m.font_ui, tr, lbl, pal.text, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
@@ -838,10 +844,9 @@ mod win32_menu {
             "on" => "开启",
             other => other,
         };
-        let model_label = format!("{model} · {tl}");
-        let layout = compute_menu_layout(snap.scale, snap.paused_task_present);
-
+        let thinking_label = format!("{tl} ↗");
         let (left, top, right, bottom) = snap.work_area;
+        let layout = menu_for_work_area(snap.scale, snap.paused_task_present, bottom - top - 16);
         let x = snap.anchor_x.min(right - layout.width - 8).max(left + 8);
         let y = snap.anchor_y.min(bottom - layout.height - 8).max(top + 8);
 
@@ -875,9 +880,9 @@ mod win32_menu {
             let pref: i32 = 2; // DWMWCP_ROUND
             DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE as u32, &pref as *const _ as *const _, 4);
             let s = snap.scale.max(0.85);
-            let font_ui = make_font((14.5 * s).round() as i32, 400);
-            let font_sm = make_font((12.5 * s).round() as i32, 500);
-            let font_bold = make_font((13.5 * s).round() as i32, 600);
+            let font_ui = crate::hud::hud_font(MENU_TEXT, s, 400);
+            let font_sm = crate::hud::hud_font(MENU_HINT, s, 400);
+            let font_bold = crate::hud::hud_font(MENU_TEXT, s, 600);
 
             MENU.with(|cell| {
                 *cell.borrow_mut() = Some(ActiveMenu {
@@ -888,13 +893,13 @@ mod win32_menu {
                     scale: s,
                     dark_mode: snap.dark_mode,
                     control_mode: snap.control_mode,
-                    wechat_mode: snap.wechat_mode,
                     pin_input: snap.pin_input,
                     is_stopped: snap.is_stopped,
                     paused_task_present: snap.paused_task_present,
                     working: snap.working,
                     english: snap.english,
-                    model_label,
+                    model_label: model,
+                    thinking_label,
                     has_key,
                     hover_x: -1,
                     hover_y: -1,
@@ -926,8 +931,8 @@ mod tests {
 
     #[test]
     fn sleek_menu_layout_fits_compactly_with_no_overlap() {
-        let l = compute_menu_layout(1.0, true);
-        assert_eq!(l.width, 256);
+        let l = menu_for_work_area(1.0, true, 720);
+        assert_eq!(l.width, 280);
         assert!(l.height < 520, "menu should stay sleek & compact, got {}", l.height);
         assert!(l.header_card.bottom() < l.resume_btn.unwrap().y + 1);
         assert!(l.row_advanced.bottom() <= l.row_point.y && l.row_region.bottom() <= l.row_edge.y);
@@ -938,8 +943,9 @@ mod tests {
 
     #[test]
     fn hover_zone_groups_controls_and_returns_zero_on_padding() {
-        let l = compute_menu_layout(1.0, false);
+        let l = menu_for_work_area(1.0, false, 720);
         assert_eq!(hover_zone_id(&l, 1, 1), 0);
+        assert_eq!(hover_zone_id(&l,l.row_history.x+6,l.row_history.y+6),48);
         assert_eq!(hover_zone_id(&l,l.row_minimize.x+6,l.row_minimize.y+6),31);
         assert_eq!(hover_zone_id(&l, l.header_card.x + 8, l.header_card.y + 8), 1);
         assert_eq!(hover_zone_id(&l, l.row_advanced.x + 8, l.row_advanced.y + 8), 40);
@@ -948,11 +954,10 @@ mod tests {
 
     #[test]
     fn menu_sdf_renders_bob_palette_cleanly() {
-        let l = compute_menu_layout(1.0, false);
+        let l = menu_for_work_area(1.0, false, 720);
         let st = MenuRenderState {
             dark_mode: true,
             control_mode: "copilot".into(),
-            wechat_mode: "readonly".into(),
             pin_input: true,
             is_stopped: false,
             has_key: true,

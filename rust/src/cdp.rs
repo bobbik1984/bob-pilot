@@ -504,28 +504,40 @@ fn list_page_targets(port: u16) -> Result<Vec<Value>, String> {
         .collect())
 }
 
-fn ensure_cdp_ready(state_root: &Path, initial_url: &str, port: u16) -> Result<Vec<Value>, String> {
-    if let Ok(targets) = list_page_targets(port) {
-        return Ok(targets);
+fn ensure_cdp_ready(state_root: &Path, port: u16) -> Result<(), Value> {
+    if list_page_targets(port).is_ok() {
+        return Ok(());
     }
-    let launch = launch_clean_edge(state_root, initial_url, port);
-    if launch.get("ok").and_then(|v| v.as_bool()) != Some(true) {
-        return Err(launch
-            .get("message")
-            .and_then(|v| v.as_str())
-            .unwrap_or("Failed to launch persistent work Edge")
-            .to_string());
+    // Never pass the requested URL to the OS or load it during bootstrap.
+    let launch = launch_clean_edge(state_root, "about:blank", port);
+    if launch["ok"] != true {
+        return Err(json!({
+            "ok":false, "status":"cdp_unavailable", "cause":launch["status"],
+            "os_error":launch["os_error"], "message":launch["message"]
+        }));
     }
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(250));
-        if let Ok(targets) = list_page_targets(port) {
-            if !targets.is_empty() {
-                return Ok(targets);
-            }
+        if list_page_targets(port).is_ok() {
+            return Ok(());
         }
     }
-    Err("Timed out waiting for work Edge CDP port 127.0.0.1:9222".to_string())
+    Err(json!({
+        "ok":false, "status":"cdp_unavailable", "cause":"edge_not_ready",
+        "message":format!("Timed out waiting for work Edge CDP port 127.0.0.1:{port}")
+    }))
+}
+
+fn new_blank_target(port: u16) -> Option<String> {
+    let (200, body) = http_loopback(port, "PUT", "/json/new?about%3Ablank").ok()? else {
+        return None;
+    };
+    let tab: Value = serde_json::from_str(&body).ok()?;
+    let id = tab["id"].as_str().filter(|v| !v.is_empty())?;
+    let ws = tab["webSocketDebuggerUrl"].as_str()?;
+    let (_, endpoint_port, path) = parse_loopback_ws_url(ws).ok()?;
+    (port == endpoint_port && path == format!("/devtools/page/{id}")).then(|| ws.to_owned())
 }
 
 // Evaluate on the bound target only. Secret controls never enter the value branch.
@@ -691,36 +703,17 @@ pub fn cdp_open_tab(state_root: &Path, url: &str, port: u16, gate: &ActionGate) 
             json!({ "ok": false, "status": "denied", "message": format!("privacy_blacklist: {reason}") }),
         );
     }
-    let existing = match ensure_cdp_ready(state_root, &clean_url, port) {
-        Ok(t) => t,
-        Err(e) => {
-            return crate::receipt::action(
-                json!({ "ok": false, "status": "cdp_unavailable", "message": e }),
-            )
-        }
-    };
+    if let Err(err) = ensure_cdp_ready(state_root, port) {
+        return crate::receipt::action(err);
+    }
 
-    // Open a new background tab (or fall back to Page.navigate on the first existing page).
-    let ws_url = {
-        let new_path = format!("/json/new?{}", percent_encode_query(&clean_url));
-        match http_loopback(port, "PUT", &new_path) {
-            Ok((200, body)) => serde_json::from_str::<Value>(&body).ok().and_then(|v| {
-                v.get("webSocketDebuggerUrl")
-                    .and_then(|u| u.as_str())
-                    .map(str::to_string)
-            }),
-            _ => None,
-        }
-        .or_else(|| {
-            existing.first().and_then(|t| {
-                t.get("webSocketDebuggerUrl")
-                    .and_then(|u| u.as_str())
-                    .map(str::to_string)
-            })
-        })
-    };
+    navigate_new_tab(clean_url, port)
+}
 
-    let Some(ws) = ws_url else {
+fn navigate_new_tab(clean_url: String, port: u16) -> Value {
+    // Only navigate the new tab, once. A failed creation never authorizes
+    // replacing the first page of an existing session.
+    let Some(ws) = new_blank_target(port) else {
         return crate::receipt::action(
             json!({ "ok": false, "status": "cdp_no_tab", "message": "无法在工作 Edge 中打开后台标签页。" }),
         );
@@ -741,7 +734,7 @@ pub fn cdp_open_tab(state_root: &Path, url: &str, port: u16, gate: &ActionGate) 
     let mut navigation_confirmed = false;
 
     let deadline = Instant::now() + Duration::from_millis(3500);
-    let mut meta = json!({ "url": clean_url, "title": "" });
+    let mut meta = json!({ "url": "", "title": "" });
     while Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(250));
         if let Ok(v) = client
@@ -1324,6 +1317,9 @@ impl RecipeTab {
         }
     }
 }
+
+#[cfg(all(test, windows))]
+mod launch_tests;
 
 #[cfg(test)]
 mod tests {

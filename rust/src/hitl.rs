@@ -1,5 +1,7 @@
 //! Task-local handoff. No element values, coordinates queues or model requests are persisted.
 use crate::safety::ActionGate;
+#[cfg(windows)]
+mod read_resume;
 use serde_json::{json, Value};
 use std::{
     cell::RefCell,
@@ -92,6 +94,11 @@ struct State {
     private: bool,
     sent: HashSet<(Surface, String)>,
     override_once: bool,
+    // A fresh focus request can yield before touching a minimized window.
+    // Pin its identity, never its UIA fields or a queue of input events.
+    pending_focus: Option<u64>,
+    #[cfg(windows)]
+    visit: read_resume::Visit,
     last_write: Option<u64>,
     frozen: HashSet<u64>,
 }
@@ -197,6 +204,11 @@ impl State {
         if !matches!(self.mode, Mode::Paused | Mode::Waiting) || self.capturing {
             return Err("paused_user_busy");
         }
+        if self.anchor.is_none() && (after.blocked || after.sensitive || after.login) {
+            // A newly visible protection prompt must not be mistaken for a
+            // missing accessibility tree eligible for read-only recovery.
+            return Err("WAITING_FOR_HUMAN");
+        }
         let before = self.anchor.as_ref().ok_or("anchor_unavailable")?;
         if !self.clear(&after) {
             if after.login {
@@ -296,6 +308,23 @@ impl Session {
             ..Default::default()
         };
     }
+    #[cfg(windows)]
+    pub(crate) fn focus_preflight(&self, target: u64, ready: bool) -> bool {
+        let mut st = self.state();
+        if st.mode != Mode::Running || st.pending_focus.is_some_and(|old| old != target) {
+            return false;
+        }
+        if ready {
+            st.pending_focus = None;
+        } else if st.surface.is_none() && st.checked.is_empty() && st.last_write.is_some() {
+            // Called only by the native idle gate, before any activation or shell
+            // action. A later "not_executed" status alone is never sufficient.
+            st.pending_focus = Some(target);
+            st.last_write = None;
+        }
+        true
+    }
+
     pub fn bind(&self, s: Surface) {
         let mut st = self.state();
         if st.mode != Mode::Running {
@@ -373,6 +402,8 @@ impl Session {
             }
             st.surface.clone()
         };
+        #[cfg(windows)]
+        self.pin_visit(gate);
         let frame = match target {
             Some(s) => self.snapshot(&s, gate),
             None => Some(Frame::default()),
@@ -521,7 +552,7 @@ impl Session {
         let labels = match s["next"].as_str() {
             Some("login_choice") => ("等待登录选择或继续", "Login · waiting for you"),
             Some("human_step") => ("待接力，处理后继续", "Resolve, then resume"),
-            Some("reconcile_before_resume") => ("已暂停，继续前核对", "Paused · recheck"),
+            Some("reconcile_before_resume") => ("已暂停 · 点小球重新核对", "Paused · Click to recheck"),
             Some("relocate") => ("范围不明，重新定位", "Relocate list"),
             Some("check_result_only") => ("结果未明，只复核", "Verify only"),
             Some("review_failure") => ("检查失败项", "Review errors"),
@@ -555,6 +586,12 @@ impl Session {
     }
     pub fn before(&self, name: &str, args: &Value) -> Option<Value> {
         let name = name.strip_prefix("pilot_").unwrap_or(name);
+        #[cfg(windows)]
+        if let Some(pin) = self.read_pin() {
+            if !pin.accepts(name, args) {
+                return Some(reject("read_only_resume"));
+            }
+        }
         let write = !background(name)
             || matches!(
                 name,
@@ -602,6 +639,11 @@ impl Session {
             {
                 return Some(reject("target_changed"));
             }
+            if st.pending_focus.is_some()
+                && (name != "desktop_focus_window" || args["restore_previous"] == true)
+            {
+                return Some(reject("target_changed"));
+            }
             if st.frozen.contains(&id)
                 && !matches!(
                     name,
@@ -610,6 +652,8 @@ impl Session {
             {
                 return Some(reject("replay_blocked"));
             }
+            #[cfg(windows)]
+            st.visit.observe(name, args);
             st.last_write = Some(id);
             if st.no_submit
                 && (matches!(
@@ -643,7 +687,11 @@ impl Session {
                         return Some(reject("replay_blocked"));
                     }
                 }
-                self.bind(surface);
+                // Navigation binds after the idle gate. Before then no destination
+                // control has been touched and a minimized target may have no UIA.
+                if name != "desktop_focus_window" || args["restore_previous"] == true {
+                    self.bind(surface);
+                }
                 if crate::uia_html::modal(w.hwnd) || crate::uia_html::secret_hint(&w.title) {
                     return Some(reject("WAITING_FOR_HUMAN"));
                 }
@@ -731,6 +779,43 @@ mod tests {
                 .collect(),
             ..Default::default()
         }
+    }
+    #[test]
+    #[cfg(windows)]
+    fn preflight_pause_can_resume_only_the_same_unstarted_visit() {
+        let task = Session::default();
+        let args = json!({"hwnd":0,"temporary":true});
+        let name = "desktop_focus_window";
+        assert!(task.before(name, &args).is_none());
+        assert!(task.focus_preflight(17, false));
+        task.note(name, &reject("paused_user_busy"));
+        let td = tempfile::tempdir().unwrap();
+        let gate = ActionGate::from_state_root(td.path());
+        task.pause(&gate, false);
+        assert!(!task.focus_preflight(17, true));
+        assert!(task.resume(&gate, false).is_ok());
+        assert_eq!(task.before("desktop_click",&args).unwrap()["status"], "target_changed");
+        assert!(task.before(name,&args).is_none());
+        assert!(!task.focus_preflight(18,true));
+        assert!(task.focus_preflight(17,true));
+        // Even a pause-shaped result after dispatch cannot clear the replay lock.
+        task.note(name, &reject("paused_user_busy"));
+        task.pause(&gate, false);
+        assert!(task.resume(&gate, false).is_ok());
+        assert_eq!(task.before(name,&args).unwrap()["status"],"replay_blocked");
+        task.stop();
+        assert!(!task.focus_preflight(17,true));
+    }
+    #[cfg(windows)]
+    #[test]
+    fn focus_yield_keeps_existing_business_anchor_and_locks() {
+        let task = Session::default();
+        task.bind(Surface::Native(1,2));
+        task.state().last_write = Some(3);
+        assert!(task.focus_preflight(9,false));
+        assert_eq!(task.state().last_write,Some(3));
+        assert!(task.state().pending_focus.is_none());
+        assert!(task.state().surface == Some(Surface::Native(1,2)));
     }
     #[test]
     fn login_is_local_manual_and_rechecked() {

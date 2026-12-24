@@ -18,6 +18,7 @@ use windows::{
     },
 };
 
+type Pixels = (Vec<u8>, &'static str);
 type Frame = (u32, u32, Vec<u8>, &'static str);
 fn same(before: &WindowInfo, after: &WindowInfo) -> bool {
     before.hwnd == after.hwnd
@@ -37,7 +38,11 @@ fn only_one_interrupted_read_within_deadline() {
     assert!(retry_read("interrupted", false, enough));
     assert!(!retry_read("interrupted", true, enough));
     assert!(!retry_read("denied", false, enough));
-    assert!(!retry_read("interrupted", false, Duration::from_millis(899)));
+    assert!(!retry_read(
+        "interrupted",
+        false,
+        Duration::from_millis(899)
+    ));
 }
 
 pub(crate) fn read(
@@ -47,6 +52,9 @@ pub(crate) fn read(
 ) -> Result<Frame, String> {
     let check = || {
         let current = get_window_info(Some(win.hwnd)).ok_or("window_not_found")?;
+        if current.is_minimized {
+            return Err("window_minimized");
+        }
         if !same(win, &current) {
             return Err("window_changed_or_minimized");
         }
@@ -74,7 +82,7 @@ pub(crate) fn read(
         target: WindowInfo,
         deadline: Instant,
         roi: (i32, i32, i32, i32),
-        reply: std::sync::mpsc::SyncSender<Result<Vec<u8>, &'static str>>,
+        reply: std::sync::mpsc::SyncSender<Result<Pixels, &'static str>>,
     }
     static WORKER: std::sync::OnceLock<std::sync::mpsc::SyncSender<Request>> =
         std::sync::OnceLock::new();
@@ -114,7 +122,7 @@ pub(crate) fn read(
     // A WGC worker can disappear while changing monitors. One more read
     // may use the original deadline only. A new worker rechecks the gate and stop.
     let mut repeated = false;
-    let data = loop {
+    let (data, source) = loop {
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         worker
             .try_send(Request {
@@ -135,7 +143,13 @@ pub(crate) fn read(
             })?;
         match response {
             Ok(data) => break data,
-            Err(stage) if retry_read(stage, repeated, deadline.saturating_duration_since(Instant::now())) => {
+            Err(stage)
+                if retry_read(
+                    stage,
+                    repeated,
+                    deadline.saturating_duration_since(Instant::now()),
+                ) =>
+            {
                 check()?;
                 repeated = true;
             }
@@ -143,7 +157,7 @@ pub(crate) fn read(
         }
     };
     check()?;
-    Ok((w as u32, h as u32, data, "windows_graphics_capture"))
+    Ok((w as u32, h as u32, data, source))
 }
 
 // On Windows 19045 even Close on frame/session/pool leaves two handles
@@ -168,20 +182,28 @@ impl Worker {
             .spawn()?;
         Ok(Self { child, left: BURST })
     }
-    fn request(&mut self, w: &WindowInfo, roi: (i32, i32, i32, i32)) -> io::Result<Vec<u8>> {
+    fn request(&mut self, w: &WindowInfo, roi: (i32, i32, i32, i32)) -> io::Result<Pixels> {
         let len = rgb_len(roi).ok_or(io::ErrorKind::InvalidInput)?;
         let msg = serde_json::to_vec(&(w.hwnd, binding(w), roi))?;
         let pipe = self.child.stdin.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
         pipe.write_all(&(msg.len() as u32).to_le_bytes())?;
         pipe.write_all(&msg)?;
         self.left -= 1;
-        let mut bytes = vec![0; len];
-        self.child
+        let pipe = self
+            .child
             .stdout
             .as_mut()
-            .ok_or(io::ErrorKind::BrokenPipe)?
-            .read_exact(&mut bytes)?;
-        Ok(bytes)
+            .ok_or(io::ErrorKind::BrokenPipe)?;
+        let mut kind = [0];
+        pipe.read_exact(&mut kind)?;
+        let source = match kind[0] {
+            1 => "windows_graphics_capture",
+            2 => "window_print",
+            _ => return Err(io::ErrorKind::InvalidData.into()),
+        };
+        let mut bytes = vec![0; len];
+        pipe.read_exact(&mut bytes)?;
+        Ok((bytes, source))
     }
 }
 impl Drop for Worker {
@@ -201,8 +223,8 @@ fn rgb_len((x, y, w, h): (i32, i32, i32, i32)) -> Option<usize> {
 }
 pub(crate) fn serve() -> Option<()> {
     super::ensure_dpi_aware();
-    let root=crate::state::default_state_root();
-    let ks=crate::safety::KillSwitch::new(&root);
+    let root = crate::state::default_state_root();
+    let ks = crate::safety::KillSwitch::new(&root);
     let (beat, timer) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || loop {
         match timer.recv_timeout(Duration::from_secs(5)) {
@@ -229,9 +251,10 @@ pub(crate) fn serve() -> Option<()> {
                 serde_json::from_slice(&msg).ok()?;
             beat.send(()).ok()?;
             rgb_len(roi)?;
-            let gate=ActionGate::from_state_root(&root);
+            let gate = ActionGate::from_state_root(&root);
             let w = get_window_info(Some(hwnd))?;
-            if ks.is_triggered()||w.is_minimized
+            if ks.is_triggered()
+                || w.is_minimized
                 || w.pid == 0
                 || w.process_name.is_empty()
                 || binding(&w) != key
@@ -247,10 +270,17 @@ pub(crate) fn serve() -> Option<()> {
                 return None;
             }
             let mut stage = "init";
-            let pixels = unsafe { capture(hwnd, size, roi, &mut stage, &mut gpu) }?;
-            if ks.is_triggered()||!same(&w, &get_window_info(Some(hwnd))?) {
+            let (kind, pixels) = match unsafe { capture(hwnd, size, roi, &mut stage, &mut gpu) } {
+                Some(pixels) => (1u8, pixels),
+                None if stage == "unsupported_tool" && !ks.is_triggered() => {
+                    (2, unsafe { print_tool(&w, roi) }?)
+                }
+                None => return None,
+            };
+            if ks.is_triggered() || !same(&w, &get_window_info(Some(hwnd))?) {
                 return None;
             }
+            output.write_all(&[kind]).ok()?;
             output.write_all(&pixels).ok()?;
             output.flush().ok()?;
             beat.send(()).ok()?;
@@ -262,6 +292,89 @@ pub(crate) fn serve() -> Option<()> {
     drop(beat);
     result
 }
+fn borderless_tool(style: u32, ex: u32) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    style & WS_POPUP != 0
+        && style & (WS_CHILD | WS_CAPTION) == 0
+        && ex & WS_EX_TOOLWINDOW != 0
+        && ex & (WS_EX_LAYERED | WS_EX_TRANSPARENT) == 0
+}
+
+#[test]
+fn print_is_limited_to_opaque_borderless_popups() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    assert!(borderless_tool(WS_POPUP, WS_EX_TOOLWINDOW));
+    assert!(!borderless_tool(WS_POPUP | WS_CAPTION, WS_EX_TOOLWINDOW));
+    assert!(!borderless_tool(WS_POPUP, WS_EX_TOOLWINDOW | WS_EX_LAYERED));
+    assert!(!borderless_tool(WS_POPUP, 0));
+}
+
+// Keep synchronous rendering inside the time-limited child. Never read the desktop DC.
+unsafe fn print_tool(win: &WindowInfo, roi: (i32, i32, i32, i32)) -> Option<Vec<u8>> {
+    use windows_sys::Win32::{
+        Graphics::Gdi::*, Storage::Xps::PrintWindow, UI::WindowsAndMessaging::*,
+    };
+    let h = win.hwnd as windows_sys::Win32::Foundation::HWND;
+    let eligible = || {
+        let mut affinity = 0;
+        let mut r = std::mem::zeroed();
+        !win.is_elevated
+            && IsWindowVisible(h) != 0
+            && IsIconic(h) == 0
+            && borderless_tool(
+                GetWindowLongW(h, GWL_STYLE) as u32,
+                GetWindowLongW(h, GWL_EXSTYLE) as u32,
+            )
+            && GetWindowDisplayAffinity(h, &mut affinity) != 0
+            && affinity == 0
+            && GetWindowRect(h, &mut r) != 0
+            && (r.left, r.top, r.right, r.bottom) == win.bbox()
+            && get_window_info(Some(win.hwnd)).is_some_and(|w| same(win, &w))
+    };
+    if !eligible() {
+        return None;
+    }
+    let (width, height) = (win.right - win.left, win.bottom - win.top);
+    rgb_len((0, 0, width, height))?;
+    let dc = CreateCompatibleDC(std::ptr::null_mut());
+    if dc.is_null() {
+        return None;
+    }
+    let mut info: BITMAPINFO = std::mem::zeroed();
+    info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+    info.bmiHeader.biWidth = width;
+    info.bmiHeader.biHeight = -height;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    let mut ptr = std::ptr::null_mut();
+    let bmp = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut ptr, std::ptr::null_mut(), 0);
+    let result = (|| {
+        if bmp.is_null() || ptr.is_null() || SelectObject(dc, bmp).is_null() {
+            return None;
+        }
+        let len = width as usize * height as usize * 4;
+        std::ptr::write_bytes(ptr.cast::<u8>(), 0, len);
+        if PrintWindow(h, dc, 2) == 0 || GdiFlush() == 0 || !eligible() {
+            return None;
+        }
+        let bytes = std::slice::from_raw_parts(ptr.cast::<u8>(), len);
+        let (x, y, w, b) = roi;
+        let mut pixels = Vec::with_capacity(rgb_len(roi)?);
+        for row in y..y + b {
+            let start = (row as usize * width as usize + x as usize) * 4;
+            for p in bytes.get(start..start + w as usize * 4)?.chunks_exact(4) {
+                pixels.extend_from_slice(&[p[2], p[1], p[0]]);
+            }
+        }
+        (pixels.iter().any(|v| *v != 0) && pixels.iter().any(|v| *v != 255)).then_some(pixels)
+    })();
+    DeleteDC(dc);
+    if !bmp.is_null() {
+        DeleteObject(bmp);
+    }
+    result
+}
+
 type Gpu = (ID3D11Device, ID3D11DeviceContext, IDirect3DDevice);
 unsafe fn create_device() -> Option<Gpu> {
     let (mut dev, mut ctx) = (None, None);
@@ -298,7 +411,16 @@ unsafe fn capture(
     }
     *stage = "interop";
     let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().ok()?;
-    let item: GraphicsCaptureItem = interop.CreateForWindow(HWND(hwnd as _)).ok()?;
+    let item: GraphicsCaptureItem = match interop.CreateForWindow(HWND(hwnd as _)) {
+        Ok(item) => item,
+        Err(e) => {
+            if e.code().0 as u32 == 0x80070057 {
+                // E_INVALIDARG, not access denied
+                *stage = "unsupported_tool";
+            }
+            return None;
+        }
+    };
     *stage = "size";
     let size = item.Size().ok()?;
     let (fw, fh) = (size.Width, size.Height);

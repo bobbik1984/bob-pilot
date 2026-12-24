@@ -220,7 +220,7 @@ tr:hover td { background: var(--bg-secondary); }
     <span class="brand-dot"></span>
     <div>
       <div class="brand-title">BobPilot</div>
-      <div class="brand-sub" id="verTag">v0.2.0 · 高级设置</div>
+      <div class="brand-sub" id="verTag">v0.3.0 · 高级设置</div>
     </div>
   </div>
   <button class="nav-item active" data-tab="models">模型设置</button>
@@ -316,7 +316,7 @@ tr:hover td { background: var(--bg-secondary); }
       <div class="grid-4" style="margin-top:14px">
         <div class="field"><label>单次最多操作步数（5–60）</label><input type="number" id="maxSteps" min="5" max="60"></div>
         <div class="field"><label>单次最长等待（秒）</label><input type="number" id="maxSecs" min="30" max="600"></div>
-        <div class="field"><label>单次费用上限（USD）</label><input type="number" id="maxUsd" step="0.05" min="0.02" max="5"></div>
+        <div class="field"><label>独立版费用提醒 / MCP 单次上限（USD）</label><input type="number" id="maxUsd" step="0.05" min="0.02" max="5"></div>
         <div class="field"><label>截图清晰度（0 为自动）</label><input type="number" id="maxEdge" min="0" max="1920"></div>
       </div>
 
@@ -353,16 +353,18 @@ tr:hover td { background: var(--bg-secondary); }
 
   <!-- TAB 2: Safety & Modes -->
   <section class="tab-pane" id="tab-safety">
-    <div class="page-head"><div><h1>安全与权限</h1><p>控制助手能执行的操作范围、微信保护与紧急停止</p></div></div>
+    <div class="page-head"><div><h1>安全与权限</h1><p id="safetyNote"></p></div></div>
+    <div class="card">
+      <label class="row-inline" style="cursor:pointer"><input type="checkbox" role="switch" id="autoControl"><span id="autoControlLabel"></span></label>
+      <div id="controlNote" style="font-size:13px;color:var(--text-tertiary)"></div>
+    </div>
     <div class="card">
       <div class="grid-2">
-        <div class="field"><label>电脑操作权限</label><div class="seg-row" id="ctrlModeSegs"></div></div>
-        <div class="field"><label>微信保护级别</label><div class="seg-row" id="wxModeSegs"></div></div>
         <div class="field"><label>省流与速度</label><div class="seg-row" id="resModeSegs"></div></div>
         <div class="field">
           <label>浏览器策略</label>
           <div class="seg-row" id="browserModeSegs"></div>
-          <div style="margin-top:6px;font-size:12px;color:var(--text-tertiary)">智能分流：自动查/填网页走后台工作 Edge，打开链接走日常浏览器；仅日常浏览器：绝不新开工作窗。</div>
+          <div style="margin-top:6px;font-size:12px;color:var(--text-tertiary)">打开链接和普通搜索使用 Windows 默认浏览器。后台自动化使用独立工作 Edge。</div>
         </div>
         <div class="field" style="grid-column:1 / -1">
             <label for="voiceRoute" id="voiceRouteLabel"></label>
@@ -392,6 +394,11 @@ tr:hover td { background: var(--bg-secondary); }
   <section class="tab-pane" id="tab-rules">
     <div class="page-head"><div><h1>习惯与记忆</h1><p>写下你的日常偏好与红线，助手每次执行任务都会自动遵守</p></div></div>
     <div class="card">
+      <div class="card-title"><span id="intentTitle"></span><label class="row-inline"><input type="checkbox" id="intentLearn"><span id="intentLabel"></span></label></div>
+      <p id="intentNote" style="color:var(--text-secondary)"></p>
+      <div id="intentRows"></div>
+    </div>
+    <div class="card">
       <div class="card-title"><span>助手工作习惯（AGENTS.md）</span><button class="btn primary sm" id="saveAgentsBtn">保存</button></div>
       <textarea id="agentsEditor"></textarea>
     </div>
@@ -405,7 +412,7 @@ tr:hover td { background: var(--bg-secondary); }
           </div>
         </div>
         <div class="field">
-          <label>近期对话记忆</label>
+          <label>本机加密 · 对话 7 天 · 步骤 24 小时 · 临时资料 2 小时</label>
           <div class="row-inline" style="padding-top:4px">
             <span class="mono" id="chatTurnsText">0 轮</span>
             <button class="btn danger sm" id="clearChatBtn">清空记忆</button>
@@ -475,8 +482,8 @@ async function api(path, method = "GET", body = null) {
 }
 
 const labels = {
-  zh: {refresh:"刷新目录",busy:"正在刷新…",updated:"目录已更新",failed:"刷新失败，已保留可用目录",disabled:"未订阅 · 内置目录",unavailable:"订阅不可用 · 内置目录",fresh:"订阅缓存有效",stale:"使用上次缓存",local:"本地文件优先",schema:"格式",published:"更新",fetched:"同步",direct:"原厂直连",gateway:"转接",unverified:"视觉待核实",visionUnknown:"此线路的图像输入能力尚未核实，默认不发送截图。",visionOff:"截图已关闭",textOnly:"仅文字",visionOn:"可看屏幕",unknown:"未核实思考参数，仅使用厂商默认。",fixed:"此模型不支持调整思考强度。",defaultLevel:"厂商默认",levels:"只显示当前模型支持的档位。", region:"切换国内 / 国际端点", resave:"请选择与密钥匹配的端点并保存。", missing:"当前端点未配置密钥。",saved:"已保存端点和凭据设置。",custom:"自定义模型按服务端默认设置。"},
-  en: {refresh:"Refresh catalog",busy:"Refreshing…",updated:"Catalog updated",failed:"Refresh failed. Kept available catalog.",disabled:"No subscription · Built-in",unavailable:"Subscription unavailable · Built-in",fresh:"Subscription cache current",stale:"Using last cache",local:"Local file first",schema:"Schema",published:"Updated",fetched:"Synced",direct:"Direct",gateway:"Gateway",unverified:"Vision unverified",visionUnknown:"Image input is unverified. Screenshots are off by default.",visionOff:"Screenshots off",textOnly:"Text only",visionOn:"Image input",unknown:"Unverified controls. Using provider defaults.",fixed:"No adjustable reasoning control.",defaultLevel:"Provider default",levels:"Only supported levels are shown.", region:"Switch CN / global", resave:"Choose the endpoint for this key and save.", missing:"No key for this endpoint.",saved:"Endpoint and credential preferences saved.",custom:"Custom deployments use the service default."}
+  zh: {autoControl:"允许自动操作电脑",safety:"重要操作仍需单独确认，使用鼠标或键盘时会礼让。",controlNote:"开启后可切窗、点击和输入。关闭后，桌宠需要操作时会先询问。想自己操作时，可以直接说「教我做」。",refresh:"刷新目录",busy:"正在刷新…",updated:"目录已更新",failed:"刷新失败，已保留可用目录",disabled:"未订阅 · 内置目录",unavailable:"订阅不可用 · 内置目录",fresh:"订阅缓存有效",stale:"使用上次缓存",local:"本地文件优先",schema:"格式",published:"更新",fetched:"同步",direct:"原厂直连",gateway:"转接",unverified:"视觉待核实",visionUnknown:"此线路的图像输入能力尚未核实，默认不发送截图。",visionOff:"截图已关闭",textOnly:"仅文字",visionOn:"可看屏幕",unknown:"未核实思考参数，仅使用厂商默认。",fixed:"此模型不支持调整思考强度。",defaultLevel:"厂商默认",levels:"只显示当前模型支持的档位。", region:"切换国内 / 国际端点", resave:"请选择与密钥匹配的端点并保存。", missing:"当前端点未配置密钥。",saved:"已保存端点和凭据设置。",custom:"自定义模型按服务端默认设置。"},
+  en: {autoControl:"Allow automatic computer control",safety:"Sensitive actions still require confirmation. Your mouse and keyboard take priority.",controlNote:"Allow switching windows, clicking and typing. When off, BobPilot asks first. Say “show me how” for guidance.",refresh:"Refresh catalog",busy:"Refreshing…",updated:"Catalog updated",failed:"Refresh failed. Kept available catalog.",disabled:"No subscription · Built-in",unavailable:"Subscription unavailable · Built-in",fresh:"Subscription cache current",stale:"Using last cache",local:"Local file first",schema:"Schema",published:"Updated",fetched:"Synced",direct:"Direct",gateway:"Gateway",unverified:"Vision unverified",visionUnknown:"Image input is unverified. Screenshots are off by default.",visionOff:"Screenshots off",textOnly:"Text only",visionOn:"Image input",unknown:"Unverified controls. Using provider defaults.",fixed:"No adjustable reasoning control.",defaultLevel:"Provider default",levels:"Only supported levels are shown.", region:"Switch CN / global", resave:"Choose the endpoint for this key and save.", missing:"No key for this endpoint.",saved:"Endpoint and credential preferences saved.",custom:"Custom deployments use the service default."}
 };
 const uiText = key => labels[STATE?.prefs?.lang?.startsWith("en") ? "en" : "zh"][key];
 let probeSerial = 0;
@@ -498,7 +505,7 @@ function renderAll() {
   if (!STATE) return;
   const theme = STATE.prefs?.theme === "light" ? "light" : "dark";
   document.documentElement.setAttribute("data-theme", theme);
-  document.getElementById("verTag").textContent = "v" + (STATE.version || "0.2.0") + " · 高级设置";
+  document.getElementById("verTag").textContent = "v" + (STATE.version || "0.3.0") + " · 高级设置";
   setupGuide.sync(STATE);
 
   clearProbe();
@@ -624,16 +631,23 @@ function renderAll() {
   renderThinkingSegs(b.provider, b.model, b.thinking_level || "off");
 
   // Safety Tab
-  renderSegs("ctrlModeSegs", [["observe","只看屏幕"],["tutor","仅画框指引"],["copilot","协作操作"],["auto","全自动代办"]], STATE.prefs?.control_mode, async v => {
-    await api("/api/prefs", "POST", { control_mode: v }); toast("权限已更新"); await refresh();
-  });
-  renderSegs("wxModeSegs", [["readonly","仅查看（最安全）"],["draft_assist","可填草稿不发送"],["interactive_confirm","发送前需确认"]], STATE.prefs?.wechat_mode, async v => {
-    await api("/api/prefs", "POST", { wechat_mode: v }); toast("微信保护已更新"); await refresh();
-  });
+  const control = document.getElementById("autoControl");
+  document.getElementById("safetyNote").textContent = uiText("safety");
+  document.getElementById("controlNote").textContent = uiText("controlNote");
+  document.getElementById("autoControlLabel").textContent = uiText("autoControl");
+  control.checked = ["auto","copilot"].includes(STATE.prefs?.control_mode);
+  control.onchange = async () => {
+    control.disabled = true;
+    try {
+      await api("/api/prefs", "POST", { control_mode: control.checked ? "copilot" : "observe" });
+      await refresh();
+    } catch (e) { control.checked = !control.checked; toast(e.message); }
+    finally { control.disabled = false; }
+  };
   renderSegs("resModeSegs", [["eco","省流省费"],["balanced","日常均衡"],["live","高速实时"]], STATE.prefs?.resource_mode, async v => {
     await api("/api/prefs", "POST", { resource_mode: v }); toast("模式已更新"); await refresh();
   });
-  renderSegs("browserModeSegs", [["auto","智能分流（推荐）"],["user_edge","仅日常浏览器"],["cdp_edge","仅独立工作 Edge"]], STATE.prefs?.browser_mode || "auto", async v => {
+  renderSegs("browserModeSegs", [["auto","智能分流（推荐）"],["user_edge","仅默认浏览器"],["cdp_edge","仅独立工作 Edge"]], STATE.prefs?.browser_mode || "auto", async v => {
     await api("/api/prefs", "POST", { browser_mode: v }); toast("浏览器策略已更新"); await refresh();
   });
   const voiceEnglish = STATE.prefs?.lang === "en";
@@ -660,6 +674,7 @@ function renderAll() {
   ksb.className = "badge " + (ks.triggered ? "err" : "ok");
 
   // Rules Tab
+  renderIntents(STATE.intents);
   document.getElementById("agentsEditor").value = STATE.agents_md || "";
   document.getElementById("kbPathInput").value = STATE.prefs?.knowledge_registry || "";
   document.getElementById("chatTurnsText").textContent = (STATE.chat_turns || 0) + " 轮近期记忆";
@@ -676,6 +691,64 @@ function renderAll() {
   document.getElementById("auditBox").textContent = (STATE.audit_tail || []).map(e => JSON.stringify(e)).join("\n") || "暂无审计记录";
 }
 
+function renderIntents(memory) {
+  const en = STATE.prefs?.lang?.startsWith("en");
+  const t = (zh, english) => en ? english : zh;
+  const names = {
+    web:t("网页查询","Web search"), chat_web:t("聊天内容查询","Chat research"), files:t("文件查找","Files"),
+    sheet:t("表格","Sheets"), read:t("阅读","Reading"), summary:t("总结","Summary"),
+    browser:t("浏览器","Browser"), tabs:t("标签","Tabs"), focus:t("操作结束","After search"),
+    answer:t("回答","Answer"), sheet_app:t("应用","Application"), read_style:t("阅读方式","Reading style"),
+    daily:t("日常浏览器","Daily browser"), one:t("只开一个标签","One tab"),
+    return:t("归还原窗口","Return focus"), stay:t("停留在浏览器","Stay in browser"),
+    detail:t("详细","Detailed"), brief:t("简明","Brief"), sources:t("附来源","Cite sources"),
+    excel:"Excel", wps:"WPS", summarize:t("提炼要点","Key points"), literal:t("原文","Verbatim")
+  };
+  const choices = {browser:["daily"],tabs:["one"],focus:["return","stay"],answer:["brief","detail","sources"],sheet_app:["excel","wps"],read_style:["summarize","literal"]};
+  const el = id => document.getElementById(id);
+  const box=el("intentRows"), toggle=el("intentLearn");
+  box.replaceChildren();
+  el("intentTitle").textContent=t("操作偏好","Action preferences");
+  el("intentLabel").textContent=t("学习新偏好","Learn new preferences");
+  el("intentNote").textContent=memory?.invalid ? t("文件无法读取。已暂停学习，原文件未改动。","Unreadable file. Learning paused. Original retained.") :
+    t("试试说「记住：以后网页查询只开一个新标签」。关闭学习后仍会参考已有偏好。","Try “Remember: use one tab for web searches.” Existing preferences remain active when learning is off.");
+  async function change(args) {
+    try {
+      const r=await api("/api/intents","POST",args);
+      if (!r.ok) throw Error();
+      STATE.intents=r.memory;
+      renderIntents(r.memory);
+    } catch { renderIntents(STATE.intents);toast(t("未能保存偏好","Preference not saved")); }
+  }
+  toggle.checked=!!memory?.learning;
+  toggle.disabled=!memory||!!memory.invalid;
+  toggle.onchange=()=>change({op:"learning",enabled:toggle.checked});
+  for(const e of memory?.entries || []) {
+    const row=document.createElement("div");
+    row.className="row-inline";
+    row.style.cssText="flex-wrap:wrap;padding:10px 0;border-bottom:1px solid var(--border-subtle)";
+    const label=document.createElement("span");
+    label.style.flex="1 0 165px";
+    const state=!e.enabled?t("已停用","Disabled"):e.pinned?t("已固定","Pinned"):e.source==="candidate"?t("学习中","Learning"):t("已确认","Confirmed");
+    label.textContent=[names[e.scene],names[e.key],state].join(" · ");
+    row.append(label);
+    const adjust=(op,patch={})=>change({op,scene:e.scene,key:e.key,...patch});
+    const select=document.createElement("select");
+    select.setAttribute("aria-label",names[e.scene]+" "+names[e.key]);
+    select.style.width="auto";
+    for(const v of choices[e.key]) select.add(new Option(names[v],v,false,e.value===v));
+    select.disabled=select.length===1;
+    select.onchange=()=>adjust("edit",{value:select.value});
+    row.append(select);
+    function button(text,click){
+      const b=document.createElement("button"); b.className="btn sm";b.textContent=text;b.onclick=click;row.append(b);
+    }
+    button(e.pinned?t("取消固定","Unpin"):t("固定","Pin"),()=>adjust("pin",{pinned:!e.pinned}));
+    button(e.enabled?t("停用","Disable"):t("启用","Enable"),()=>adjust("enable",{enabled:!e.enabled}));
+    button(t("删除","Delete"),()=>adjust("delete"));
+    box.append(row);
+  }
+}
 function renderSegs(containerId, items, active, onPick) {
   const el = document.getElementById(containerId);
   el.innerHTML = items.map(([k, lbl]) => `<button class="seg ${k === active ? 'active' : ''}" data-v="${esc(k)}">${esc(lbl)}</button>`).join("");

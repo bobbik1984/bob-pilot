@@ -6,7 +6,6 @@ import http.client
 import json
 import os
 from pathlib import Path
-from argparse import ArgumentParser
 import subprocess
 import tempfile
 import time
@@ -118,6 +117,30 @@ def dismiss(js, socket, pid, button):
     time.sleep(.5)
 
 
+def check_intents(js, root):
+    path = root / "memory" / "intents.json"
+    path.parent.mkdir(exist_ok=True)
+    entry = dict(scene="chat_web", key="focus", value="return", source="explicit",
+                 count=1, updated=int(time.time()), cues=[], pinned=False, enabled=True)
+    path.write_text(json.dumps(dict(version=1, learning=True, entries=[entry])), encoding="utf-8")
+    js("renderIntents("+path.read_text(encoding="utf-8")+")")
+    def saved():
+        return json.loads(path.read_text(encoding="utf-8"))
+    def check(action, predicate):
+        js(action)
+        wait(lambda: predicate(saved()) and js("STATE.intents")==saved(), "intent setting not saved")
+    select = "document.querySelector('#intentRows select')"
+    assert js(select+".value==='return'")
+    check("("+select+".value='stay',"+select+".dispatchEvent(new Event('change')))",
+          lambda x: x["entries"][0]["value"]=="stay")
+    btn = "document.querySelectorAll('#intentRows button')"
+    check(btn+"[0].click()", lambda x: x["entries"][0]["pinned"])
+    check(btn+"[1].click()", lambda x: not x["entries"][0]["enabled"])
+    check(btn+"[2].click()", lambda x: not x["entries"])
+    check("document.getElementById('intentLearn').click()", lambda x: not x["learning"])
+    print("PASS intent edit, pin, disable, delete and learning switch", flush=True)
+
+
 def simulate(exe, root):
     cfg = root / "brain_config.json"
     catalog = root / "models.json"
@@ -185,8 +208,10 @@ def simulate(exe, root):
         assert js("!!el('Model').value && el('Host').textContent.startsWith('https://')")
         js(key % 'local-fixture-only')
         js(choose % 2)
-        assert js("!el('Key').value && !el('Vision').checked && el('Save').disabled")
+        assert js("!el('Key').value && !el('Vision') && el('Save').disabled")
         js(choose % 1)
+        has_vision = js("!el('VisionRow').hidden")
+        assert js("el('VisionRow').textContent.length>0 && !el('Vision')")
         js(key % 'invalid fixture')
         js("el('Save').click()")
         wait(lambda: js("!!el('Error').textContent && !el('Key').value"), "invalid input not rejected")
@@ -201,13 +226,21 @@ def simulate(exe, root):
         # Only read the fixture just created. Never print its credentials.
         saved = json.loads(cfg.read_text(encoding="utf-8"))
         assert saved["api_key"] == 'local-fixture-only'
-        assert not saved["allow_fallback"] and not saved["supports_vision"]
+        assert not saved["allow_fallback"] and saved["supports_vision"] == has_vision
         assert json.loads((root / "hud_prefs.json").read_text(encoding="utf-8"))["control_mode"] == "observe"
         # Only the synthetic credential in this temporary WebView profile.
         js("el('Advanced').click()")
         wait(lambda: js("el('').hidden && !!document.querySelector('.configured [data-clear-p]')"),
              "fixture missing from settings")
         assert js("document.querySelectorAll('.configured [data-clear-p]').length===1")
+        assert js("!document.querySelector('#ctrlModeSegs,#wxModeSegs') && !document.querySelector('#autoControl').checked")
+        if js("!!document.getElementById('intentRows')"):
+            check_intents(js,root)
+        for enabled in (True,False):
+            js("document.querySelector('#autoControl').click()")
+            wait(lambda: js("!document.querySelector('#autoControl').disabled") and
+                 json.loads(prefs.read_text(encoding="utf-8"))["control_mode"] == ("copilot" if enabled else "observe"), "control toggle failed")
+        print("PASS single automatic control switch, grant and revoke",flush=True)
         js("document.querySelector('.configured [data-toggle-p]').click()")
         js("document.querySelector('.configured [data-clear-p]').click()")
         wait(lambda: js("!el('Open').hidden"), "quick setup missing after clear")
@@ -227,7 +260,7 @@ def simulate(exe, root):
         assert js(logo) == position
         print("PASS clear fixture via settings, orb prompts, save again", flush=True)
         dismiss(js, socket, pid, "Finish")
-        print("PASS saved, no automatic probe, stable logo, observe, screenshots off", flush=True)
+        print("PASS saved, no automatic probe, stable logo, ask before actions, model-specific visual notice", flush=True)
         click_orb(pid)
         wait(lambda: (pill := find(pid, PILL)) and gui.IsWindowVisible(pill), "input not shown")
         assert not find(pid, CONSOLE)
@@ -235,6 +268,12 @@ def simulate(exe, root):
     finally:
         close_fixture(pid, handle)
     os.environ.pop("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")
+    # A legacy P22d profile may explicitly disable images. Seed only in this sandbox.
+    profile = json.loads(cfg.read_text(encoding="utf-8"))
+    profile.update(supports_vision=False, future_field="keep")
+    cfg.write_text(json.dumps(profile),encoding="utf-8")
+    prior = dict(control_mode="auto",wechat_mode="readonly",browser_mode="user_edge",future_field="keep")
+    prefs.write_text(json.dumps(prior),encoding="utf-8")
     before = hashlib.sha256(cfg.read_bytes()).digest()
     handle, pid = launch(exe)
     try:
@@ -246,7 +285,9 @@ def simulate(exe, root):
         wait(lambda: (pill := find(pid, PILL)) and gui.IsWindowVisible(pill), "configured input missing")
         assert not find(pid, CONSOLE) and before == hashlib.sha256(cfg.read_bytes()).digest()
         assert catalog.read_bytes() == initial
-        print("PASS cold relaunch bypasses setup and preserves saved profile and catalog", flush=True)
+        actual = json.loads(prefs.read_text(encoding="utf-8"))
+        assert all(actual[k] == value for k,value in prior.items())
+        print("PASS legacy configured launch preserves profile, preferences and catalog", flush=True)
     finally:
         close_fixture(pid, handle)
 
@@ -259,8 +300,7 @@ def close_fixture(pid, handle):
     exited(handle)
 
 
-def main(temp, release):
-    source, archive = (pack.RELEASE_EXE, pack.RELEASE_ZIP) if release else (pack.CANDIDATE, pack.PACKAGE)
+def main(temp, source, archive):
     exe = temp / "试用 BobPilot" / "bob-pilot.exe"
     with zipfile.ZipFile(archive) as package:
         assert package.namelist() == ["bob-pilot.exe", "初次使用.txt"]
@@ -311,8 +351,6 @@ def main(temp, release):
 
 
 if __name__ == "__main__":
-    parser = ArgumentParser()
-    parser.add_argument("--release", action="store_true")
-    args = parser.parse_args()
+    paths = pack.trial_paths()
     with tempfile.TemporaryDirectory(prefix="bob-onboarding-", ignore_cleanup_errors=True) as td:
-        main(Path(td), args.release)
+        main(Path(td), *paths)

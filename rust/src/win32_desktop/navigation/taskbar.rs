@@ -180,7 +180,8 @@ fn label(name: &str, title: &str, exe: &str, preview: bool) -> bool {
     let exe = exe.to_lowercase();
     let stem = exe.trim_end_matches(".exe");
     let version = app.strip_prefix(&title).unwrap_or("").trim();
-    app == title
+    let wechat = matches!(stem, "weixin"|"wechat") && matches!(app, "微信"|"wechat"|"weixin");
+    wechat || app == title
         || app == stem
         || (title.chars().count() >= 3
             && version.contains('.')
@@ -250,6 +251,8 @@ fn find(shell: &WindowInfo, w: &WindowInfo, preview: bool) -> Option<Hit> {
     if !named.is_empty() || preview {
         return unique(named).and_then(|rect| hit(rect, false));
     }
+    // Protected clients require a unique named Explorer button, no icon probing.
+    if crate::uia_html::is_uia_forbidden_process(&w.process_name) {return None;}
     let template = icon(w.hwnd)?;
     let mut hits = Vec::new();
     let (l, t, r, b) = shell.bbox();
@@ -312,6 +315,7 @@ fn click(
         foreground() == old
             && matches_now(w)
             && matches_now(shell)
+            && eligible(w,&ks.input_gate())
             && !cancel.is_some_and(|c| c.load(Ordering::Acquire))
             && on_shell(shell, x, y)
             && same_hit(shell, w, hit, preview)
@@ -344,21 +348,9 @@ pub(super) fn activate(
     cancel: Option<&AtomicBool>,
     trace: &mut Value,
 ) -> Result<bool, String> {
-    if !eligible(w, gate)
-        || gate.check_control_mode("desktop_click").is_some()
-        || !gate
-            .evaluate(
-                &ActionRequest {
-                    channel: "desktop".into(),
-                    action: "desktop_click".into(),
-                    origin_or_process: w.process_name.clone(),
-                    window_title: w.title.clone(),
-                    ..Default::default()
-                },
-                false,
-            )
-            .allowed
-    {
+    // Only Explorer's taskbar / preview is inspected and clicked. The app
+    // remains subject to focus policy, never to an in-app click grant.
+    if !eligible(w,gate) || gate.check_control_mode("desktop_click").is_some() {
         return Err("denied".into());
     }
     let windows = list_windows(gate, 100);
@@ -619,6 +611,9 @@ mod tests {
     }
     #[test]
     fn exact_preview_and_no_ambiguity() {
+        assert!(label("微信，2 个窗口","搜索聊天记录","Weixin.exe",false));
+        assert!(!label("微信","搜索聊天记录","Weixin.exe",true));
+        assert!(!label("微信","搜索聊天记录","unknown.exe",false));
         assert!(label(
             "示例软件3.0，1 个正在运行的窗口",
             "示例软件",

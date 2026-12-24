@@ -1,11 +1,11 @@
 project_id: &project_id bob_pilot
 name: &project_name bob-pilot
 stage: dev
-current_phase: P22
+current_phase: P30
 current_candidate: null
-release_baseline: P22d
+release_baseline: P30
 overall_percent: 99
-updated_at: "2026-12-23"
+updated_at: "2026-12-24"
 
 milestones: &milestones
   - id: P0
@@ -305,6 +305,86 @@ milestones: &milestones
     title: "单 EXE 自动生成基础模型目录与桌宠待配置提示"
     status: done
     evidence: docs/evidence/2026-12-23-onboarding.md
+
+  - id: P23
+    title: "按需授权、微信窗口恢复与 P22d 原配置沿用（待现场复核）"
+    status: in_progress
+    evidence: docs/evidence/2026-12-23-p23.md
+
+  - id: P24
+    title: "本地操作习惯与搜索回执（真实长消息端到端待复核）"
+    status: in_progress
+    evidence: docs/evidence/2026-12-23-p24.md
+
+  - id: P25
+    title: "消息表情与局部证据（无边框工具窗见 P26b，长消息待复核）"
+    status: in_progress
+    evidence: docs/evidence/2026-12-23-p26.md
+
+  - id: P26
+    title: "本机待命与变化提醒（隔离实测通过，长测待复核）"
+    status: in_progress
+    evidence: docs/evidence/2026-12-23-p26.md
+
+  - id: P26b
+    title: "空闲降频、无边框工具窗和微信图标闪烁（收信时间待核对）"
+    status: in_progress
+    evidence: docs/evidence/2026-12-24-p26b.md
+
+  - id: P27
+    title: "可信 IM 指令接收（签名投递隔离验证，真实企业接入待核）"
+    status: in_progress
+    evidence: docs/evidence/2026-12-24-p27.md
+
+  - id: P27b
+    title: "本次运行内的调试历史及未读概览指引（已验证）"
+    status: in_progress
+    evidence: docs/evidence/2026-12-24-p27b.md
+
+  - id: P27c
+    title: "首次切窗与逐会话核对（宿主实测通过，独立模型待验）"
+    status: in_progress
+    evidence: docs/evidence/2026-12-24-p27c.md
+
+  - id: P28
+    title: "本机加密分层记忆与只读追问（跨进程验证通过）"
+    status: in_progress
+    evidence: docs/evidence/2026-12-24-p28.md
+
+  - id: P28d
+    title: "整球呼吸、真实 IM 分会话核对与重启追问（初始完整覆盖待验）"
+    status: in_progress
+    evidence: docs/evidence/2026-12-24-p28d.md
+
+  - id: P28e
+    title: "独立版单次费用仅提醒（离线验证）"
+    status: in_progress
+    evidence: docs/evidence/2026-12-24-p28e.md
+
+  - id: P28f
+    title: "未读概览与暂停复核（模拟窗口验证，原反馈设备待验）"
+    status: in_progress
+    evidence: docs/evidence/2026-12-24-p28f.md
+
+  - id: P28g
+    title: "Agent First 复合请求与未读会话授权（模拟验证）"
+    status: in_progress
+    evidence: docs/evidence/2026-12-24-p28g.md
+
+  - id: P28h
+    title: "未读授权提案与结果核验（成品模拟对照）"
+    status: in_progress
+    evidence: docs/evidence/2026-12-24-p28h.md
+
+  - id: P29
+    title: "人机交替（同屏分窗实测，双物理屏待验）"
+    status: in_progress
+    evidence: docs/evidence/2026-12-24-p29.md
+
+  - id: P30
+    title: "P30 正式版 0.3.0（MCP 实测，独立模型验收待补）"
+    status: done
+    evidence: docs/evidence/2026-12-24-p30.md
 
 # 复用现有字段，供 project_aligner 和通用看板读取。
 project: {id: *project_id, name: *project_name}

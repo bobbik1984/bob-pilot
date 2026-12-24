@@ -12,12 +12,14 @@ use std::sync::Mutex;
 #[derive(Debug, Clone)]
 pub struct KillSwitch {
     state_path: PathBuf,
+    teaching: bool,
 }
 
 impl KillSwitch {
     pub fn new(state_root: &Path) -> Self {
         Self {
             state_path: state_root.join("kill_switch.json"),
+            teaching: false,
         }
     }
 
@@ -26,7 +28,14 @@ impl KillSwitch {
     }
 
     pub(crate) fn input_gate(&self) -> ActionGate {
-        ActionGate::from_state_root(self.state_path.parent().unwrap_or(Path::new(".")))
+        let mut gate = ActionGate::from_state_root(self.state_path.parent().unwrap_or(Path::new(".")));
+        if self.teaching { gate.control_mode = "tutor".into(); }
+        gate
+    }
+
+    pub(crate) fn for_teaching(mut self) -> Self {
+        self.teaching = true;
+        self
     }
 
     fn read_state(&self) -> (bool, String) {
@@ -405,7 +414,7 @@ impl ActionGate {
     pub fn from_state_root(state_root: &Path) -> Self {
         let prefs = load_prefs(state_root);
         let mut gate = Self::new();
-        gate.control_mode = prefs.control_mode;
+        gate.control_mode = crate::consent::effective_mode(state_root, prefs.control_mode);
         gate.resource_mode = prefs.resource_mode;
         gate.browser_mode = prefs.browser_mode;
         gate.wechat_mode = prefs.wechat_mode;
@@ -444,14 +453,14 @@ impl ActionGate {
             return Some(json!({
                 "ok": false,
                 "status": "mode_observe_only",
-                "message": "当前处于「只看」模式，已阻止执行操作。可切换至「指引」或「协作」模式。",
+                "message": "未获操作授权。请在本机「安全与权限」中开启「允许自动操作电脑」。",
             }));
         }
         if self.control_mode == "tutor" && TUTOR_BLOCKED.contains(&action) {
             return Some(json!({
                 "ok": false,
                 "status": "mode_tutor_only",
-                "message": "当前处于「指引」模式，仅允许查看与屏幕高亮指引，未自动执行操作。",
+                "message": "正在教学，仅提供指引，未自动操作。",
             }));
         }
         None

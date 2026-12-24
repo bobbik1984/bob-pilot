@@ -6,11 +6,20 @@
 
 | 路径 | 职责 | 当前状态 |
 |---|---|---|
+| `rust/src/message.rs`、`guidance/native.rs`、`brain/delegate.rs` | 消息裁切提示、局部关键帧、表情标注与按需问答 | P25 候选 |
+| `rust/src/hud/debug_history.rs`、`hud/debug_history/vault.rs`、`recall.rs`、`hud.rs`、`brain.rs`、`console.rs` | 本机加密历史、步骤筛选、临时资料、到期清理、查询与只读追问 | P28d 候选 |
+| `rust/src/standby/im.rs`、`rust/src/standby/im/cng.rs`、`rust/src/standby/im/desktop.rs`、`rust/src/agent/im.md` | IM 来源与权限、组织签名验证、桌宠配对、本机投递及内嵌接入说明 | P27 候选 |
+| `rust/src/standby.rs`、`standby/menu.rs`、`hud.rs`、`settings_panel.rs` | 会话观察、数字识别、原生启动和管理、待命通知 | P26 候选 |
+| `scripts/check-p26.py` | Windows 合成窗口与资源测量 | P25–26 |
+| `rust/src/intent.rs`、`intent/tests.rs` | 本地偏好、词片检索、纠正与有效期、离线场景对照 | P24 候选 |
+| `rust/src/console.rs`、`console.html`、`mcp.rs` | 习惯管理与 `pilot_modes(intent_query)` 只读召回 | P24 候选 |
+| rust/src/consent.rs、consent/native.rs、brain.rs | 桌宠授权范围、原生确认框、操作前复核、最小化窗口读取 | P23 候选 |
+| scripts/check-p23.py、scripts/check-onboarding-trial.py | 模拟微信窗口及旧配置升级测试 | P23 |
 | `rust/src/win32_desktop/excel.rs` | 当前窗口的 Excel COM、范围哈希、逐格读回与人工修改保护 | P21 |
 | `rust/src/win32_desktop/frame.rs` | 短时同 EXE 进程，窗口内存取帧、区域读取与低质量 UIA 视觉回退 | P20b |
 | `rust/src/traversal.rs`、`rust/src/cdp_list.js`、`rust/src/uia_html.rs` | 任务内列表范围和身份，后两者负责页面与窗口适配。JS 编入 EXE，由目标网页现有运行环境执行 | P20b |
 | `rust/src/receipt.rs`、`rust/src/hitl.rs` | 批动作统计、前台保护、暂停范围、任务摘要与悬停提示 | P20b |
-| `rust/src/win32_desktop/navigation.rs`、`navigation/taskbar.rs` | 前台核验、通用图标和标签匹配、自动隐藏边缘、多屏分组与临时交还 | P20b |
+| `rust/src/win32_desktop/navigation.rs`、`navigation/taskbar.rs`、`navigation/search.rs` | 前台核验、任务栏与多屏分组、只读恢复、默认浏览器搜索窗口归属和临时交还 | P24 候选 |
 | `rust/build.rs`、`rust/assets/bob-pilot.ico` | Windows MSVC 构建时写入应用图标资源。HUD 和设置窗共享资源。`scripts/pack-icon.ps1` 定义透明图标的对称轮廓并生成 ICO，`scripts/check-icon.ps1` 验证 EXE 嵌入资源并生成[尺寸预览](assets/bob-pilot-icon-transparent.png) | P20b |
 | `rust/src/main.rs` | 单二进制 CLI 入口（`hud` / `console` / `mcp` / `init` / `install` / `connect` / `doctor` / `daemon` / `recipe` / `ask` / `status`） | `implemented` |
 | `rust/src/voice.rs`、`speech.rs`、`speech/socket.rs`、`speech/session.rs`、`speech/bench.rs` | P13 WinMM 采集、WinHTTP 双通道、预热与单连接复用、字幕合并、对话控制与显式付费合成测试。HUD 和原生设置窗负责入口 | P20b |
@@ -32,6 +41,12 @@
 | `rust/src/brain/delegate.rs` | 接收 MCP 单次文本委托，按独立版配置解析模型引用，检查授权和预算，收敛错误并记录用量 | `implemented` |
 | `rust/src/mcp.rs` | **28 工具**原生 stdio JSON-RPC 2.0 MCP Server（含 `initialize.instructions`、`connect --json`、`mcp --self-test`、`pilot_doctor` 能力矩阵、`SKILL.md` 生成与 `duration_ms` 遥测） | `implemented` |
 | `rust/src/input_guard.rs` | 在途输入计数、关闭屏障和短写逆序补偿 | `implemented` |
+| `rust/src/brain/evidence.rs`、`rust/src/brain/unread.rs` | 有序回执、动态行定位与正文覆盖核对 | P30 |
+| `rust/src/win32_desktop/observe.rs`、`scripts/check-p29.py --p30` | 局部稳定取图、点击前复核、变更拒绝回归 | P30 |
+| `rust/src/diagnostics.rs`、`rust/src/settings_panel.rs` | 本地白名单报告与菜单入口 | P30 |
+| `rust/src/win32_desktop/cooperate.rs`、`scripts/check-p29.py` | 单次借用、空闲间隔、后台列表滚动与临时窗口回归 | P29 候选 |
+| `rust/src/brain/unread.rs`、`brain/unread/fixture.rs`、`consent/native.rs` | 独立版未读核对申请、结构化补充提案、一次性本机选择、单窗行范围和离线模拟 | P28h 候选 |
+| `rust/src/hitl/read_resume.rs`、`brain/readback.rs`、`scripts/check-history-trial.py` | 桌宠单窗只读恢复、回答请求画面核实与模拟聊天夹具 | P28f 候选 |
 | `rust/src/hitl.rs` | 任务级暂停锚点、字段保护、阻塞接力与倒计时策略，HUD 与 MCP 共用 | `implemented` |
 | `rust/src/checkpoint.rs` | HUD 批任务剩余步骤、累计进度与窗口身份校验，仅驻内存 | `implemented` |
 | `rust/src/frames.rs` | 同一轮视觉去重和带原图偏移的局部变化图 | `implemented` |

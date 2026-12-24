@@ -7,8 +7,23 @@ pub enum OrbState {
     Setup,
     Nap,
     Think,
+    Authorizing,
+    Done,
     Paused,
     Stopped,
+}
+
+// Keep hover transitions and active work responsive. Idle motion advances on wall time.
+fn animation_period_ms(active: bool, setup: bool) -> u32 {
+    if active { 33 } else if setup { 125 } else { 100 }
+}
+
+#[test]
+fn idle_animation_saves_ticks_without_slowing_interaction() {
+    assert_eq!(animation_period_ms(true, true), 33);
+    assert_eq!(animation_period_ms(true, false), 33);
+    assert_eq!(animation_period_ms(false, false), 100);
+    assert_eq!(animation_period_ms(false, true), 125);
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -91,6 +106,8 @@ fn voice_session_current(
         && current.is_some_and(|s| std::sync::Arc::ptr_eq(s, event))
 }
 
+#[cfg(windows)]
+pub(crate) mod debug_history;
 mod login;
 
 fn is_stop_phrase(text: &str) -> bool {
@@ -110,6 +127,14 @@ pub fn quota_remaining_ratio(spend_usd: f64, cap_usd: f64) -> f32 {
     }
     let spent = spend_usd.max(0.0);
     (((cap_usd - spent) / cap_usd) as f32).clamp(0.0, 1.0)
+}
+
+// Reserve the entire floating toolbar even while faded out. Scrolling or
+// hovering must never move the text underneath copy, quota or close.
+#[cfg(any(windows, test))]
+fn reply_padding(scale: f32) -> (i32, i32) {
+    let s = scale.max(0.8);
+    ((32.0 * s).round() as i32, (14.0 * s).round() as i32)
 }
 
 /// Pure geometry helper: returns `(quota_circle, copy_circle, close_circle)` tucked neatly
@@ -137,6 +162,7 @@ pub struct ReplyCardRender {
     pub chrome_alpha: f32,
     pub quota_remaining: f32,
     pub quota_hovered: bool,
+    pub copy_enabled: bool,
     pub copy_hovered: bool,
     pub copied: bool,
     pub close_hovered: bool,
@@ -315,7 +341,7 @@ pub fn render_reply_card(buf: &mut [u8], w: u32, h: u32, p: ReplyCardRender) {
 
                 // 2) Copy micro-icon (two overlapping squares) or green checkmark
                 let cyd = ((fx - copy_c.0).powi(2) + (fy - copy_c.1).powi(2)).sqrt();
-                if cyd <= copy_c.2 + 1.0 {
+                if p.copy_enabled && cyd <= copy_c.2 + 1.0 {
                     if p.copy_hovered || p.copied {
                         let hc = (copy_c.2 + 0.3 - cyd).clamp(0.0, 1.0);
                         let (hr, hg, hb) = if p.copied { (34.0, 197.0, 94.0) } else { (59.0, 130.0, 246.0) };
@@ -746,8 +772,9 @@ pub fn render_orb_frame(
     let n = 64usize;
     let golden = std::f32::consts::PI * (3.0 - 5.0f32.sqrt());
     let speed = match state {
-        OrbState::Think => 1.55,
-        OrbState::Paused => 0.58,
+        OrbState::Think => 0.68,
+        OrbState::Authorizing|OrbState::Done=>0.,
+        OrbState::Paused => 0.,
         OrbState::Setup => 0.0,
         OrbState::Nap => 0.34,
         OrbState::Stopped => 0.14,
@@ -759,7 +786,7 @@ pub fn render_orb_frame(
     let (sin_x, cos_x) = ax.sin_cos();
     let contract = match state {
         OrbState::Think => 0.87 + 0.07 * (sim_t * 4.2).sin(),
-        OrbState::Paused => 0.93 + 0.07 * (sim_t * 2.6).sin(),
+        OrbState::Authorizing => 0.93 + 0.07 * (sim_t * 2.6).sin(),
         _ => 1.0,
     } * if setup { 1.0 } else { poke_gain };
 
@@ -782,7 +809,8 @@ pub fn render_orb_frame(
 
     let (fr, fg, fb) = match state {
         OrbState::Stopped => (244.0f32, 124.0f32, 120.0f32),
-        OrbState::Paused => (251.0f32, 191.0f32, 36.0f32),
+        OrbState::Done => (102.,204.,164.),
+        OrbState::Paused|OrbState::Authorizing => (251.0f32, 191.0f32, 36.0f32),
         OrbState::Think => (77.0, 163.0, 255.0),
         OrbState::Nap | OrbState::Setup => {
             if dark_mode { (242.0, 246.0, 255.0) } else { (31.0, 37.0, 51.0) }
@@ -795,21 +823,20 @@ pub fn render_orb_frame(
     };
 
     let dot_scale = (orb_size as f32 / 80.0).max(0.8);
-    // Reserve a small clear centre. Only the centre dot breathes, once every four seconds.
+    // Modulate the entire stationary constellation together, preserving depth and hit area.
+    let brightness = if setup {
+        0.70 + 0.30 * (sim_t * std::f32::consts::FRAC_PI_2).sin()
+    } else { 1.0 };
     if setup {
         dots.retain(|(x, y, _)| (x - cx).hypot(y - cy) >= 9.0 * dot_scale);
         dots.push((cx, cy, 1.0));
     }
     for (dx, dy, dz) in dots {
-        let pulse = setup && dx == cx && dy == cy;
+        let centre = setup && dx == cx && dy == cy;
         let depth = (dz + 1.0) * 0.5;
-        let dot_r = if pulse { 4.0 } else { 1.2 + 2.0 * depth } * dot_scale;
+        let dot_r = if centre { 4.0 } else { 1.2 + 2.0 * depth } * dot_scale;
         let rim_r = dot_r + 1.15 * dot_scale;
-        let alpha_scale = if pulse {
-            0.70 + 0.25 * (sim_t * std::f32::consts::FRAC_PI_2).sin()
-        } else {
-            (0.28 + 0.72 * depth.powf(1.2)).clamp(0.0, 1.0)
-        };
+        let alpha_scale = brightness * (0.28 + 0.72 * depth.powf(1.2)).clamp(0.0, 1.0);
 
         let x0 = (dx - rim_r - 1.0).floor().max(0.0) as i32;
         let y0 = (dy - rim_r - 1.0).floor().max(0.0) as i32;
@@ -947,6 +974,18 @@ fn hud_negative_monitor_coordinates_and_dpi_changes() {
     }
 }
 
+/// The input, reply and context menu share a typeface and DPI convention.
+/// Negative GDI heights request character height, excluding internal leading.
+#[cfg(windows)]
+pub(crate) unsafe fn hud_font(px: f32, scale: f32, weight: i32) -> windows_sys::Win32::Graphics::Gdi::HFONT {
+    use windows_sys::Win32::Graphics::Gdi::{CreateFontW, CLEARTYPE_QUALITY};
+    let face: Vec<u16> = "Microsoft YaHei UI".encode_utf16().chain([0]).collect();
+    CreateFontW(
+        -((px * scale).round() as i32), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0,
+        CLEARTYPE_QUALITY as u32, 0, face.as_ptr(),
+    )
+}
+
 // LR_SHARED gives the window classes and WM_SETICON process-lifetime handles.
 #[cfg(windows)]
 pub(crate) fn window_icon() -> windows_sys::Win32::UI::WindowsAndMessaging::HICON {
@@ -1069,8 +1108,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         WM_PANEL_CMD,
     };
     use crate::state::{
-        ensure_default_agents_md, load_prefs, load_recent_chat, read_budget_status,
-        save_prefs_patch, save_recent_chat,
+        ensure_default_agents_md, load_prefs, read_budget_status,
+        save_prefs_patch,
     };
     use crate::win32_desktop::{
         ensure_dpi_aware, get_screen_metrics, launch_clean_edge, stage_draft_to_clipboard,
@@ -1083,12 +1122,12 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
     use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::{
-        BeginPaint, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreatePen,
+        BeginPaint, CreateCompatibleDC, CreateDIBSection, CreatePen,
         CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint,
         GetDC, IntersectClipRect, InvalidateRect, ReleaseDC, RestoreDC, RoundRect,
         SaveDC, SelectObject, SetBkColor, SetBkMode, SetTextColor, UpdateWindow,
         AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
-        CLEARTYPE_QUALITY, DIB_RGB_COLORS, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
+        DIB_RGB_COLORS, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
         DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, HBRUSH, HDC, HFONT, PAINTSTRUCT,
         PS_SOLID, TRANSPARENT,
     };
@@ -1154,9 +1193,12 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
     const ID_EDIT_INPUT: isize = 1001;
 
     enum HudUiEvent {
+        LocalNotice(String),
+        HistoryView(String),
         PointReady { token: Arc<AtomicBool>, result: Result<crate::guidance::Question, &'static str> },
+        Trace { seq: u64, step: debug_history::Step },
         Progress { seq: u64, text: String },
-        Finished { seq: u64, reply: AgentReply, updated_hist: Vec<(String, String)> },
+        Finished { seq: u64, reply: AgentReply, exchange: crate::recall::Exchange },
         VoiceLevel { session: Arc<AtomicBool>, level: u8, heard: bool },
         VoiceTranscribing { session: Arc<AtomicBool> },
         VoicePartial { session: Arc<AtomicBool>, text: String },
@@ -1236,6 +1278,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         poke_at: Option<Instant>,
         last_sim_t: f32,
         last_frame: Instant,
+        anim_period_ms: u32,
         dark_mode: bool,
         minimized: bool,
         pin_input: bool,
@@ -1249,6 +1292,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         steer_queue: Arc<Mutex<VecDeque<String>>>,
         working_text: String,
         last_reply_text: String,
+        debug_history: debug_history::History,
+        debug_view: bool,
         current_prompt: String,
         selecting: Option<Arc<AtomicBool>>,
         pending_question: Option<crate::guidance::Question>,
@@ -1257,10 +1302,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         login_press: Option<(u64, LoginChoice, usize)>,
         paused_task_prompt: Option<String>,
         checkpoint: Option<crate::checkpoint::Checkpoint>,
-        control_mode: String,
-        wechat_mode: String,
         is_stopped: bool,
-        history: Arc<Mutex<Vec<(String, String)>>>,
         event_queue: Arc<Mutex<VecDeque<HudUiEvent>>>,
         panel_cmd_queue: Arc<Mutex<VecDeque<PanelCommand>>>,
         pixel_buf: Vec<u8>,
@@ -1300,25 +1342,6 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
     }
 
 
-    unsafe fn hud_font(px: f32, scale: f32) -> HFONT {
-        CreateFontW(
-            -((px * scale).round() as i32),
-            0,
-            0,
-            0,
-            400,
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            CLEARTYPE_QUALITY as u32,
-            0,
-            wide("Microsoft YaHei UI").as_ptr(),
-        )
-    }
-
     // Re-query the work area at the pointer while dragging, and at the orb
     // when the monitor configuration changes. Never assume a zero origin.
     unsafe fn place_orb(drag: Option<POINT>) {
@@ -1354,8 +1377,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             let scale = area.scale();
             let mut fonts = None;
             if st.scale != scale {
-                let ui = hud_font(15.0, scale);
-                let small = hud_font(12.0, scale);
+                let ui = hud_font(15.0, scale, 400);
+                let small = hud_font(12.0, scale, 400);
                 if ui.is_null() || small.is_null() {
                     if !ui.is_null() {
                         DeleteObject(ui);
@@ -1702,15 +1725,20 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         st.session.login()
     }
 
+    // Inspecting history must not activate the login or resume buttons underneath.
+    fn visible_login(st: &HudState) -> Option<LoginChoice> {
+        if st.debug_view { None } else { login_card(st) }
+    }
+
     fn login_footer(st: &HudState) -> i32 {
-        if login_card(st).is_some() { (42.0 * st.scale).round() as i32 } else { 0 }
+        if visible_login(st).is_some() { (42.0 * st.scale).round() as i32 } else { 0 }
     }
 
     fn login_hit(st: &HudState, x: i32, y: i32) -> Option<(u64, LoginChoice, usize)> {
         if st.minimized || !st.reply_visible || st.is_working || st.is_recording || st.is_transcribing {
             return None;
         }
-        let choice = login_card(st)?;
+        let choice = visible_login(st)?;
         let index = login::rects(st.reply_w, st.reply_h, st.scale).into_iter()
             .position(|[l,t,r,b]| (l..r).contains(&x) && (t..b).contains(&y))?;
         Some((st.request_seq, choice, index))
@@ -1722,6 +1750,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             let st = b.as_mut()?;
             if login_card(st).is_none() || st.ks.is_triggered() || st.is_recording || st.is_transcribing
                 || !st.session.choose_login(choice) { return None; }
+            st.debug_view = false;
             st.last_reply_text = login::message(choice, st.lang.starts_with("en")).into();
             (st.reply_content_h, st.reply_h) = measure_reply_metrics(
                 st.reply_hwnd, st.font_ui, &st.last_reply_text, st.reply_w, st.scale);
@@ -1746,8 +1775,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         let h = st.reply_h.max(1) as u32;
         let s = st.scale.max(0.8);
         let pad_x = (16.0 * s).round() as i32;
-        let pad_top = (14.0 * s).round() as i32;
-        let pad_bot = (14.0 * s).round() as i32;
+        let (pad_top, pad_bot) = reply_padding(s);
         let pad_bot = pad_bot + login_footer(st);
         let view_h = (h as i32 - pad_top - pad_bot).max(16);
         let max_scroll = (st.reply_content_h - view_h).max(0);
@@ -1776,6 +1804,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             chrome_alpha: st.reply_chrome_alpha,
             quota_remaining: rem,
             quota_hovered: st.quota_hovered,
+            copy_enabled: !st.debug_view,
             copy_hovered: st.copy_hovered,
             copied,
             close_hovered: st.reply_close_hovered,
@@ -1834,7 +1863,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             SelectObject(mem_dc, old_font);
             RestoreDC(mem_dc, saved);
 
-            if let Some(choice) = login_card(st) {
+            if let Some(choice) = visible_login(st) {
                 let labels = login::labels(choice, st.lang.starts_with("en"));
                 let fg = if p.dark_mode { rgb(238,243,252) } else { rgb(18,24,38) };
                 let bg = if p.dark_mode { rgb(36,45,62) } else { rgb(236,241,249) };
@@ -1955,8 +1984,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
     unsafe fn measure_reply_metrics(reply_hwnd: HWND, font_ui: HFONT, text: &str, reply_w: i32, scale: f32) -> (i32, i32) {
         let s = scale.max(0.8);
         let pad_x = (16.0 * s).round() as i32;
-        let pad_top = (14.0 * s).round() as i32;
-        let pad_bot = (14.0 * s).round() as i32;
+        let (pad_top, pad_bot) = reply_padding(s);
         let min_h = (52.0 * s).round() as i32;
         let max_h = (260.0 * s).round() as i32;
         let avail_w = (reply_w - pad_x * 2 - (4.0 * s).round() as i32).max(60);
@@ -2129,11 +2157,11 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         }
         std::thread::spawn(move || {
             let result = instant.unwrap_or_else(|| {
-                crate::guidance::pick(kind == 4, &token, &ks).and_then(|(p,r)| {
+                crate::guidance::pick(matches!(kind,4|7), &token, &ks).and_then(|(p,r)| {
                     if token.load(Ordering::Acquire) || ks.is_triggered() { return Err("cancelled"); }
                     crate::guidance::freeze(p, r, &ks.input_gate())
                 })
-            }).and_then(|f| crate::guidance::prepare(f, &ks.input_gate()));
+            }).and_then(|f| if kind==7 {crate::guidance::motion(f,&ks,&token)}else{crate::guidance::prepare(f, &ks.input_gate())});
             if token.load(Ordering::Acquire) {return;}
             if let Ok(mut q) = queue.lock() {
                 q.push_back(HudUiEvent::PointReady { token, result });
@@ -2152,6 +2180,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
     }
 
     fn stop_task(st: &mut HudState) {
+        st.debug_history.interrupt(st.request_seq, true);
+        crate::standby::stop();
         hide_login_card(st);
         crate::guidance::dismiss();
         discard_selection(st);
@@ -2184,6 +2214,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         if let Some(c) = st.cancel_flag.take() {
             c.store(true, Ordering::Release);
         }
+        st.debug_history.interrupt(st.request_seq, false);
         st.request_seq = st.request_seq.wrapping_add(1);
         st.paused_task_prompt = Some(st.current_prompt.clone());
         st.checkpoint = None;
@@ -2296,7 +2327,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 session: Arc<crate::hitl::Session>,
                 question: Option<crate::guidance::Question>,
                 checkpoint: Option<crate::checkpoint::Checkpoint>,
-                hist_arc: Arc<Mutex<Vec<(String, String)>>>,
+                exchange: crate::recall::Exchange,
                 q_arc: Arc<Mutex<VecDeque<HudUiEvent>>>,
                 steer_arc: Arc<Mutex<VecDeque<String>>>,
                 seq: u64,
@@ -2307,12 +2338,21 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             let mut b = cell.try_borrow_mut().ok()?;
             let st = b.as_mut()?;
             if st.selecting.is_some() || st.answering || (resume && (st.pending_question.is_some() || st.is_recording || st.is_transcribing)) { return None; }
+            // A local lookup never steers a running task or consumes a paused checkpoint.
+            if trimmed=="/history" || trimmed.starts_with("/history ") {
+                st.debug_history.refresh(true);
+                let body=st.debug_history.search(st.lang.starts_with("en"),trimmed.trim_start_matches("/history"));
+                if let Ok(mut q)=st.event_queue.lock(){q.push_back(HudUiEvent::HistoryView(body));}
+                PostMessageW(st.orb_hwnd,WM_HUD_EVENT,0,0);
+                return Some(SubmitMode::Steered{edit_hwnd:st.edit_hwnd,input_hwnd:st.input_hwnd});
+            }
             // A typed correction or explicit resume supersedes an earlier voice request.
             cancel_voice(st);
             // Live mid-task steering: if a task is already running, feed the user's hint
             // directly into the active turn without cancelling or losing context.
             if st.is_working && st.cancel_flag.is_some() {
                 if let Ok(mut sq) = st.steer_queue.lock() {
+                    st.debug_history.steer(st.request_seq, &trimmed);
                     sq.push_back(trimmed.clone());
                 }
                 let brief: String = trimmed.chars().take(24).collect();
@@ -2343,12 +2383,25 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 }
             } else {
                 crate::guidance::dismiss();
-                st.session.stop();
-                st.session = Default::default();
             }
             // A typed replacement or manual resume invalidates in-flight audio.
             if st.is_recording||st.is_transcribing {cancel_voice(st);}
-            st.request_seq += 1;
+            let next=st.request_seq.max(st.debug_history.last_seq()).wrapping_add(1);
+            let en=st.lang.starts_with("en");
+            let request=st.debug_history.prepare(next,&trimmed,resume||st.pending_question.is_some(),en);
+            let exchange=match request {
+                Ok(v)=>v,
+                Err(body)=>{
+                    if let Ok(mut q)=st.event_queue.lock(){q.push_back(HudUiEvent::HistoryView(body));}
+                    PostMessageW(st.orb_hwnd,WM_HUD_EVENT,0,0);
+                    return Some(SubmitMode::Steered{edit_hwnd:st.edit_hwnd,input_hwnd:st.input_hwnd});
+                }
+            };
+            if !resume {
+                st.session.stop();
+                st.session=Default::default();
+            }
+            st.request_seq=next;
             let seq = st.request_seq;
             let cancel = Arc::new(AtomicBool::new(false));
             st.cancel_flag = Some(cancel.clone());
@@ -2365,7 +2418,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 session: st.session.clone(),
                 question: st.pending_question.take(),
                 checkpoint: st.checkpoint.take().filter(|_| resume),
-                hist_arc: st.history.clone(),
+                exchange,
                 q_arc: st.event_queue.clone(),
                 steer_arc: st.steer_queue.clone(),
                 seq,
@@ -2388,7 +2441,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 session,
                 checkpoint,
                 question,
-                hist_arc,
+                mut exchange,
                 q_arc,
                 steer_arc,
                 seq,
@@ -2412,20 +2465,23 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                         }
                     };
                     crate::hitl::install(session.clone());
-                    let mut local_hist = hist_arc.lock().map(|g| g.clone()).unwrap_or_default();
+                    let mut local_hist = Vec::new();
                     let gate = crate::safety::ActionGate::from_state_root(&root);
                     let guest = session.login() == Some(LoginChoice::Guest);
                     let check = if resume {
-                        session.resume(&gate, allow)
+                        let read = checkpoint.is_none() && question.is_none()
+                            && crate::recall::Exchange::message_read(&trimmed, true);
+                        session.resume_hud(&gate, allow, read)
                     } else {
                         Ok(serde_json::Value::Null)
                     };
+                    if cancel.load(Ordering::Acquire) { return; }
                     let mut reply = match check {
                         Err(reason) => {
-                            let mut r = crate::brain::handoff_reply(
-                                session.mode() == crate::hitl::Mode::Waiting,
+                            let mut r = crate::brain::pause_notice(
+                                reason, session.mode() == crate::hitl::Mode::Waiting,
+                                load_prefs(&root).lang.starts_with("en"),
                             );
-                            r.reply = format!("{} ({reason})", r.reply);
                             r.checkpoint = checkpoint;
                             r
                         }
@@ -2444,6 +2500,14 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                     &steer_arc,
                                     &transport,
                                     &progress_cb,
+                                    &|name, status| {
+                                        let step = debug_history::Step::new(name, status);
+                                        if let Ok(mut q) = q_arc.lock() {
+                                            q.push_back(HudUiEvent::Trace { seq, step });
+                                        }
+                                        PostMessageW(orb_h_raw as HWND, WM_HUD_EVENT, 0, 0);
+                                    },
+                                    &mut exchange,
                                 )
                             }
                         }
@@ -2467,7 +2531,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     }
                     let watch = session.mode() == crate::hitl::Mode::Waiting;
                     if let Ok(mut q) = q_arc.lock() {
-                        q.push_back(HudUiEvent::Finished { seq, reply, updated_hist: local_hist });
+                        q.push_back(HudUiEvent::Finished { seq, reply, exchange });
                     }
                     unsafe {
                         PostMessageW(orb_h_raw as HWND, WM_HUD_EVENT, 0, 0);
@@ -2493,7 +2557,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
 
     unsafe fn paint_orb(st: &mut HudState) {
         let now = Instant::now();
-        let dt = (now - st.last_frame).as_secs_f32().clamp(0.0, 0.05);
+        let dt = (now - st.last_frame).as_secs_f32().min(0.25);
         st.last_frame = now;
         st.last_sim_t += dt;
         let poke_gain = if let Some(pa) = st.poke_at {
@@ -2509,10 +2573,16 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         };
         let orb_state = if st.is_stopped {
             OrbState::Stopped
+        } else if st.is_working && crate::consent::awaiting_choice(){
+            OrbState::Authorizing
+        } else if st.is_working && crate::win32_desktop::cooperate::waiting() {
+            OrbState::Setup
         } else if st.is_working {
             OrbState::Think
         } else if st.paused_task_prompt.is_some() {
             OrbState::Paused
+        } else if st.reply_visible && !st.debug_view && st.reply_auto_hide_secs==5 && st.reply_shown_at.is_some_and(|t|t.elapsed().as_millis()<650) {
+            OrbState::Done
         } else if setup_idle(st) {
             OrbState::Setup
         } else {
@@ -2611,6 +2681,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 else if st.selecting.is_some() { if en { "Checking region…" } else { "正在检查选区…" } }
                 else if st.pending_question.as_ref().is_some_and(|q|q.expired()) { if en { "Expired · Esc to clear" } else { "选区过期 · Esc 清除" } }
                 else if en { "Ask about crop · Esc cancels" } else { "局部提问 · Esc 取消" }
+            } else if st.is_working && crate::win32_desktop::cooperate::waiting() {
+                if st.lang.starts_with("en") {"Waiting for a free moment…"} else {"等你停手后自动继续…"}
             } else if !progress.is_empty() {
                 progress.as_str()
             } else if st.is_working {
@@ -2813,6 +2885,9 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
 
     unsafe extern "system" fn input_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         match msg {
+            // Record the pre-click app before the edit host explicitly takes focus.
+            windows_sys::Win32::UI::WindowsAndMessaging::WM_MOUSEACTIVATE =>
+                windows_sys::Win32::UI::WindowsAndMessaging::MA_NOACTIVATE as LRESULT,
             WM_ERASEBKGND => 1,
             WM_PAINT => {
                 let mut ps: PAINTSTRUCT = std::mem::zeroed();
@@ -2963,12 +3038,13 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             }
             WM_MOUSEWHEEL => {
                 let delta = ((wparam >> 16) & 0xFFFF) as i16 as i32;
-                let step = -delta / 120 * 36;
+                let step = -delta * 36 / 120;
                 let do_inv = HUD_STATE.with(|cell| {
                     if let Ok(mut b) = cell.try_borrow_mut() {
                         if let Some(st) = b.as_mut() {
                             let s = st.scale.max(0.8);
-                            let view_h = (st.reply_h - login_footer(st) - (28.0 * s).round() as i32).max(16);
+                            let (top, bottom) = reply_padding(s);
+                            let view_h = (st.reply_h - login_footer(st) - top - bottom).max(16);
                             let max_scroll = (st.reply_content_h - view_h).max(0);
                             let next = (st.reply_scroll_y + step).clamp(0, max_scroll);
                             if next != st.reply_scroll_y {
@@ -3024,7 +3100,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                     st.reply_visible = false;
                                     st.reply_shown_at = None;
                                     hide = Some(st.reply_hwnd);
-                                } else if pt_in_circle(x, y, copy_c) && !st.last_reply_text.is_empty() {
+                                } else if !st.debug_view && pt_in_circle(x, y, copy_c) && !st.last_reply_text.is_empty() {
                                     st.copied_until = Some(Instant::now() + Duration::from_millis(1200));
                                     st.reply_shown_at = Some(Instant::now());
                                     copy = Some(st.last_reply_text.clone());
@@ -3066,6 +3142,10 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
 
     unsafe extern "system" fn orb_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         match msg {
+            windows_sys::Win32::UI::WindowsAndMessaging::WM_COPYDATA => crate::standby::im::receive(lparam),
+            // Record the pre-click app before the edit host explicitly takes focus.
+            windows_sys::Win32::UI::WindowsAndMessaging::WM_MOUSEACTIVATE =>
+                windows_sys::Win32::UI::WindowsAndMessaging::MA_NOACTIVATE as LRESULT,
             WM_SIZE if wparam == SIZE_RESTORED as usize && minimized() => {
                 // Defer until Windows has completed its own restore placement.
                 PostMessageW(hwnd,WM_HUD_RESTORE,0,0);
@@ -3142,7 +3222,6 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 }
                 let mut inv_input: Option<(HWND, HWND)> = None;
                 let mut finished: Option<ReplyFinished> = None;
-                let mut save_hist: Option<(std::path::PathBuf, Vec<(String, String)>)> = None;
                 let mut voice_draft = None;
                 let mut point_focus = None;
                 let mut voice_submit: Option<String> = None;
@@ -3153,6 +3232,23 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     if let Some(st) = state.as_mut() {
                         for ev in events {
                             match ev {
+                                event @ (HudUiEvent::LocalNotice(_) | HudUiEvent::HistoryView(_)) => {
+                                    let (body,history)=match event {
+                                        HudUiEvent::HistoryView(v)=>(v,true),
+                                        HudUiEvent::LocalNotice(v)=>(v,false),
+                                        _=>unreachable!()
+                                    };
+                                    if !history && (st.is_working || st.pending_question.is_some() || st.paused_task_prompt.is_some()) { continue; }
+                                    st.debug_view = history;
+                                    st.last_reply_text =body.clone();
+                                    st.reply_scroll_y=0;
+                                    st.reply_chrome_alpha=0.0;
+                                    st.reply_fade_alpha=236.0;
+                                    st.reply_auto_hide_secs=if history{90}else{8};
+                                    st.reply_shown_at=Some(Instant::now());
+                                    st.reply_visible=true;
+                                    finished=Some(ReplyFinished{reply_hwnd:st.reply_hwnd,font_ui:st.font_ui,body,reply_w:st.reply_w,scale:st.scale,state_root:st.state_root.clone()});
+                                }
                                 HudUiEvent::PointReady { token, result } => {
                                     if !st.selecting.as_ref().is_some_and(|t|Arc::ptr_eq(t,&token)) {continue;}
                                     st.selecting = None;
@@ -3181,6 +3277,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                             format!("{message} ({reason})")
                                         }
                                     };
+                                    st.debug_view = false;
                                     st.last_reply_text = body.clone();
                                     st.reply_scroll_y = 0;
                                     st.reply_chrome_alpha = 0.0;
@@ -3230,8 +3327,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                     inv_input = Some((st.edit_hwnd, st.input_hwnd));
                                     st.voice_press=None;
                                     st.voice_preview.clear();
-                                    use crate::speech::{intent,Intent};
-                                    let command=intent(&text);
+                                    use crate::speech::{final_intent,Intent};
+                                    let command=final_intent(&text,st.voice_hold_task || st.voice_was_working || st.is_working || st.paused_task_prompt.is_some());
                                     if st.ks.is_triggered() || text.trim().is_empty() {continue}
                                     if st.voice_point {
                                         // A missed or cancelled crop must never become a general task.
@@ -3278,6 +3375,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                     if st.voice_point {discard_selection(st);}
                                     if message != "cancelled" {
                                         let message = crate::voice::user_error(&st.lang, &message);
+                                        st.debug_view = false;
                                         st.last_reply_text = message.clone();
                                         st.reply_scroll_y = 0;
                                         st.reply_chrome_alpha = 0.0;
@@ -3295,6 +3393,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                         });
                                     }
                                 }
+                                HudUiEvent::Trace { seq, step } => st.debug_history.step(seq, step),
                                 HudUiEvent::Progress { seq, text } => {
                                     if seq == st.request_seq {
                                         // Latest single live action only (never concatenate step chain).
@@ -3302,31 +3401,20 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                         inv_input = Some((st.edit_hwnd, st.input_hwnd));
                                     }
                                 }
-                                HudUiEvent::Finished { seq, mut reply, updated_hist } => {
+                                HudUiEvent::Finished { seq, mut reply, exchange } => {
                                     if seq != st.request_seq {
                                         continue;
                                     }
-                                    if let Ok(mut h) = st.history.lock() {
-                                        *h = updated_hist.clone();
+                                    if reply.ok || (!exchange.sources.is_empty() && matches!(reply.status.as_str(),
+                                        "review_limit_reached" | "max_turns_reached" | "task_timeout" | "verification_required" | "incomplete_after_tool_error")) {
+                                        st.debug_history.attach(seq,exchange);
                                     }
-                                    save_hist = Some((
-                                        st.state_root.clone(),
-                                        vec![(
-                                            "[local task]".into(),
-                                            format!(
-                                                "ok={} steps={} paused={}",
-                                                reply.ok,
-                                                reply.steps.len(),
-                                                reply.paused_for_user
-                                            ),
-                                        )],
-                                    ));
                                     st.answering = false;
                                     st.is_working = false;
                                     st.working_text.clear();
                                     st.cancel_flag = None;
                                     let is_paused = reply.paused_for_user || reply.status == "paused_user_busy";
-                                    st.checkpoint = reply.checkpoint;
+                                    st.checkpoint = reply.checkpoint.take();
                                     if is_paused {
                                         st.paused_task_prompt = Some(st.current_prompt.clone()).filter(|s| !s.is_empty());
                                     } else {
@@ -3336,7 +3424,17 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                     if let Some(choice) = login_card(st) {
                                         reply.reply = login::message(choice, st.lang.starts_with("en")).into();
                                     }
+                                    st.debug_history.finish(seq, &reply);
+                                    // Keep stable codes in diagnostic history, not in the reply card.
+                                    if reply.paused_for_user {
+                                        if let Some((body,code))=reply.reply.rsplit_once(" ("){
+                                            if matches!(code,"anchor_unavailable)"|"paused_user_busy)"|"focus_lost)"|"human_takeover)"|"capture_pending)"|"target_changed)"|"WAITING_FOR_HUMAN)") {
+                                                reply.reply=body.to_string();
+                                            }
+                                        }
+                                    }
                                     st.last_model = reply.model.clone();
+                                    st.debug_view = false;
                                     st.last_reply_text = reply.reply.clone();
                                     st.reply_scroll_y = 0;
                                     st.reply_chrome_alpha = 0.0;
@@ -3357,9 +3455,6 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                         }
                     }
                 });
-                if let Some((root, h)) = save_hist {
-                    save_recent_chat(&root, &h);
-                }
                 if inv_input.is_some() { repaint_voice(); }
                 if let Some(f) = finished {
                     let b_stat = read_budget_status(&f.state_root);
@@ -3430,7 +3525,21 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                             }
                         }
                         if wparam == TIMER_SYNC {
+                            if st.debug_history.refresh(false) && (st.debug_view || st.debug_history.len()==0) {
+                                st.debug_view=false;
+                                st.last_reply_text.clear();
+                                st.reply_visible=false;
+                                hide_reply_hwnd=Some(st.reply_hwnd);
+                            }
+                            crate::standby::im::expire();
                             st.is_stopped = st.ks.is_triggered();
+                            if st.is_stopped {crate::standby::stop();}
+                            else if !st.is_working && !st.minimized && !st.reply_visible && st.pending_question.is_none() && st.paused_task_prompt.is_none(){
+                                if let Some(msg)=crate::standby::pop(){
+                                    if let Ok(mut q)=st.event_queue.lock(){q.push_back(HudUiEvent::LocalNotice(msg));}
+                                    PostMessageW(st.orb_hwnd,WM_HUD_EVENT,0,0);
+                                }
+                            }
                             if st.standalone {
                                 let stamp = config_stamp(&st.state_root);
                                 if stamp != st.config_stamp {
@@ -3459,8 +3568,6 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                 st.point_key=point;
                             }
                             st.pin_input=p.pin_input;
-                            st.control_mode = p.control_mode;
-                            st.wechat_mode = p.wechat_mode;
                             let b_stat = read_budget_status(&st.state_root);
                             st.quota_spend_usd = b_stat.get("monthly_spend_usd").and_then(|v| v.as_f64()).unwrap_or(st.quota_spend_usd);
                             st.quota_cap_usd = b_stat.get("monthly_hard_stop_usd").and_then(|v| v.as_f64()).unwrap_or(st.quota_cap_usd);
@@ -3616,7 +3723,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                     st.reply_chrome_alpha = (st.reply_chrome_alpha - 0.16).max(0.0);
                                 }
                                 let next_quota = over_rp && st.reply_chrome_alpha > 0.15 && pt_in_circle(lx, ly, quota_c);
-                                let next_copy = over_rp && st.reply_chrome_alpha > 0.15 && pt_in_circle(lx, ly, copy_c);
+                                let next_copy = !st.debug_view && over_rp && st.reply_chrome_alpha > 0.15 && pt_in_circle(lx, ly, copy_c);
                                 let next_close = over_rp && st.reply_chrome_alpha > 0.15 && pt_in_circle(lx, ly, close_c);
                                 let mut need_rep_inv = (st.reply_chrome_alpha - prev_alpha).abs() > 0.005
                                     || next_quota != st.quota_hovered
@@ -3659,6 +3766,14 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                 }
                             }
 
+                            let active = st.is_working || st.dragging || st.poke_at.is_some()
+                                || st.paused_task_prompt.is_some() || st.close_btn_alpha > 0.0
+                                || st.reply_visible || over_input || focused
+                                || (st.input_visible && !st.pin_input && !has_text);
+                            let period = animation_period_ms(active, setup_idle(st));
+                            if st.anim_period_ms != period && SetTimer(hwnd, TIMER_ANIM, period, None) != 0 {
+                                st.anim_period_ms = period;
+                            }
                             paint_orb(st);
                         }
                     }
@@ -3844,7 +3959,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 let payload = HUD_STATE.with(|cell| {
                     let b = cell.try_borrow().ok()?;
                     let st = b.as_ref()?;
-                    let _prefs_unused = load_prefs(&st.state_root);
+                    let current = load_prefs(&st.state_root);
                     Some((
                         PanelOpenSnapshot {
                             state_root: st.state_root.clone(),
@@ -3854,8 +3969,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                             work_area: (st.display.left,st.display.top,st.display.right,st.display.bottom),
                             scale: st.scale,
                             dark_mode: st.dark_mode,
-                            control_mode: st.control_mode.clone(),
-                            wechat_mode: st.wechat_mode.clone(),
+                            control_mode: current.control_mode,
                             pin_input: st.pin_input,
                             is_stopped: st.is_stopped,
                             paused_task_present: st.paused_task_prompt.is_some() || st.is_working,
@@ -3917,33 +4031,28 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                             }
                         }
                         PanelCommand::AskPoint => begin_ask(5),
+                        PanelCommand::AskMotion => begin_ask(7),
+                        PanelCommand::Standby => {
+                            let en=load_prefs(&root).lang.starts_with("en");
+                            let number=HUD_STATE.with(|c|{
+                                let b=c.try_borrow().ok()?;
+                                let st=b.as_ref()?;
+                                let mut buf=[0u16;16];
+                                let n=GetWindowTextW(st.edit_hwnd,buf.as_mut_ptr(),16);
+                                String::from_utf16_lossy(&buf[..n.max(0)as usize]).trim().parse::<i32>().ok()
+                            });
+                            crate::standby::menu(hwnd,en,crate::safety::KillSwitch::new(&root),number,&root);
+                        }
                         PanelCommand::AskRegion => begin_ask(4),
                         PanelCommand::SetControlMode(m) => {
                             crate::guidance::dismiss();
                             set_pref("control_mode", &m);
-                            HUD_STATE.with(|cell| {
-                                if let Ok(mut b) = cell.try_borrow_mut() {
-                                    if let Some(st) = b.as_mut() {
-                                        st.control_mode = m;
-                                    }
-                                }
-                            });
                         }
                         PanelCommand::OpenAdvancedConsole => {
                             let rt = root.clone();
                             let owner = hwnd as isize;
                             std::thread::spawn(move || {
                                 let _ = crate::console::open_console_for_owner(&rt, owner);
-                            });
-                        }
-                        PanelCommand::SetWechatMode(m) => {
-                            set_pref("wechat_mode", &m);
-                            HUD_STATE.with(|cell| {
-                                if let Ok(mut b) = cell.try_borrow_mut() {
-                                    if let Some(st) = b.as_mut() {
-                                        st.wechat_mode = m;
-                                    }
-                                }
                             });
                         }
                         PanelCommand::TogglePinInput => {
@@ -3992,19 +4101,47 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                 set_pref("theme", if nd { "dark" } else { "light" });
                             }
                         }
-                        PanelCommand::CopyAgentConnect => {
-                            let exe = std::env::current_exe().unwrap_or_else(|_| "bob-pilot.exe".into());
-                            let prompt = crate::mcp::build_agent_handoff_prompt(&root, &exe);
-                            let _ = stage_draft_to_clipboard(&prompt);
-                            let body = "已复制 AI 接入指令到剪贴板：直接粘贴给 Antigravity / Codex / Claude / DSH，对方会自动读取规范并完成 MCP 接入。".to_string();
+                        PanelCommand::ExportDiagnostic | PanelCommand::DebugHistory | PanelCommand::CopyAgentConnect | PanelCommand::OpenWorkEdge => {
+                            let history = matches!(cmd, PanelCommand::DebugHistory);
+                            let body = if matches!(cmd,PanelCommand::ExportDiagnostic) {
+                                let en=HUD_STATE.with(|cell|cell.try_borrow().ok().and_then(|s|s.as_ref().map(|v|v.lang.starts_with("en"))).unwrap_or(false));
+                                match crate::diagnostics::export(&root) {
+                                    Ok(path)=>{
+                                        let _=std::process::Command::new("explorer.exe").arg(path.parent().unwrap()).spawn();
+                                        if en {"Saved local diagnostic report. No chat or images."}else{"诊断报告已保存至本机，不含对话或截图。"}.to_string()
+                                    },
+                                    Err(_)=>if en {"Could not save the report."}else{"诊断报告保存失败，请检查目录权限。"}.to_string()
+                                }
+                            } else if history {
+                                let Some(text) = HUD_STATE.with(|cell| {
+                                    let mut b = cell.try_borrow_mut().ok()?;
+                                    let st = b.as_mut()?;
+                                    st.debug_history.refresh(true);
+                                    Some(st.debug_history.render(st.lang.starts_with("en")))
+                                }) else { continue; };
+                                text
+                            } else if matches!(cmd, PanelCommand::OpenWorkEdge) {
+                                let res = launch_clean_edge(&root, "about:blank", crate::cdp::DEFAULT_CDP_PORT);
+                                if res["ok"] == true {
+                                    continue;
+                                }
+                                res["message"].as_str().unwrap_or("Edge").to_owned()
+                            } else {
+                                let exe = std::env::current_exe().unwrap_or_else(|_| "bob-pilot.exe".into());
+                                let prompt = crate::mcp::build_agent_handoff_prompt(&root, &exe);
+                                let _ = stage_draft_to_clipboard(&prompt);
+                                "已复制 AI 接入指令到剪贴板：直接粘贴给 Antigravity / Codex / Claude / DSH，对方会自动读取规范并完成 MCP 接入。".to_string()
+                            };
                             let info = HUD_STATE.with(|cell| {
                                 let mut b = cell.try_borrow_mut().ok()?;
                                 let st = b.as_mut()?;
+                                st.debug_view = history;
+                                st.login_press = None;
                                 st.last_reply_text = body.clone();
                                 st.reply_scroll_y = 0;
                                 st.reply_chrome_alpha = 0.0;
                                 st.reply_fade_alpha = 236.0;
-                                st.reply_auto_hide_secs = 5;
+                                st.reply_auto_hide_secs = if history { 90 } else { 5 };
                                 st.reply_shown_at = Some(Instant::now());
                                 st.reply_visible = true;
                                 Some((st.reply_hwnd, st.font_ui, st.reply_w, st.scale))
@@ -4026,21 +4163,24 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                 if !minimized() {ShowWindow(rp_hwnd, SW_SHOWNOACTIVATE);}
                             }
                         }
-                        PanelCommand::OpenWorkEdge => {
-                            let _ = launch_clean_edge(&root, "https://www.youtube.com/", 9222);
-                        }
                         PanelCommand::ClearHistory => {
                             let hide_rp = HUD_STATE.with(|cell| {
                                 let mut b = cell.try_borrow_mut().ok()?;
                                 let st = b.as_mut()?;
-                                if let Ok(mut h) = st.history.lock() {
-                                    h.clear();
+                                if crate::state::clear_recent_chat(&root).is_err() {
+                                    if let Ok(mut q)=st.event_queue.lock() {
+                                        q.push_back(HudUiEvent::LocalNotice(if st.lang.starts_with("en") {"Could not clear history."}else{"清空失败，请稍后重试。"}.into()));
+                                    }
+                                    PostMessageW(st.orb_hwnd,WM_HUD_EVENT,0,0);
+                                    return None;
                                 }
+                                st.debug_history=debug_history::History::open(&root);
+                                st.debug_view = false;
+                                st.last_reply_text.clear();
                                 st.paused_task_prompt = None;
                                 st.reply_visible = false;
                                 Some(st.reply_hwnd)
                             });
-                            save_recent_chat(&root, &[]);
                             if let Some(rp) = hide_rp {
                                 ShowWindow(rp, SW_HIDE);
                             }
@@ -4060,6 +4200,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 0
             }
             WM_DESTROY => {
+                crate::standby::stop();
                 close_panel();
                 release_shortcuts(hwnd);
                 HUD_STATE.with(|cell| {
@@ -4156,7 +4297,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             cls_orb.as_ptr(),
             wide("BobPilot").as_ptr(),
-            WS_POPUP | WS_VISIBLE | windows_sys::Win32::UI::WindowsAndMessaging::WS_MINIMIZEBOX,
+            WS_POPUP | windows_sys::Win32::UI::WindowsAndMessaging::WS_MINIMIZEBOX,
             orb_x,
             orb_y,
             stage_w as i32,
@@ -4215,8 +4356,8 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             std::ptr::null(),
         );
 
-        let font_ui = hud_font(15.0, scale);
-        let font_small = hud_font(12.0, scale);
+        let font_ui = hud_font(15.0, scale, 400);
+        let font_small = hud_font(12.0, scale, 400);
 
         let (edit_left, edit_top, edit_w, edit_h) = edit_rect(input_w, input_h, scale);
         let edit_host_hwnd = CreateWindowExW(
@@ -4255,7 +4396,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         OLD_EDIT_PROC.with(|c| c.set(old_edit_proc));
 
         let _ = ensure_default_agents_md(&state_root);
-        let init_history = load_recent_chat(&state_root);
+        let init_history = debug_history::History::open(&state_root);
         let pin_input = prefs.pin_input;
         let init_budget = read_budget_status(&state_root);
         let init_spend = init_budget.get("monthly_spend_usd").and_then(|v| v.as_f64()).unwrap_or(0.0);
@@ -4333,6 +4474,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             poke_at: None,
             last_sim_t: 0.0,
             last_frame: Instant::now(),
+            anim_period_ms: 33,
             dark_mode,
             minimized: false,
             pin_input,
@@ -4341,20 +4483,19 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             input_fade_alpha: f32::from(INPUT_IDLE_ALPHA),
             reply_visible: false,
             is_working: false,
-            request_seq: 0,
+            request_seq: init_history.last_seq(),
             cancel_flag: None,
             steer_queue: Arc::new(Mutex::new(VecDeque::new())),
             working_text: String::new(),
             last_reply_text: String::new(),
+            debug_history: init_history,
+            debug_view: false,
             current_prompt: String::new(),
             selecting: None, pending_question: None, answering: false,
             session: Default::default(),
             login_press: None,
             paused_task_prompt: None,
             checkpoint: None,
-            control_mode: prefs.control_mode.clone(),
-            wechat_mode: prefs.wechat_mode.clone(),
-            history: Arc::new(Mutex::new(init_history)),
             event_queue: Arc::new(Mutex::new(VecDeque::new())),
             panel_cmd_queue: Arc::new(Mutex::new(VecDeque::new())),
             pixel_buf: vec![0u8; (stage_w * stage_h * 4) as usize],
@@ -4383,6 +4524,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         if let Some(snap) = init_layout {
             apply_layout(snap);
         }
+        ShowWindow(orb_hwnd, SW_SHOWNOACTIVATE);
         if pin_input {
             ShowWindow(input_hwnd, SW_SHOWNOACTIVATE);
             ShowWindow(edit_host_hwnd, SW_SHOWNOACTIVATE);
@@ -4398,6 +4540,45 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
         });
         SetTimer(orb_hwnd, TIMER_ANIM, 33, None);
         SetTimer(orb_hwnd, TIMER_SYNC, 400, None);
+        #[cfg(test)]
+        if std::env::var_os("BP_TEST_HISTORY").is_some() && smoke_exit_ms.is_some() {
+            let command = |cmd| {
+                HUD_STATE.with(|c| c.borrow().as_ref().unwrap().panel_cmd_queue.lock().unwrap().push_back(cmd));
+                SendMessageW(orb_hwnd, WM_PANEL_CMD, 0, 0);
+            };
+            HUD_STATE.with(|c| {
+                let mut b = c.borrow_mut();
+                let st = b.as_mut().unwrap();
+                let mut reply = crate::brain::handoff_reply(false);
+                reply.reply.push_str(" (anchor_unavailable)");
+                let seq = st.request_seq;
+                st.debug_history.begin(seq, "fixture-query", false);
+                let mut q = st.event_queue.lock().unwrap();
+                for _ in 0..12 {
+                    q.push_back(HudUiEvent::Trace {seq, step: debug_history::Step::new("desktop_list_windows", "ok")});
+                }
+                q.push_back(HudUiEvent::Finished {seq, reply, exchange: Default::default()});
+            });
+            SendMessageW(orb_hwnd, WM_HUD_EVENT, 0, 0);
+            command(PanelCommand::DebugHistory);
+            assert_ne!(IsWindowVisible(reply_hwnd), 0);
+            SendMessageW(reply_hwnd, WM_MOUSEWHEEL, ((-120i16 as u16) as usize)<<16, 0);
+            HUD_STATE.with(|c| {
+                let b = c.borrow();
+                let st = b.as_ref().unwrap();
+                assert!(st.debug_view && st.reply_scroll_y > 0);
+                assert!(st.last_reply_text.contains("fixture-query"));
+                assert!(st.last_reply_text.contains("anchor_unavailable"));
+                assert!(st.last_reply_text.contains("desktop_list_windows · ok"));
+                let persisted = debug_history::History::open(&st.state_root);
+                assert_eq!(persisted.len(),1);
+                assert!(persisted.render(true).contains("fixture-query"));
+            });
+            command(PanelCommand::ClearHistory);
+            assert_eq!(IsWindowVisible(reply_hwnd), 0);
+            command(PanelCommand::DebugHistory);
+            HUD_STATE.with(|c| assert!(!c.borrow().as_ref().unwrap().last_reply_text.contains("fixture-query")));
+        }
         #[cfg(test)]
         if let Ok(points) = std::env::var("BP_TEST_DISPLAYS") {
             use windows_sys::Win32::UI::{HiDpi::GetDpiForWindow, WindowsAndMessaging::WindowFromPoint};
@@ -4509,7 +4690,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 });
                 s.current_prompt = "fixture".into();
                 s.event_queue.lock().unwrap().push_back(HudUiEvent::Finished {
-                    seq:s.request_seq, reply:crate::brain::handoff_reply(true), updated_hist:vec![]
+                    seq:s.request_seq, reply:crate::brain::handoff_reply(true), exchange:Default::default()
                 });
                 s.session.clone()
             });
@@ -4581,6 +4762,16 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
 
 #[cfg(all(windows,test))]
 #[test]
+#[ignore="isolated visible history fixture"]
+fn hud_session_history() {
+    assert!(std::env::var_os("BP_TEST_HISTORY").is_some());
+    let tmp = tempfile::tempdir().unwrap();
+    crate::state::save_prefs_patch(tmp.path(),serde_json::json!({"mouse_only":true,"pin_input":true}).as_object().unwrap()).unwrap();
+    run_hud(tmp.path().to_path_buf(),Some(400)).unwrap();
+}
+
+#[cfg(all(windows,test))]
+#[test]
 #[ignore="visible fixture on actual displays"]
 fn hud_real_displays() {
     assert!(std::env::var("BP_TEST_DISPLAYS").is_ok());
@@ -4614,6 +4805,7 @@ mod tests {
                         chrome_alpha: 0.0,
                         quota_remaining: 0.8,
                         quota_hovered: false,
+                        copy_enabled: true,
                         copy_hovered: false,
                         copied: false,
                         close_hovered: false,
@@ -4634,7 +4826,7 @@ mod tests {
     }
 
     #[test]
-    fn unconfigured_orb_is_still_except_for_a_four_second_centre_pulse() {
+    fn unconfigured_orb_breathes_in_all_quadrants_without_motion() {
         let (cx, cy) = orb_center(128, 128, 80);
         for dark in [true, false] {
             let frame = |t, gain| {
@@ -4647,11 +4839,17 @@ mod tests {
             assert_eq!(bright, frame(5., 1.));
             let center = (cy as usize * 128 + cx as usize) * 4 + 3;
             assert!(bright[center] > dim[center] && dim[center] > 90);
+            let mut changed=[0;4];
             for (i,(a,b)) in bright.chunks_exact(4).zip(dim.chunks_exact(4)).enumerate() {
-                if ((i%128) as f32-cx).hypot((i/128) as f32-cy) > 6. {
-                    assert_eq!(a,b);
+                let x=(i%128) as f32-cx;
+                let y=(i/128) as f32-cy;
+                assert!(a[3]>=b[3]);
+                if x.hypot(y)>14. && a[3]>b[3].saturating_add(40) {
+                    changed[(x>0.) as usize + 2*(y>0.) as usize]+=1;
                 }
             }
+            assert!(changed.iter().all(|&n|n>25));
+            assert_eq!(bright,frame(1.,1.1));
         }
     }
 
@@ -4831,6 +5029,15 @@ mod tests {
     }
 
     #[test]
+    fn reply_text_stays_clear_of_toolbar() {
+        for s in [1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0] {
+            let (_, _, (_, cy, r)) = reply_micro_controls(350, s);
+            let (top, _) = reply_padding(s);
+            assert!(top as f32 > cy + r + 3.0 * s);
+        }
+    }
+
+    #[test]
     fn reply_micro_controls_layout_and_sdf_render() {
         let (rw, rh, s) = (525u32, 96u32, 1.5f32);
         let (q, c, x) = reply_micro_controls(rw as i32, s);
@@ -4848,6 +5055,7 @@ mod tests {
                 chrome_alpha: 0.0,
                 quota_remaining: 0.75,
                 quota_hovered: false,
+                copy_enabled: true,
                 copy_hovered: false,
                 copied: false,
                 close_hovered: false,
@@ -4873,6 +5081,7 @@ mod tests {
                 chrome_alpha: 1.0,
                 quota_remaining: 0.75,
                 quota_hovered: true,
+                copy_enabled: true,
                 copy_hovered: false,
                 copied: false,
                 close_hovered: false,

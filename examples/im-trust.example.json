@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "route": {
+    "provider": "example",
+    "tenant": "example-tenant",
+    "account": "receiver-id",
+    "chat": "direct-chat-id",
+    "sender": "allowed-sender-id"
+  },
+  "allow": ["status"],
+  "public_key": "<replace with base64 of organization public key X||Y>"
+}

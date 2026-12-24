@@ -147,6 +147,8 @@ pub(crate) fn build_responses_payload(
                 let name = f.get("name")?.as_str()?;
                 let mut item = Map::new();
                 item.insert("type".to_string(), json!("function"));
+                // Tool schemas deliberately use optional fields (e.g. tutor-only arguments).
+                item.insert("strict".to_string(), json!(false));
                 item.insert("name".to_string(), json!(name));
                 if let Some(d) = f.get("description") {
                     item.insert("description".to_string(), d.clone());

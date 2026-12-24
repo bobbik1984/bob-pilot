@@ -60,7 +60,7 @@ fn rect(a: Area) -> RECT {
 }
 
 // A desktop BitBlt includes other top-level windows. Reject even partial overlap.
-fn uncovered(h: isize, area: Area) -> bool {
+pub(crate) fn uncovered(h: isize, area: Area) -> bool {
     unsafe {
         let mut win = GetTopWindow(null_mut());
         for _ in 0..2048 {
@@ -151,6 +151,51 @@ pub(super) fn private(nodes: &[crate::uia_html::RawUiaNode], a: Area) -> bool {
     })
 }
 pub(crate) fn prepare(f: Frozen, gate: &ActionGate) -> Result<Question, &'static str> {
+    checked(&f,gate)
+}
+pub(crate) fn motion(mut f:Frozen, ks:&KillSwitch,cancel:&AtomicBool)->Result<Question,&'static str>{
+    let a=f.area;
+    let mut strip=crate::message::Strip::new(a.w() as u32,a.h() as u32);
+    let mut q=checked(&f,&ks.input_gate())?;
+    strip.push(std::mem::take(&mut f.rgb),0)?;
+    for wait in [170,240] {
+        std::thread::sleep(Duration::from_millis(wait));
+        if ks.is_triggered() || cancel.load(Ordering::Acquire) {return Err("cancelled")}
+        let gate=ks.input_gate();
+        verify(&f,&gate)?;
+        f.rgb=desk::capture_rect_rgb(a.0,a.1,a.w(),a.h()).map_err(|_|"capture_failed")?.2;
+        let elapsed=f.created.elapsed().as_millis();
+        checked(&f,&gate)?;
+        strip.push(std::mem::take(&mut f.rgb),elapsed)?;
+    }
+    let (png,label)=strip.finish()?;
+    q.png=png;
+    q.note=format!("{} · {}",q.note,label);
+    Ok(q)
+}
+fn checked(f:&Frozen,gate:&ActionGate)->Result<Question,&'static str>{
+    let (w,_)=checked_ocr(f,gate)?;
+    let a=f.area;
+    let (width,height)=(a.w() as u32,a.h() as u32);
+    let note = format!(
+        "{} · {} × {} px · ({}, {})",
+        crate::state::sanitize_text(&w.process_name),
+        width,
+        height,
+        f.point.0 - a.0,
+        f.point.1 - a.1
+    );
+    Ok(Question {
+        png: desk::encode_png_rgb(width, height, &f.rgb).map_err(|_| "encode_failed")?,
+        note,
+        created: f.created,
+    })
+}
+
+pub(crate) fn im_text(f:Frozen,gate:&ActionGate)->Result<String,&'static str>{
+    checked_ocr(&f,gate).map(|(_,text)|text)
+}
+fn checked_ocr(f:&Frozen,gate:&ActionGate)->Result<(desk::WindowInfo,String),&'static str>{
     let w = verify(&f, gate)?;
     let a = f.area;
     if sensitive(&w.title) {
@@ -172,19 +217,7 @@ pub(crate) fn prepare(f: Frozen, gate: &ActionGate) -> Result<Question, &'static
         return Err("region_not_verified");
     }
     verify(&f, gate)?;
-    let note = format!(
-        "{} · {} × {} px · ({}, {})",
-        crate::state::sanitize_text(&w.process_name),
-        width,
-        height,
-        f.point.0 - a.0,
-        f.point.1 - a.1
-    );
-    Ok(Question {
-        png: desk::encode_png_rgb(width, height, &f.rgb).map_err(|_| "encode_failed")?,
-        note,
-        created: f.created,
-    })
+    Ok((w,o["text"].as_str().unwrap_or("").to_owned()))
 }
 
 struct Overlay(HWND);
@@ -365,9 +398,11 @@ pub(crate) fn pick(
             && !ks.is_triggered()
             && !escaped()
         {
+            // Use the overlay's client coordinates at the instant of the gesture.
+            let coords=|m:&MSG| (b.0+(m.lParam as i16)as i32,b.1+((m.lParam>>16)as i16)as i32);
             pump(|m| match m.message {
-                WM_LBUTTONDOWN => anchor = Some((m.pt.x, m.pt.y)),
-                WM_LBUTTONUP if anchor.is_some() => released = Some((m.pt.x, m.pt.y)),
+                WM_LBUTTONDOWN if m.hwnd==win.0 => anchor = Some(coords(m)),
+                WM_LBUTTONUP if m.hwnd==win.0 && anchor.is_some() => released = Some(coords(m)),
                 WM_RBUTTONUP | WM_CANCELMODE => abort = true,
                 _ => {}
             });

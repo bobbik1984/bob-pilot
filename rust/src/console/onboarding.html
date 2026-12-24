@@ -55,7 +55,7 @@ html[data-theme="light"] #setup {color-scheme:light}
         <select id="setupModel" hidden></select>
         <input id="setupKey" type="password" spellcheck="false" autocomplete="off" maxlength="4096" disabled>
         <details id="setupHelp"><summary data-setup="help"></summary><p data-setup="how"></p></details>
-        <label id="setupVisionRow" hidden><input type="checkbox" id="setupVision"><span data-setup="vision"></span></label>
+        <p id="setupVisionRow" data-setup="vision" hidden></p>
         <p data-setup="notice"></p>
       </fieldset>
       <div id="setupError" class="status" role="alert"></div>
@@ -85,7 +85,7 @@ const setupGuide = (() => {
     zh: {
       start:"快速设置",title:"连接你的 AI 服务",provider:"选择服务商",model:"主力模型",key:"粘贴 API Key",
       help:"还没有 API Key？",how:"在服务商的开发者平台创建 API Key。请勿填写登录密码。",
-      vision:"允许向模型发送截图",notice:"密钥存于本机 · 默认只读 · 调用可能计费",
+      vision:"任务所需的屏幕画面会发送给你选择的模型。",notice:"密钥存于本机 · 操作前询问 · 调用可能计费",
       skip:"稍后设置",save:"保存",advanced:"高级设置",blank:"请选择服务商并填写 API Key。",invalid_key:"请粘贴完整的 API Key，去掉空格和换行。",save_failed:"未保存成功，请检查本机写入权限后重试。",
       invalid_route:"模型目录已变化，请在高级设置中重新选择。",already_configured:"已有模型配置，请在高级设置中查看。",check_settings:"请打开高级设置，核对保存的模型和权限。",
       saved:"模型已保存",untested:"尚未测试连接",test:"测试连接（可能计费）",testing:"正在测试连接…",ok:"连接成功",failed:"暂时无法连接，请在高级设置中核对密钥、模型和服务地址。",
@@ -95,7 +95,7 @@ const setupGuide = (() => {
     en: {
       start:"Quick setup",title:"Connect your AI service",provider:"Choose your provider",model:"Primary model",key:"Paste your API key",
       help:"Don't have an API key?",how:"Create a key in your provider’s developer console. Never enter your password here.",
-      vision:"Send screenshots to this model",notice:"Key saved locally · Read-only by default · Usage may cost money",
+      vision:"Screen images needed for your request are sent to your selected model.",notice:"Key saved locally · Asks before control · Usage may cost money",
       skip:"Set up later",save:"Save",advanced:"Advanced settings",blank:"Choose a provider and enter an API key.",invalid_key:"Check the key for spaces or line breaks.",save_failed:"Could not save. Check local write permissions and try again.",
       invalid_route:"The catalog changed. Choose a model in advanced settings.",already_configured:"A configuration exists. Review it in advanced settings.",check_settings:"Review the saved model and permissions in advanced settings.",
       saved:"Model saved",untested:"Connection not tested",test:"Test connection (may cost money)",testing:"Testing…",ok:"Connected",failed:"Connection failed. Check your key, model and endpoint in advanced settings.",
@@ -114,11 +114,9 @@ const setupGuide = (() => {
   function resetSecret() {
     $("Key").value = "";
     $("Save").disabled = true;
-    $("Vision").checked = false;
     $("Error").textContent = "";
   }
   function chooseModel() {
-    $("Vision").checked = false;
     $("VisionRow").hidden = !model()?.vision;
   }
   function chooseRoute() {
@@ -206,7 +204,7 @@ const setupGuide = (() => {
       try {
         await api("/api/onboarding","POST",{
           provider:r.provider, base_url:r.base_url, model:m.id, api_key:key,
-          supports_vision: !!m.vision && $("Vision").checked
+          supports_vision: !!m.vision
         });
         resetSecret();
         $("Form").hidden = true;

@@ -345,6 +345,7 @@ mod tests {
     #[test]
     fn stop_between_recipe_steps_keeps_count_without_replay() {
         let temp = tempfile::tempdir().unwrap();
+        crate::state::save_prefs_patch(temp.path(),json!({"control_mode":"copilot"}).as_object().unwrap()).unwrap();
         let plan = vec![json!({"action":"scroll","origin":"https://demo.invalid"}); 3];
         let mut calls = 0;
         let v = replay(temp.path(), &plan, None, |_, _| {

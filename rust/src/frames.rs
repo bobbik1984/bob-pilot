@@ -49,7 +49,7 @@ impl FrameCache {
     }
 }
 
-fn decode(bytes: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
+pub(crate) fn decode(bytes: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
     let mut reader = png::Decoder::new(bytes).read_info().ok()?;
     if reader.output_buffer_size() > 16 * 1024 * 1024 {
         return None;

@@ -88,9 +88,18 @@ fn apply_setup(root: &Path, body: &Value, has_key: bool) -> Result<(), &'static 
         .filter(|m| !m.personal)
         .ok_or("invalid_route")?;
     let vision = model.vision() && body["supports_vision"] == true;
-    let mut prefs = serde_json::Map::new();
-    prefs.insert("control_mode".into(), json!("observe"));
-    save_prefs_patch(root, &prefs).map_err(|_| "save_failed")?;
+    // A user returning after clearing a provider keeps their explicit local choices.
+    if !root.join("hud_prefs.json").try_exists().map_err(|_| "check_settings")? {
+        let mut prefs = serde_json::Map::new();
+        prefs.insert("control_mode".into(), json!("observe"));
+        save_prefs_patch(root, &prefs).map_err(|_| "save_failed")?;
+    } else {
+        let prefs = std::fs::read(root.join("hud_prefs.json")).map_err(|_| "check_settings")?;
+        let previous: serde_json::Map<String, Value> = serde_json::from_slice(&prefs).map_err(|_| "check_settings")?;
+        if !previous.contains_key("control_mode") {
+            save_prefs_patch(root, json!({"control_mode":"observe"}).as_object().unwrap()).map_err(|_|"save_failed")?;
+        }
+    }
     let state = save_console_brain_config(
         root,
         &json!({

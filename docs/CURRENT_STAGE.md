@@ -1,8 +1,14 @@
 # BobPilot — 当前阶段与施工合同（CURRENT_STAGE）
 
-**当前正式版为 [P22d](evidence/2026-12-23-onboarding.md#release)**，2026-12-23 使用同一份 Rust 源码重新构建，发布时将本机编译路径映射为相对路径。[GitHub Release](https://github.com/bobbik1984/bob-pilot/releases/tag/p22d) 与本机稳定安装的 EXE 一致。纯 Rust 单 EXE，独立 HUD、WebView2 设置与 28 个 MCP 工具。229 项离线测试通过，10 项默认忽略，其中两项 WebView2 测试单独通过。20/20 组回归通过。当前无独立候选。
+**正式版 [P30 · 0.3.0](evidence/2026-12-24-p30.md#release)** · 2026-12-24 · [GitHub Release](https://github.com/bobbik1984/bob-pilot/releases/tag/p30)。Windows x64 单 EXE，保留独立桌宠、WebView2 设置与 28 个 MCP 工具。308 项离线测试、32 组回归通过，已验证从 [P22d](evidence/2026-12-23-onboarding.md#release) 升级。后续实机验证范围见 [P30 验收](#p30-任务可靠性验收)。
 
-- [单 EXE 启动和设置](evidence/2026-12-23-onboarding.md)。首次正常启动可自动生成基础 `models.json` 并引导连接模型。选择「稍后设置」后，重启直接进入桌宠。中心圆点缓慢明暗变化表示待配置，点击小球或输入框提示即可继续。
+<details><summary>历史候选证据与各轮验证边界</summary>
+
+此前 [P29](evidence/2026-12-24-p29.md)。300 项离线测试与 31 组回归通过。同屏分窗已核验，双物理屏待验。[P28h](evidence/2026-12-24-p28h.md)。当模型只输出预览时补取未读行提案，未取得有效位置不再接收自由文字作为成功结果。297 项离线测试、30/30 组回归与成品模拟对照通过，真实模型和反馈设备待验。[P28g](evidence/2026-12-24-p28g.md)。Agent 按完整请求判断是否需要正文，未读列表核对后经本机一次性选择继续。294 项离线测试、29/29 组回归与合成场景通过，真实模型和反馈设备待验。[P28f](evidence/2026-12-24-p28f.md)。未读概览收窄至被动查看，暂停后区分原因，仅在原窗口可复核时支持受限只读恢复。287 项测试、28/28 组回归及合成窗口验证通过，另一台电脑的现场待验。[P28e](evidence/2026-12-24-p28e.md)，单次费用只提醒，不再中断。282 项离线单测通过，27/27 组回归通过。[P28d](evidence/2026-12-24-p28d.md) 已验证整球呼吸、真实模型逐会话阅读与重启后只读追问，初始未读集合的完整覆盖仍未证明。P28d 通过 281 项离线测试与 26/26 组回归。此前 [P28](evidence/2026-12-24-p28.md) 中，桌宠本机加密记录对话 7 天、临时文字 2 小时、步骤和诊断 24 小时。右键查看历史，输入 `/history 关键词` 检索，使用 `#编号 问题` 只读追问。279 项离线测试通过，13 项默认忽略，25/25 组回归通过。[P27c](evidence/2026-12-24-p27c.md) 修复首次切窗在发出前暂停后被误判为重放的问题。宿主通过 BobPilot 实测最小化恢复、逐会话阅读与焦点归还，P27c 当时未验收独立模型自主阅读。[P27b](evidence/2026-12-24-p27b.md) 右键小球可回看本次运行的指令、回复、步骤与暂停原因。[P27](evidence/2026-12-24-p27.md) 支持可信 IM 接收与手动选区预览。签名投递经隔离实测，润工作只验证了任务栏观察，企业接入器尚未联调。[P26b](evidence/2026-12-24-p26b.md) 改进了空闲绘制与无边框工具窗取图。此前的 [P26](evidence/2026-12-23-p26.md) 承接 [P24](evidence/2026-12-23-p24.md) 的个人操作偏好，加入 P25 消息表情和 P26 零模型待命。已验证真实微信任务栏图标变化，未核实消息条数。保留默认浏览器和工作 Edge 两条通道。
+
+</details>
+
+- [单 EXE 启动和设置](evidence/2026-12-23-onboarding.md)。首次正常启动可自动生成基础 `models.json` 并引导连接模型。选择「稍后设置」后，重启直接进入桌宠。整个小球缓慢明暗变化表示待配置，点击小球或输入框提示即可继续。
 - [外观修正](evidence/2026-12-23-console-frame.md)让高级设置的窗口边缘跟随主题，图标背景透明，箭头与左上圆点沿对角线对齐。
 - [鼠标归位](evidence/2026-12-23-p22c.md)在连续物理操作后将指针还到原位，用户移动、暂停或停止时不抢回。
 - [桌宠与登录接力](evidence/2026-12-23-p22b.md)支持截图录屏、最小化和任务栏恢复。登录拦截时可选择自行登录或尝试访客路径，继续前先复核原步骤。
@@ -26,6 +32,14 @@
 **历史对照**　[八模型办公场景](evidence/2026-12-21-model-benchmark.md)、[十一模型对照](evidence/2026-12-21-fair-comparison.md)、[浏览器与 OCR 诊断](evidence/2026-12-21-browser-and-ocr.md)反映当时版本。P11 已引入 Responses 适配和浏览器策略硬约束。当前行为以[功能与验收](FEATURES.md)为准。
 
 <a id="p14d"></a>
+## P30 任务可靠性验收
+
+[六项功能](FEATURES.md#p30-任务可靠性)按 [BP-D-035](DECISIONS.md#bp-d-035) 落地。宿主用候选版 MCP 逐个核对 7 个初始红标会话、15 条未读并排序。真实窗口归还未确认，修订后另用临时窗口复测。独立版真实模型自主覆盖仍待单独验证。经用户确认发布 P30，现场体验与离线验收分开记录。详见[脱敏验收](evidence/2026-12-24-p30.md)。
+
+## P29 人机交替验收
+
+沿用 P28h 的独立版和 28 工具契约。仅构建候选版。使用合成窗口核对跨窗空闲、输入保护、单次借用与归还、遮挡拒绝、定向滚动。不得操作真实会话、切换显示设置或替换正式版。若系统只提供一块活动显示区域，左右分窗与模拟跨屏分别记证据，物理双屏验收保留。
+
 ## P20 办公任务 · P14d 与 P15–P20
 
 - P20b 发布时采用圆点候选 `dist/bob-pilot-p20b-dots-preview.exe`，复现候选时使用 `-CandidateOnly -CandidateTag p20b-dots`，保留原 P20b 和慢速候选。参见[圆点预览](assets/bob-pilot-click-dots.png)。
@@ -213,17 +227,54 @@
 <a id="preview"></a>
 ## 3. 候选版验证
 
-P22d 对应 `starter`。仅在获授权时构建。复现验收时先运行前三条命令。获授权发布时再执行后三条，核对候选、正式版与包内文件的 SHA-256 一致。测试在临时目录打开独立桌宠，需要开发机有 pywin32 和 websocket-client。终端用户无需这些依赖。
+P23d 使用以下命令构建候选和校验合成目标。最后一项在当前桌面短暂显示空白测试窗口，仅在允许切窗时手动运行。
+
+~~~powershell
+.\scripts\build-rs.ps1 -Offline -CandidateOnly -CandidateTag p23d
+python -B -X utf8 scripts/pack-onboarding-trial.py --candidate p23d
+python -B -X utf8 scripts/check-p23.py
+python -B -X utf8 scripts/check-p23-focus.py
+~~~
+
+默认浏览器联测独立于回归。仅在明确允许打开测试标签时运行 `scripts/check-p23-search.py --open-test-tab`。仅隔离 BobPilot 状态，禁止重定向浏览器用户目录。日常 Edge 实测保留原窗并新增一个标签，原前台归还失败。单标签意图与归还核验的修正已打入 P24。详见 [P23d 记录](evidence/2026-12-23-p23.md#p23d)。
+
+P23c 候选复现步骤如下。默认浏览器测试用 Windows 当前协议关联，不改变默认浏览器设置。
 
 ```powershell
-.\scripts\build-rs.ps1 -Offline -CandidateOnly -CandidateTag starter
+.\scripts\build-rs.ps1 -Offline -CandidateOnly -CandidateTag p23c
+python -B -X utf8 scripts/pack-onboarding-trial.py --candidate p23c
+python -B -X utf8 scripts/check-onboarding-trial.py --candidate p23c
+```
+
+P23b 复现步骤如下。最后一项需本机已安装 Edge，只访问回环测试页，使用全新临时配置。
+
+```powershell
+.\scripts\build-rs.ps1 -Offline -CandidateOnly -CandidateTag p23b
+python -B -X utf8 scripts/pack-onboarding-trial.py --candidate p23b
+python -B -X utf8 scripts/check-onboarding-trial.py --candidate p23b
+cargo test --manifest-path rust/Cargo.toml --offline edge_loopback_single_navigation -- --ignored --test-threads=1
+```
+
+P23a 保留旧候选文件，以下命令单独构建并验证菜单调整版。
+
+```powershell
+.\scripts\build-rs.ps1 -Offline -CandidateOnly -CandidateTag p23a
+python -B -X utf8 scripts/pack-onboarding-trial.py --candidate p23a
+python -B -X utf8 scripts/check-onboarding-trial.py --candidate p23a
+```
+
+P23 复现命令如下。只构建独立候选，不更新正式安装。P22d 正式版见[原始验证](evidence/2026-12-23-onboarding.md)。测试在临时目录打开独立桌宠，需要开发机有 pywin32 和 websocket-client。终端用户无需这些依赖。
+
+```powershell
+.\scripts\build-rs.ps1 -Offline -CandidateOnly -CandidateTag p23
 python -B -X utf8 scripts/pack-onboarding-trial.py
 python -B -X utf8 scripts/check-onboarding-trial.py
-
-.\scripts\build-rs.ps1 -Offline
-python -B -X utf8 scripts/pack-onboarding-trial.py --release
-python -B -X utf8 scripts/check-onboarding-trial.py --release
+python -B -X utf8 scripts/check-p23-upgrade.py --previous <P22d-exe> --target dist/bob-pilot-p23-preview.exe
+python -B -X utf8 scripts/check-p23.py
+python -B -X utf8 scripts/check-p23.py --read-fixture
 ```
+
+升级测试要求 dist 中保留原 P22d 正式 EXE，先核对 SHA-256，再在临时目录执行两次换版。取帧测试只读取夹具自己的两个窗口。[复测结果和边界](evidence/2026-12-23-p23.md)。
 
 下列命令复现 P22c 发布前的候选。后续开发请另设候选标签，避免覆盖该验证文件。在仓库根目录执行。离线构建要求本机已缓存依赖。候选构建只生成单独命名的文件，跳过稳定路径同步。使用独立状态目录运行隔离检查，避免修改常用配置。
 
@@ -248,3 +299,9 @@ try {
 ```
 
 经允许，可在交互桌面执行 `python -B -X utf8 scripts/check-p14.py dist/bob-pilot-p22c-preview.exe`。该开发夹具需要 Tk 与 Pillow，生成两扇临时窗口并通过候选 MCP 读图、切换与归还。另见[任务栏实测命令](evidence/2026-12-22-p14.md#p14c)，会实际移动鼠标并切换窗口。正式同步、在线付费验证和真实前台操作须另行授权。原有 HUD 和 MCP 进程无需为源码同步退出。
+
+## P24 个人操作意图记忆
+
+基于 P23d 工作区实现 P24.1–6。仅构建候选，保留正式版与已有用户配置。微信只读当前末句，Google 仅搜索该文字，每轮最多一个新标签。用户接管、隐私风险或不明确的写入立即停止。
+
+[P24 候选验收、用量与复验命令](evidence/2026-12-23-p24.md)。256 项离线测试通过，21 组回归通过。两种真实微信问法均命中三项习惯，未发起搜索。公开模拟聊天通过日常 Edge 单标签检索和原窗口归还。长消息完整读取仍待验证。正式版保持 P22d。

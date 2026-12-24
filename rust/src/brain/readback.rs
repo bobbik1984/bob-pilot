@@ -14,6 +14,16 @@ pub(super) enum Evidence {
 }
 
 impl ReadGaps {
+    #[cfg(windows)]
+    pub(super) fn require_resume_image(&mut self) {
+        self.0.insert("read_resume".into(), None);
+    }
+
+    #[cfg(windows)]
+    pub(super) fn require_search_image(&mut self) {
+        self.0.insert("search".into(), None);
+    }
+
     // Return true only for recoverable timeouts. Policy failures must stay
     // in the ordinary tool-error list, even when a screenshot is available.
     pub fn inspect(&mut self, tool: &str, result: &Value) -> bool {
@@ -110,6 +120,20 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    #[cfg(windows)]
+    fn resume_needs_a_fresh_image_in_the_actual_request() {
+        let mut gaps = ReadGaps::default();
+        gaps.require_resume_image();
+        let url = "data:image/png;base64,AA==";
+        let payload = json!({"input":[{"role":"user","content":[{"type":"input_image","image_url":url}]}]});
+        assert_eq!(gaps.evidence(&payload,true), Evidence::Missing);
+        gaps.attach("read_resume",url);
+        assert_eq!(gaps.evidence(&payload,true), Evidence::WindowImage);
+        assert_eq!(gaps.evidence(&payload,false), Evidence::Missing);
+        assert_eq!(gaps.evidence(&json!({"messages":[]}),true), Evidence::Missing);
+    }
+
+    #[test]
     fn timeout_needs_a_later_same_window_image_in_the_answer_request() {
         let mut gaps = ReadGaps::default();
         let timeout = json!({"ok":false,"hwnd":11,"pid":4,"status":"uia_timeout"});
@@ -148,6 +172,22 @@ mod tests {
         ));
         assert_eq!(gaps.evidence(&chat, true), Evidence::Missing);
     }
+    #[cfg(windows)]
+    #[test]
+    fn visible_search_requires_the_bound_frame_in_the_final_request() {
+        let mut required = ReadGaps::default();
+        let frame = "data:image/png;base64,QQ==";
+        let payload = json!({"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":frame}}]}]});
+        required.require_search_image();
+        assert_eq!(required.evidence(&payload, true), Evidence::Missing);
+        required.attach("search", frame);
+        assert_eq!(required.evidence(&payload, true), Evidence::WindowImage);
+        assert_eq!(required.evidence(&payload, false), Evidence::Missing);
+        assert_eq!(required.evidence(&json!({}), true), Evidence::Missing);
+        required.require_search_image();
+        assert_eq!(required.evidence(&payload, true), Evidence::Missing);
+    }
+
     #[test]
     fn policy_and_write_failures_are_never_downgraded() {
         let mut gaps = ReadGaps::default();

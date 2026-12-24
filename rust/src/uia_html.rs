@@ -245,7 +245,7 @@ fn is_hwnd_blacklisted(hwnd: isize,pid:u32) -> bool {
     false
 }
 
-fn blacklist_hwnd(hwnd: isize,pid:u32) {
+pub(crate) fn blacklist_hwnd(hwnd: isize,pid:u32) {
     if let Ok(mut map) = slow_blacklist().lock() {
         map.retain(|_,until| *until>Instant::now());
         map.insert((hwnd,pid), Instant::now() + Duration::from_secs(SLOW_BLACKLIST_SECS));

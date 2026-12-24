@@ -273,80 +273,88 @@ pub fn validate_http_url_for_browser(url: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
-pub fn find_native_chrome_exe() -> Option<PathBuf> {
-    let mut candidates = vec![
-        PathBuf::from(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
-        PathBuf::from(r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"),
-    ];
-    if let Ok(local) = std::env::var("LOCALAPPDATA") {
-        candidates.push(
-            PathBuf::from(local)
-                .join("Google")
-                .join("Chrome")
-                .join("Application")
-                .join("chrome.exe"),
-        );
-    }
-    candidates.into_iter().find(|p| p.exists())
+// FreeConsole can leave stale console handles in the HUD. Never let a browser
+// child inherit those handles, or a host's live MCP stdin pipe.
+pub(crate) fn browser_command(exe: &Path) -> Command {
+    let mut cmd = Command::new(exe);
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    cmd
 }
 
-/// Opens a URL in a new tab of the user's OWN daily Edge/Chrome browser (preserving all logins
-/// and bookmarks, never overwriting the active tab, and NEVER passing `--user-data-dir` or
-/// `--enable-automation`).
-pub fn open_url_in_user_browser(url: &str, gate: &ActionGate) -> Result<Value, String> {
-    let clean_url = validate_http_url_for_browser(url)?;
-    #[cfg(windows)]
-    let prefer_chrome = {
-        let wins = list_windows(gate, 40);
-        wins.iter().any(|w| w.process_name.eq_ignore_ascii_case("chrome.exe"))
-            && !wins.iter().any(|w| w.process_name.eq_ignore_ascii_case("msedge.exe"))
+// Resolve HTTP(S) through the current Windows user's protocol association.
+// No browser executable, shell command line, profile, or debugging port.
+#[cfg(windows)]
+fn dispatch_default_url(url: &str) -> Result<(), String> {
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+    use windows_sys::Win32::UI::{
+        Shell::{ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW},
+        WindowsAndMessaging::SW_SHOWNORMAL,
     };
-    #[cfg(not(windows))]
-    let _ = gate;
-    #[cfg(not(windows))]
-    let prefer_chrome = false;
+    let target: Vec<_> = url.encode_utf16().chain([0]).collect();
+    // The calling MCP/HUD thread might already be in a different COM apartment.
+    std::thread::Builder::new()
+        .name("default-browser".into())
+        .spawn(move || unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED)
+                .ok()
+                .map_err(|_| "browser_com_failed".to_string())?;
+            let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
+            info.cbSize = std::mem::size_of_val(&info) as u32;
+            info.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+            info.lpVerb = windows_sys::w!("open");
+            info.lpFile = target.as_ptr();
+            info.nShow = SW_SHOWNORMAL;
+            let result = if ShellExecuteExW(&mut info) != 0 {
+                Ok(())
+            } else {
+                Err(format!("default_browser_failed ({})", std::io::Error::last_os_error()))
+            };
+            CoUninitialize();
+            result
+        })
+        .map_err(|_| "browser_worker_failed".to_string())?
+        .join()
+        .map_err(|_| "browser_worker_failed".to_string())?
+}
 
-    let (exe, browser_name) = if prefer_chrome {
-        match find_native_chrome_exe().or_else(find_native_edge_exe) {
-            Some(p) => {
-                let name = if p.to_string_lossy().to_lowercase().contains("chrome") {
-                    "chrome"
-                } else {
-                    "msedge"
-                };
-                (p, name)
-            }
-            None => return Err("未找到本机 Chrome 或 Edge 浏览器。".to_string()),
-        }
-    } else {
-        match find_native_edge_exe().or_else(find_native_chrome_exe) {
-            Some(p) => {
-                let name = if p.to_string_lossy().to_lowercase().contains("chrome") {
-                    "chrome"
-                } else {
-                    "msedge"
-                };
-                (p, name)
-            }
-            None => return Err("未找到本机 Edge 或 Chrome 浏览器。".to_string()),
-        }
-    };
+#[cfg(not(windows))]
+fn dispatch_default_url(_: &str) -> Result<(), String> {
+    Err("default_browser_unsupported".into())
+}
 
-    match Command::new(&exe)
-        .arg(&clean_url)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
+pub fn open_url_in_user_browser(url: &str, gate: &ActionGate) -> Value {
+    open_default_with(url, gate, dispatch_default_url)
+}
+
+fn open_default_with(
+    url: &str,
+    gate: &ActionGate,
+    dispatch: impl FnOnce(&str) -> Result<(), String>,
+) -> Value {
+    if let Some(blocked) = gate.check_control_mode("browser_open_url")
+        .or_else(|| gate.check_browser_mode("browser_open_url"))
     {
-        Ok(_) => Ok(json!({
-            "ok": true,
-            "status": "opened_in_user_browser",
-            "browser": browser_name,
-            "url": clean_url,
-            "message": format!("已在你的日常 {browser_name} 浏览器新标签页打开链接（保留全部登录态）。"),
-        })),
-        Err(e) => Err(format!("打开日常浏览器失败: {e}")),
+        return crate::receipt::action(blocked);
     }
+    let valid = validate_http_url_for_browser(url).ok().filter(|u| {
+        let host = u.split_once("://").map(|(_, rest)| rest)
+            .unwrap_or("").split(['/', '?', '#']).next().unwrap_or("");
+        !host.is_empty() && !host.contains('@') && !u.contains('\\')
+            && !u.chars().any(char::is_whitespace)
+    });
+    let Some(clean_url) = valid else {
+        return crate::receipt::action(json!({"ok":false,"status":"invalid_url"}));
+    };
+    if gate.is_privacy_blacklisted("default_browser", &clean_url).is_some() {
+        return crate::receipt::action(json!({"ok":false,"status":"privacy_blacklist"}));
+    }
+    crate::receipt::action(match dispatch(&clean_url) {
+        Ok(()) => json!({
+            "ok":true, "status":"opened_in_user_browser", "browser":"system_default",
+            "background":false, "next_action":"verify_target_window",
+        }),
+        Err(e) => json!({"ok":false, "status":"default_browser_failed","message":e}),
+    })
 }
 
 pub fn launch_clean_edge(state_root: &Path, url: &str, port: u16) -> Value {
@@ -361,14 +369,14 @@ pub fn launch_clean_edge(state_root: &Path, url: &str, port: u16) -> Value {
         }
     };
     let profile_dir = state_root.join("edge_agent_profile");
-    let _ = std::fs::create_dir_all(&profile_dir);
+    if let Err(e) = std::fs::create_dir_all(&profile_dir) {
+        return json!({
+            "ok":false, "status":"edge_profile_unavailable", "os_error":e.raw_os_error(),
+            "message":"无法创建工作浏览器目录，请检查本地目录写入权限和可用空间。"
+        });
+    }
     let args = build_clean_edge_args(&profile_dir, port, url);
-    match Command::new(&exe)
-        .args(&args)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    {
+    match browser_command(&exe).args(&args).spawn() {
         Ok(_) => json!({
             "ok": true,
             "status": "launched",
@@ -379,6 +387,7 @@ pub fn launch_clean_edge(state_root: &Path, url: &str, port: u16) -> Value {
         Err(e) => json!({
             "ok": false,
             "status": "launch_error",
+            "os_error": e.raw_os_error(),
             "message": format!("启动 Edge 失败: {e}"),
         }),
     }
@@ -452,28 +461,33 @@ fn process_elevation(proc_h: windows_sys::Win32::Foundation::HANDLE) -> Option<b
 }
 
 #[cfg(windows)]
-fn query_process_info(pid: u32) -> (String, bool) {
+fn query_process_info(pid: u32) -> (String, Option<bool>) {
+    let (path, elevated) = query_process_path(pid);
+    (path.rsplit('\\').next().unwrap_or("").to_string(), elevated)
+}
+
+#[cfg(windows)]
+pub(crate) fn query_process_path(pid: u32) -> (String, Option<bool>) {
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
     use windows_sys::Win32::System::Threading::{
         OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
     };
 
     if pid == 0 {
-        return (String::new(), true);
+        return (String::new(), None);
     }
     unsafe {
         let proc_h: HANDLE = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if proc_h.is_null() {
-            return (String::new(), true);
+            return (String::new(), None);
         }
         let mut proc_name = String::new();
         let mut buf = vec![0u16; 512];
         let mut len: u32 = buf.len() as u32;
         if QueryFullProcessImageNameW(proc_h, 0, buf.as_mut_ptr(), &mut len) != 0 {
-            let full = String::from_utf16_lossy(&buf[..len as usize]);
-            proc_name = full.rsplit('\\').next().unwrap_or("").to_string();
+            proc_name = String::from_utf16_lossy(&buf[..len as usize]);
         }
-        let is_elevated = process_elevation(proc_h).unwrap_or(true);
+        let is_elevated = process_elevation(proc_h);
         CloseHandle(proc_h);
         (proc_name, is_elevated)
     }
@@ -522,7 +536,8 @@ pub fn get_window_info(target: Option<isize>) -> Option<WindowInfo> {
         if !dwm_ok && GetWindowRect(hwnd, &mut rect) == 0 {
             return None;
         }
-        let (process_name, is_elevated) = query_process_info(pid);
+        let (process_name, elevation) = query_process_info(pid);
+        let is_elevated = elevation.unwrap_or(true);
         Some(WindowInfo {
             hwnd: hwnd as isize,
             pid,
@@ -556,6 +571,16 @@ pub fn get_window_at_point(px: i32, py: i32) -> Option<WindowInfo> {
 
 #[cfg(windows)]
 pub fn list_windows(gate: &ActionGate, max_windows: usize) -> Vec<WindowInfo> {
+    enumerate_windows(gate,max_windows,false).0
+}
+
+#[cfg(windows)]
+pub(crate) fn screen_protected(gate: &ActionGate)->bool {
+    enumerate_windows(gate,100,true).1
+}
+
+#[cfg(windows)]
+fn enumerate_windows(gate: &ActionGate, max_windows: usize, check_only:bool) -> (Vec<WindowInfo>,bool) {
     use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
     use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, IsWindowVisible};
 
@@ -563,6 +588,8 @@ pub fn list_windows(gate: &ActionGate, max_windows: usize) -> Vec<WindowInfo> {
         gate: &'a ActionGate,
         out: Vec<WindowInfo>,
         max_n: usize,
+        check_only: bool,
+        protected: bool,
     }
 
     unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -574,6 +601,13 @@ pub fn list_windows(gate: &ActionGate, max_windows: usize) -> Vec<WindowInfo> {
             return 1;
         }
         if let Some(info) = get_window_info(Some(hwnd as isize)) {
+            if ctx.check_only {
+                if !info.is_minimized && ctx.gate.is_privacy_blacklisted(&info.process_name,&info.title).is_some() {
+                    ctx.protected=true;
+                    return 0;
+                }
+                return 1;
+            }
             let w = info.right - info.left;
             let h = info.bottom - info.top;
             if (info.title.trim().is_empty()) || (!info.is_minimized && (w < 40 || h < 40)) {
@@ -595,18 +629,23 @@ pub fn list_windows(gate: &ActionGate, max_windows: usize) -> Vec<WindowInfo> {
         gate,
         out: Vec::new(),
         max_n: max_windows.clamp(1, 100),
+        check_only,protected:false,
     };
     unsafe {
-        EnumWindows(Some(enum_proc), &mut ctx as *mut _ as LPARAM);
+        if EnumWindows(Some(enum_proc), &mut ctx as *mut _ as LPARAM)==0 && check_only {ctx.protected=true;}
     }
-    ctx.out
+    (ctx.out,ctx.protected)
 }
 
 #[cfg(windows)]
 pub(crate) mod navigation;
+#[cfg(windows)]
+pub(crate) mod cooperate;
 
 #[cfg(windows)]
 pub(crate) mod frame;
+#[cfg(windows)]
+pub(crate) mod observe;
 
 #[cfg(windows)]
 pub fn capture_rect_rgb(left: i32, top: i32, width: i32, height: i32) -> Result<(u32, u32, Vec<u8>), String> {
@@ -3076,15 +3115,9 @@ fn desktop_batch_inner(
 
 /// L3 read-only magnifying glass: captures a normalized rectangle (`0..1000`) of a window at full resolution.
 #[cfg(windows)]
-pub fn capture_zoom_crop_png(
-    hwnd: Option<isize>,
-    x1_norm: f64,
-    y1_norm: f64,
-    x2_norm: f64,
-    y2_norm: f64,
-    gate: &ActionGate,
-    ocr: bool,
-) -> Result<(Value, Vec<u8>), String> {
+pub(crate) fn capture_crop(hwnd:Option<isize>,rect:[f64;4],gate:&ActionGate,ocr:bool,
+    message:Option<(&crate::safety::KillSwitch,bool)>)->Result<(Value,Vec<u8>),String>{
+    let [x1_norm,y1_norm,x2_norm,y2_norm]=rect;
     let info = get_window_info(hwnd).ok_or_else(|| "window_not_found".to_string())?;
     if let Some(reason) = gate.is_privacy_blacklisted(&info.process_name, &info.title) {
         return Err(format!("privacy_blacklist: {reason}"));
@@ -3107,9 +3140,29 @@ pub fn capture_zoom_crop_png(
     let cy2 = wt + ((bottom_n / 1000.0) * wh).round() as i32;
     let cw = (cx2 - cx1).max(16);
     let ch = (cy2 - cy1).max(16);
-    let (w, h, rgb, source) = frame::read(&info, gate, (cx1, cy1, cw.min(wr-cx1), ch.min(wb-cy1)))?;
+    let roi=(cx1,cy1,cw.min(wr-cx1),ch.min(wb-cy1));
+    let (w, h, rgb, source) = frame::read(&info, gate, roi)?;
     let (ow, oh, out_rgb) = downscale_rgb_bilinear(w, h, &rgb, 1280);
-    let png = encode_png_rgb(ow, oh, &out_rgb)?;
+    let mut note=None;
+    let png = if let Some((ks,motion))=message{
+        let mut strip=crate::message::Strip::new(ow,oh);
+        let start=std::time::Instant::now();
+        strip.push(out_rgb.clone(),0)?;
+        if motion {
+            for ms in [170,240] {
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+                if ks.is_triggered(){return Err("emergency_stopped".into())}
+                let (iw,ih,pixels,_)=frame::read(&info,&ks.input_gate(),roi)?;
+                if (iw,ih)!=(w,h){return Err("target_changed".into())}
+                strip.push(downscale_rgb_bilinear(w,h,&pixels,1280).2,start.elapsed().as_millis())?;
+            }
+        }
+        let partial=strip.partial;
+        let (data,order)=strip.finish()?;
+        if ks.is_triggered(){return Err("emergency_stopped".into())}
+        note=Some(json!({"order":order,"possible_clipping":partial,"single_frame_size":[ow,oh]}));
+        data
+    }else{encode_png_rgb(ow, oh, &out_rgb)?};
     let mut meta = json!({
         "ok": true,
         "hwnd": info.hwnd,
@@ -3121,6 +3174,7 @@ pub fn capture_zoom_crop_png(
         "height": oh,
         "bytes": png.len(),
     });
+    if let Some(n)=note {meta["message_frames"]=n;}
     if ocr {
         meta["ocr"] = crate::ocr::recognize(ow, oh, &out_rgb);
     }
@@ -3226,6 +3280,40 @@ mod tests {
     }
 
     #[test]
+    fn system_browser_uses_one_url_and_respects_local_policy() {
+        let mut gate = ActionGate::new();
+        let url = "https://example.invalid/search?q=sample%20text&lang=zh";
+        for mode in ["auto", "user_edge"] {
+            gate.browser_mode = mode.into();
+            let result = open_default_with(url, &gate, |actual| {
+                assert_eq!(actual, url);
+                Ok(())
+            });
+            assert_eq!(result["browser"], "system_default");
+            assert_eq!(result["execution_status"], "dispatched");
+            assert!(!result.to_string().contains("sample"));
+        }
+        let failed = open_default_with(url, &gate, |_| Err("fixture".into()));
+        assert_eq!(failed["execution_status"], "failed");
+        for bad in ["file:///x", "https://", "http:///local", "https://a@b.example",
+                    "https://a.example/ raw", "https://a.example/password"] {
+            let result = open_default_with(bad, &gate, |_| panic!("unsafe dispatch"));
+            assert_eq!(result["ok"], false);
+        }
+        for mode in ["cdp_edge", "isolated"] {
+            gate.browser_mode = mode.into();
+            let result = open_default_with(url, &gate, |_| panic!("wrong channel"));
+            assert_eq!(result["status"], "denied_browser_mode");
+        }
+        gate.browser_mode = "auto".into();
+        for control in ["observe", "tutor"] {
+            gate.control_mode = control.into();
+            let result = open_default_with(url, &gate, |_| panic!("no permission"));
+            assert_eq!(result["execution_status"], "not_executed");
+        }
+    }
+
+    #[test]
     fn validate_browser_url_blocks_unsafe_schemes() {
         assert!(validate_http_url_for_browser("https://www.youtube.com/").is_ok());
         assert!(validate_http_url_for_browser("http://127.0.0.1:8080/").is_ok());
@@ -3287,6 +3375,59 @@ mod tests {
         assert_eq!(sum["preview_rows"].as_array().unwrap().len(), 2);
         assert_eq!(sum["preview_rows"][1]["row"], 2);
     }
+}
+
+// Model a double-click launch in a private, windowless console. Only the child
+// changes its own STD_INPUT_HANDLE. No keyboard events or browser/network access.
+#[cfg(all(test, windows))]
+#[test]
+fn detached_hud_can_start_browser_process() {
+    use std::os::windows::{io::AsRawHandle, process::CommandExt};
+    const CHILD: &str = "BOB_TEST_BROWSER_SPAWN";
+    let exe = std::env::current_exe().unwrap();
+    if std::env::var_os(CHILD).is_none() {
+        let tmp = tempfile::tempdir().unwrap();
+        let status = Command::new(exe)
+            .args(["--exact", "win32_desktop::detached_hud_can_start_browser_process"])
+            .env(CHILD, "child")
+            .current_dir(tmp.path())
+            .creation_flags(0x08000000) // CREATE_NO_WINDOW
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status().unwrap();
+        let result = std::fs::read_to_string(tmp.path().join("spawn-result")).unwrap();
+        assert_eq!(result, "ok");
+        assert!(status.success());
+        return;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetStdHandle(kind: u32, handle: *mut std::ffi::c_void) -> i32;
+    }
+    // Simulate the stale standard handle left by a native console launch.
+    // A redirected test runner would otherwise supply a valid pipe or NUL.
+    if std::env::var(CHILD).unwrap() == "child" {
+        let input = std::fs::File::open("CONIN$").unwrap();
+        assert_ne!(unsafe { SetStdHandle(-10i32 as u32, input.as_raw_handle()) }, 0);
+        detach_hud_console();
+        drop(input);
+    } else {
+        detach_hud_console();
+    }
+    assert_eq!(unsafe { GetConsoleWindow() }, 0);
+    let outcome = std::thread::spawn(move || {
+        browser_command(&exe)
+            .arg("--list")
+            .creation_flags(0x08000000)
+            .status()
+    }).join().unwrap();
+    let result = match outcome {
+        Ok(s) if s.success() => "ok".to_string(),
+        Ok(_) => "child failed".to_string(),
+        Err(err) => format!("spawn error {:?}", err.raw_os_error()),
+    };
+    std::fs::write("spawn-result", result).unwrap();
 }
 
 // Isolated test processes only. Never broadcast to the test runner's own console.
