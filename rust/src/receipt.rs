@@ -2,13 +2,19 @@
 use serde_json::Value;
 
 fn blocked(v: &Value) -> bool {
+    if v["status"].as_str().is_some_and(|s| s.starts_with("continuation_")) {
+        return true;
+    }
     matches!(
         v["status"].as_str().unwrap_or(""),
         "denied"
+            | "formula_not_supported"
             | "denied_browser_mode"
             | "HUMAN_EDITED"
             | "WAITING_FOR_HUMAN"
-            | "replay_blocked"
+            | "replay_blocked" | "outside_review" | "verification_required"
+            | "input_cleanup_pending"
+            | "effect_storage_unavailable"
             | "anchor_unavailable"
             | "denied_sensitive_input"
             | "denied_sensitive_path"
@@ -21,6 +27,7 @@ fn blocked(v: &Value) -> bool {
             | "cancelled"
             | "desktop_busy"
             | "paused_user_busy"
+            | "session_locked"
             | "human_takeover"
             | "focus_lost"
             | "target_changed" | "outside_cooperation" | "point_occluded"
@@ -221,11 +228,14 @@ mod tests {
     fn guards_keep_legacy_fields_even_for_guidance() {
         for status in [
             "tutor_guided",
+            "outside_review",
+            "verification_required",
             "mode_observe_only",
             "mode_tutor_only",
             "denied",
             "emergency_stopped",
             "paused_user_busy",
+            "session_locked",
             "human_takeover",
             "focus_lost",
             "requires_human_confirm",

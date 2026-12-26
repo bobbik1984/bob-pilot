@@ -64,6 +64,39 @@ fn catalog_routes(root: &Path, catalog: Arc<Catalog>) -> Vec<Route> {
     result
 }
 
+/// Process-local CLI selection. Never promote a text-only session to screen access.
+pub(crate) struct Selected(BrainConfig, pub(crate) Option<bounds::Bounds>, Option<allowance::Allowance>);
+impl Selected {
+    pub(crate) fn new(root: &Path, reference: &str) -> Option<Self> {
+        let routes = catalog_routes(root, model_catalog::passive(root));
+        let vision = routes.iter().any(|r| r.reference == "active" && r.config.supports_vision);
+        let mut config = routes.into_iter().find(|r| r.reference == reference)?.config;
+        config.supports_vision &= vision;
+        Some(Self(config,None,None))
+    }
+    pub(crate) fn restrict_spend(&mut self,spec:&str)->bool {
+        self.2=allowance::Allowance::parse(spec);
+        self.2.is_some()
+    }
+    fn metered(&self,p:&Value,send:impl FnOnce(&Value)->Result<Value,String>)->Result<Value,String> {
+        if let Some(a)=&self.2 {
+            let key=if p.get("input").is_some() {"max_output_tokens"}
+                else if self.0.provider=="openai" {"max_completion_tokens"} else {"max_tokens"};
+            a.request(p,key,send)
+        }else{send(p)}
+    }
+}
+impl ChatTransport for Selected {
+    fn bounds(&self)->Option<bounds::Bounds>{self.1.clone()}
+    fn selected_config(&self) -> Option<&BrainConfig> { Some(&self.0) }
+    fn post_chat(&self, cfg: &BrainConfig, payload: &Value) -> Result<Value,String> {
+        self.metered(payload,|p|WinHttpTransport.post_chat(cfg,p))
+    }
+    fn post_live(&self, cfg: &BrainConfig, payload: &Value, cancel: &dyn Fn()->bool, progress: &dyn Fn(String)) -> Result<Value,String> {
+        self.metered(payload,|p|WinHttpTransport.post_live(cfg,p,cancel,progress))
+    }
+}
+
 fn denied(reason: &str) -> Value {
     json!({"ok":false,"status":reason,"execution_status":"not_executed"})
 }
@@ -331,6 +364,18 @@ mod tests {
         assert_eq!(result["thinking_level"], "high");
         save_brain_config_update(root, "doubao", "ep-private", "https://proxy.invalid", "fixture", false).unwrap();
         assert_eq!(handle(root, &ask, &Ark)["status"], "model_unavailable");
+    }
+
+    #[test]
+    fn rc3_selected_route_is_process_local_and_fail_closed() {
+        let td=fixture();
+        let file=td.path().join("brain_config.json");
+        let original=fs::read(&file).unwrap();
+        assert!(Selected::new(td.path(),"unknown/nonexistent").is_none());
+        let selected=Selected::new(td.path(),"fallback").unwrap();
+        let cfg=selected.selected_config().unwrap();
+        assert!(!cfg.allow_fallback && cfg.fallback_api_key.is_empty());
+        assert_eq!(fs::read(file).unwrap(),original);
     }
 
     #[test]

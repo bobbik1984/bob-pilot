@@ -595,6 +595,7 @@ fn rejects_recycled_minimized_and_resized() {
 
 use serde_json::{json, Value};
 fn recoverable(v: &Value) -> bool {
+    if v["value_redacted"]==true || v["outcome_unknown"]==true {return false}
     matches!(
         v["status"].as_str(),
         Some("uia_timeout" | "uia_slow_blacklisted")

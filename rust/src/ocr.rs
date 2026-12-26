@@ -101,16 +101,34 @@ pub fn recognize(w: u32, h: u32, rgb: &[u8]) -> Value {
 }
 #[cfg(windows)]
 pub(crate) fn recognize_layout(w:u32,h:u32,rgb:&[u8],local_geometry:bool)->Value {
+    layout_pass(w,h,rgb,local_geometry,false)
+}
+#[cfg(windows)]
+pub(crate) fn layout_pass(w:u32,h:u32,rgb:&[u8],local_geometry:bool,english:bool)->Value {
+    layout_inner(w,h,rgb,local_geometry,english,false)
+}
+
+#[cfg(windows)]
+pub(crate) fn local_words(w:u32,h:u32,rgb:&[u8],english:bool)->Value {
+    layout_inner(w,h,rgb,true,english,true)
+}
+
+#[cfg(windows)]
+fn layout_inner(w:u32,h:u32,rgb:&[u8],local_geometry:bool,english:bool,extent:bool)->Value {
     use windows::{
         Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap},
         Storage::Streams::DataWriter,
     };
-    if w == 0 || h == 0 || w > 1280 || h > 1280 || rgb.len() != w as usize * h as usize * 3 {
+    let edge=if local_geometry {2880} else {1280};
+    if w == 0 || h == 0 || w > edge || h > edge || rgb.len() != w as usize * h as usize * 3 {
         return json!({"status":"invalid_dimensions"});
     }
     let rgb = rgb.to_vec();
     on_worker(move || {
-        let engine = engine();
+        let engine = if english {
+            windows::Globalization::Language::CreateLanguage(&"en-US".into()).ok()
+                .and_then(|lang|windows::Media::Ocr::OcrEngine::TryCreateFromLanguage(&lang).ok())
+        }else{engine()};
         let mut info = capability(engine.as_ref());
         let Some(engine) = engine else {
             return info;
@@ -143,7 +161,11 @@ pub(crate) fn recognize_layout(w:u32,h:u32,rgb:&[u8],local_geometry:bool)->Value
                         let word=words.GetAt(k)?;
                         let r=word.BoundingRect()?;
                         if boxes.len()<5000 {
-                            boxes.push(json!([word.Text()?.to_string_lossy(),1000.*r.X/w as f32,1000.*(r.Y+r.Height/2.)/h as f32]));
+                            let mut box_data=json!([word.Text()?.to_string_lossy(),1000.*r.X/w as f32,1000.*(r.Y+r.Height/2.)/h as f32]);
+                            if extent {
+                                if let Some(a)=box_data.as_array_mut(){a.extend([json!(1000.*r.Width/w as f32),json!(1000.*r.Height/h as f32)]);}
+                            }
+                            boxes.push(box_data);
                         }
                     }
                 }

@@ -177,6 +177,16 @@ fn label(name: &str, title: &str, exe: &str, preview: bool) -> bool {
         return name == title;
     }
     let app = name.split([',', '，', '\n']).next().unwrap_or("").trim();
+    // Explorer also uses "App - 1 running window". Strip only the exact
+    // shell count suffix, never an arbitrary document or profile suffix.
+    let app = [" - ", " – ", " — "].iter().find_map(|sep|{
+        let (prefix,tail)=app.rsplit_once(sep)?;
+        let (n,unit)=tail.split_once(' ')?;
+        if n.is_empty() || !n.bytes().all(|b|b.is_ascii_digit()) {return None}
+        let count=n.parse::<usize>().ok()?;
+        (matches!((count,unit),(1,"running window")|(2..,"running windows")|
+            (1..,"个正在运行的窗口"|"个窗口"))).then(||prefix.trim())
+    }).unwrap_or(app);
     let exe = exe.to_lowercase();
     let stem = exe.trim_end_matches(".exe");
     let version = app.strip_prefix(&title).unwrap_or("").trim();
@@ -620,6 +630,10 @@ mod tests {
             "demo.exe",
             false
         ));
+        assert!(label("Inbox3.0 - 1 running window","Inbox3.0","client.exe",false));
+        assert!(label("Team - Inbox – 2 running windows","Team - Inbox","client.exe",false));
+        assert!(!label("Inbox - new document","Inbox","client.exe",false));
+        assert!(!label("Inbox - 1 running window","Inbox","client.exe",true));
         assert!(!label("示例软件助手", "示例软件", "demo.exe", false));
         assert!(!label("Close", "Document", "app.exe", true));
         assert!(label("Document", "Document", "app.exe", true));

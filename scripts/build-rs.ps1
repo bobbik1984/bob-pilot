@@ -3,7 +3,7 @@ param(
     [switch]$SkipBuild,
     [switch]$CandidateOnly,
     [switch]$DebugCandidate,
-    [ValidateSet("catalog","thinking","vision","af01","af01b","af01c","p12","p13","p13b","p12c","p12d","p12e","p14","p14b","p14c","p14d","p20","p20a","p20b","p20b-slow","p20b-dots","p21","p22","p22b","p22c","onboarding","starter","p23","p23a","p23b","p23c","p23d","p24","p26","p26b","p27","p27b","p27c","p28","p28b","p28c","p28d","p28e","p28f","p28g","p28h","p29","p30","p31")][string]$CandidateTag = "catalog",
+    [ValidateSet("catalog","thinking","vision","af01","af01b","af01c","p12","p13","p13b","p12c","p12d","p12e","p14","p14b","p14c","p14d","p20","p20a","p20b","p20b-slow","p20b-dots","p21","p22","p22b","p22c","onboarding","starter","p23","p23a","p23b","p23c","p23d","p24","p26","p26b","p27","p27b","p27c","p28","p28b","p28c","p28d","p28e","p28f","p28g","p28h","p29","p30","p31","p32","p32b","p32c","p32d","p33","p34","p35","p35b","p35c","p35d","p35e","p35f","p36","p36b","p36c","p36d","of03","of03b","of03c","of03d","of03e","of03f","of05","of05b","of05c","of05d","rc1","rc1b","rc1c","rc1d","rc2","rc2b","rc2c","rc3","rc3b","rc3c","rc3d","rc3e","rc3f","rc3g","rc4","rc4b","rc4c","rc4d","rc4e","rc5","rc5b","rc5c","rc5d","rc5e","rc5f","rc6","rc6b")][string]$CandidateTag = "catalog",
     [switch]$KillHud
 )
 
@@ -113,7 +113,7 @@ if (-not $SkipBuild) {
     $PreviousFlags = $env:CARGO_ENCODED_RUSTFLAGS
     $PreviousTag = $env:BOB_PILOT_PREVIEW_TAG
     try {
-        $env:BOB_PILOT_PREVIEW_TAG = if ($CandidateOnly) { "P" + $CandidateTag.Substring(1) } else { $null }
+        $env:BOB_PILOT_PREVIEW_TAG = if ($CandidateOnly) { if ($CandidateTag.StartsWith("rc")) { "RC" + $CandidateTag.Substring(2) } elseif ($CandidateTag.StartsWith("of")) { "OF" + $CandidateTag.Substring(2) } else { "P" + $CandidateTag.Substring(1) } } else { $null }
         if (-not $DebugCandidate) { $env:CARGO_ENCODED_RUSTFLAGS = Get-ReleaseRustFlags }
         & cargo @CargoArgs
     } finally {

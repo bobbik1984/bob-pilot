@@ -26,6 +26,8 @@ pub enum Surface {
 }
 #[derive(Default, Clone)]
 pub struct Frame {
+    #[cfg(windows)]
+    pub controls: u64,
     pub fields: HashMap<String, u64>,
     pub focus: Option<String>,
     pub blocked: bool,
@@ -72,6 +74,23 @@ pub fn login_title(process: &str, title: &str) -> bool {
             || part.starts_with("sign in to ") || part.starts_with("log in to "))
 }
 
+#[cfg(windows)]
+#[derive(Clone)]
+struct SheetScope {
+    page: u64,
+    addresses: Vec<String>,
+    limited: bool,
+}
+
+#[cfg(windows)]
+impl SheetScope {
+    fn coverage(&self) -> Value {
+        json!({"cells":self.addresses.len(),"limit":crate::win32_desktop::excel::MAX,
+               "limited":self.limited,"strategy":"most_recent",
+               "recheck_earlier_ranges":self.limited})
+    }
+}
+
 #[derive(Default)]
 struct State {
     login_choice: LoginChoice,
@@ -85,7 +104,7 @@ struct State {
     checked: HashSet<Surface>,
     native_pages: HashMap<Surface, u64>,
     #[cfg(windows)]
-    excel_scope: HashMap<Surface, (u64, Vec<String>)>,
+    excel_scope: HashMap<Surface, SheetScope>,
     #[cfg(windows)]
     excel_resume: HashMap<Surface, HashMap<String, u64>>,
     verified: Vec<String>,
@@ -99,11 +118,13 @@ struct State {
     pending_focus: Option<u64>,
     #[cfg(windows)]
     visit: read_resume::Visit,
+    // Same task only. Opaque row hashes, never DOM handles, cookies, or a grant.
+    web_review: Option<crate::cdp::ReviewCheckpoint>,
     last_write: Option<u64>,
     frozen: HashSet<u64>,
 }
 #[derive(Default)]
-pub struct Session(Mutex<State>);
+pub struct Session(Mutex<State>, #[cfg(windows)] pub(crate) crate::continuity::Lane);
 thread_local! {static ACTIVE: RefCell<Option<Arc<Session>>> = const {RefCell::new(None)};}
 pub fn install(task: Arc<Session>) {
     ACTIVE.with(|v| *v.borrow_mut() = Some(task));
@@ -122,6 +143,7 @@ pub fn paused(status: &str) -> bool {
         status,
         "paused_user_busy"
             | "focus_lost"
+            | "session_locked"
             | "human_takeover"
             | "WAITING_FOR_HUMAN"
             | "requires_human_confirm"
@@ -230,8 +252,8 @@ impl State {
                 return Err("target_changed");
             }
             #[cfg(windows)]
-            if let Some((page,_)) = self.excel_scope.get(s) {
-                if after.page != *page {return Err("target_changed")}
+            if let Some(scope) = self.excel_scope.get(s) {
+                if after.page != scope.page {return Err("target_changed")}
                 self.excel_resume.insert(s.clone(), after.fields.clone());
             }
             self.native_pages.insert(s.clone(), after.page);
@@ -260,10 +282,16 @@ impl State {
         if private {
             return Ok(json!({"human_step_completed":true}));
         }
-        Ok(
-            json!({"human_step_completed":human,"HUMAN_EDITED":count,"confirmed_steps":self.verified,
-                  "reobserve_before_writing":true,"do_not_replay_submit":self.no_submit}),
-        )
+        let report = json!({"human_step_completed":human,"HUMAN_EDITED":count,
+                            "confirmed_steps":self.verified,"reobserve_before_writing":true,
+                            "do_not_replay_submit":self.no_submit});
+        #[cfg(windows)]
+        if let Some(scope) = self.surface.as_ref().and_then(|s| self.excel_scope.get(s)) {
+            let mut report = report;
+            report["pause_scope"] = scope.coverage();
+            return Ok(report);
+        }
+        Ok(report)
     }
 }
 impl Session {
@@ -302,7 +330,27 @@ impl Session {
             _ => None,
         }
     }
+    pub(crate) fn review_checkpoint(&self) -> Option<crate::cdp::ReviewCheckpoint> {
+        self.state().web_review.clone()
+    }
+    pub(crate) fn checkpoint_review(&self, progress: crate::cdp::ReviewCheckpoint) {
+        let mut state=self.state();
+        if state.mode!=Mode::Stopped {state.web_review=Some(progress)}
+    }
+    #[cfg(windows)]
+    pub(crate) fn fresh_for_continuation(&self) -> bool {
+        let st=self.state();
+        st.surface.is_none() && st.last_write.is_none() && st.verified.is_empty()
+            && st.checked.is_empty() && st.frozen.is_empty() && st.pending_focus.is_none()
+    }
+    #[cfg(windows)]
+    pub(crate) fn shutdown(&self) {
+        self.1.detach();
+        self.stop();
+    }
     pub fn stop(&self) {
+        #[cfg(windows)]
+        let _ = self.1.close();
         *self.state() = State {
             mode: Mode::Stopped,
             ..Default::default()
@@ -372,23 +420,31 @@ impl Session {
         }
     }
     #[cfg(windows)]
-    pub fn remember_sheet(&self, surface: &Surface, page: u64, addresses: &[String]) -> Result<(), &'static str> {
+    pub fn remember_sheet(&self, surface: &Surface, page: u64, addresses: &[String]) -> Result<Value, &'static str> {
+        use crate::win32_desktop::excel::MAX;
         let mut st = self.state();
         if st.mode != Mode::Running { return Err("paused_user_busy"); }
-        if let Some((bound, _)) = st.excel_scope.get(surface) {
-            if *bound != page { return Err("target_changed"); }
+        if addresses.is_empty() || addresses.len() > MAX { return Err("invalid_args"); }
+        let scope = st.excel_scope.entry(surface.clone()).or_insert_with(|| SheetScope {
+            page, addresses: Vec::new(), limited: false,
+        });
+        if scope.page != page { return Err("target_changed"); }
+        // Both native callers supply unique, canonical addresses. Keep the
+        // entire latest range. Eviction never grants a write or clears a lock.
+        let touched: HashSet<_> = addresses.iter().collect();
+        scope.addresses.retain(|a| !touched.contains(a));
+        scope.addresses.extend_from_slice(addresses);
+        if scope.addresses.len() > MAX {
+            scope.limited = true;
+            scope.addresses.drain(..scope.addresses.len() - MAX);
         }
-        let (_, scope) = st.excel_scope.entry(surface.clone()).or_insert((page, Vec::new()));
-        for addr in addresses {
-            if !scope.contains(addr) && scope.len() < 256 { scope.push(addr.clone()); }
-        }
-        Ok(())
+        Ok(scope.coverage())
     }
     fn snapshot(&self, s: &Surface, gate: &ActionGate) -> Option<Frame> {
         #[cfg(windows)]
         if let Surface::Native(hwnd,pid) = s {
             let scope = self.state().excel_scope.get(s).cloned();
-            if let Some((page, addresses)) = scope {
+            if let Some(SheetScope { page, addresses, .. }) = scope {
                 return crate::win32_desktop::excel::snapshot(*hwnd,*pid,gate,page,addresses);
             }
         }
@@ -585,7 +641,16 @@ impl Session {
         }
     }
     pub fn before(&self, name: &str, args: &Value) -> Option<Value> {
+        self.before_route(name, args, false)
+    }
+    // The public sheet reader may be backed by either COM or keyboard
+    // navigation. Only the dispatcher, never caller-provided fields, selects it.
+    pub(crate) fn before_clipboard_read(&self, args: &Value) -> Option<Value> {
+        self.before_route("sheet_read_tsv", args, true)
+    }
+    fn before_route(&self, name: &str, args: &Value, clipboard: bool) -> Option<Value> {
         let name = name.strip_prefix("pilot_").unwrap_or(name);
+        let track_write = name != "sheet_read_tsv" || clipboard;
         #[cfg(windows)]
         if let Some(pin) = self.read_pin() {
             if !pin.accepts(name, args) {
@@ -644,7 +709,7 @@ impl Session {
             {
                 return Some(reject("target_changed"));
             }
-            if st.frozen.contains(&id)
+            if track_write && st.frozen.contains(&id)
                 && !matches!(
                     name,
                     "sheet_fill_cells" | "desktop_batch" | "desktop_type" | "web_bg_type"
@@ -652,9 +717,11 @@ impl Session {
             {
                 return Some(reject("replay_blocked"));
             }
-            #[cfg(windows)]
-            st.visit.observe(name, args);
-            st.last_write = Some(id);
+            if track_write {
+                #[cfg(windows)]
+                st.visit.observe(name, args);
+                st.last_write = Some(id);
+            }
             if st.no_submit
                 && (matches!(
                     name,
@@ -771,6 +838,81 @@ pub fn skip_cells(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[cfg(windows)]
+    fn rc5f_sheet_reads_distinguish_native_and_physical_routes() {
+        let task = Session::default();
+        let td = tempfile::tempdir().unwrap();
+        let gate = ActionGate::from_state_root(td.path());
+        let read = "pilot_sheet_read_tsv";
+        let args = json!({"hwnd":-1,"range":"A1:D4","channel":"excel_native"});
+        assert!(task.before(read, &args).is_none());
+        assert!(task.state().last_write.is_none());
+        task.pause(&gate, false);
+        assert!(task.before(read, &args).is_some());
+        task.resume(&gate, false).unwrap();
+        assert!(task.before(read, &args).is_none());
+        // Caller-supplied channel must never exempt the clipboard route.
+        assert!(task.before_clipboard_read(&args).is_none());
+        assert!(task.before(read, &args).is_none());
+        task.pause(&gate, false);
+        task.resume(&gate, false).unwrap();
+        assert!(task.before(read, &args).is_none());
+        assert_eq!(task.before_clipboard_read(&args).unwrap()["status"], "replay_blocked");
+        task.stop();
+        assert!(task.before(read, &args).is_some());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn rc5f_native_reads_preserve_prior_write_guard() {
+        let task = Session::default();
+        let td = tempfile::tempdir().unwrap();
+        let gate = ActionGate::from_state_root(td.path());
+        let click = json!({"selector":"button"});
+        assert!(task.before("web_bg_click", &click).is_none());
+        assert!(task.before("sheet_read_tsv", &json!({"hwnd":-1})).is_none());
+        task.pause(&gate, false);
+        task.resume(&gate, false).unwrap();
+        assert_eq!(task.before("web_bg_click", &click).unwrap()["status"], "replay_blocked");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn rc5f_recent_range_is_protected_after_scope_overflow() {
+        let task = Session::default();
+        let s = Surface::Native(3, 4);
+        task.bind(s.clone());
+        let first: Vec<_> = (1..=256).map(|i| format!("A{i}")).collect();
+        let coverage = task.remember_sheet(&s, 8, &first).unwrap();
+        assert_eq!(coverage["limited"], false);
+        assert_eq!(task.remember_sheet(&s, 9, &first), Err("target_changed"));
+        task.remember_sheet(&s, 8, &first[..1]).unwrap();
+        let coverage = task.remember_sheet(&s, 8, &["B1".into()]).unwrap();
+        assert_eq!(coverage["cells"], 256);
+        assert_eq!(coverage["limited"], true);
+        let mut before = field_frame(&[]);
+        before.page = 8;
+        for key in &task.state().excel_scope[&s].addresses {
+            before.fields.insert(key.clone(), 1);
+        }
+        assert!(before.fields.contains_key("A1") && !before.fields.contains_key("A2"));
+        let mut after = before.clone();
+        after.fields.insert("B1".into(), 2);
+        {
+            let mut st = task.state();
+            st.anchor = Some(before);
+            st.mode = Mode::Paused;
+            let report = st.reconcile(after, false).unwrap();
+            assert_eq!(report["HUMAN_EDITED"], 1);
+            assert_eq!(report["pause_scope"], coverage);
+        }
+        assert!(task.checked(&s) && task.sheet_known(&s, "B1"));
+        task.remember_sheet(&s, 8, &first).unwrap();
+        assert!(!task.sheet_known(&s, "A2"));
+        assert!(task.state().locks[&s].contains("B1"));
+    }
+
     fn field_frame(items: &[(&str, &str)]) -> Frame {
         Frame {
             fields: items

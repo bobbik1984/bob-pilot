@@ -191,6 +191,7 @@ fn stopped(status: &str, results: Vec<Value>) -> Value {
             | "privacy_blacklist"
             | "cancelled"
             | "emergency_stopped"
+            | "denied_browser_mode"
             | "mode_observe_only"
             | "mode_tutor_only"
             | "denied_sensitive_input"
@@ -219,7 +220,7 @@ fn replay(
             return stopped("cancelled", results);
         }
         let gate = ActionGate::from_state_root(root);
-        if let Some(err) = gate.check_control_mode("recipe_replay") {
+        if let Some(err) = gate.check_control_mode("recipe_replay").or_else(||gate.check_browser_mode("recipe_replay")) {
             return stopped(err["status"].as_str().unwrap_or("denied"), results);
         }
         let action = match step["action"].as_str().unwrap_or("") {
@@ -245,14 +246,39 @@ fn replay(
         if !dec.allowed {
             return stopped("denied", results);
         }
+        // Reserve before the first possible effect. A partial recipe cannot
+        // be restarted by changing its name or by going through browser_act.
+        let route=match crate::effects::Attempt::web_route(root,url){
+            Ok(a)=>a,
+            Err(e)=>{
+                let mut r=stopped(e["status"].as_str().unwrap_or("replay_blocked"),results);
+                r["review_required"]=json!(true);
+                r["next"]=json!("check_result_only");
+                return r
+            }
+        };
         match execute(step, &gate) {
-            Err(s) => return stopped(s, results),
+            Err(s) => {
+                let mut r=stopped(s,results);
+                if matches!(s,"cdp_eval_error"|"readback_mismatch"|"navigation_failed"|"navigation_unverified"|"page_not_ready"){
+                    r["outcome_unknown"]=json!(true);
+                }
+                route.finish(&mut r);
+                return r
+            },
             Ok(confirmed) => {
+                let mut receipt=json!({"ok":true});
+                route.finish(&mut receipt);
                 verified &= confirmed;
                 results.push(
                     json!({"step":results.len()+1,"action":step["action"],"ok":true,
                     "execution_status":if confirmed {"confirmed"}else{"dispatched"}}),
                 );
+                if receipt["review_required"]==true {
+                    let mut r=stopped("effect_storage_unavailable",results);
+                    r["review_required"]=json!(true);
+                    return r
+                }
             }
         }
     }
@@ -268,7 +294,8 @@ pub fn run(root: &Path, action: &str, args: &Value, cancel: Option<&AtomicBool>)
         return stopped("emergency_stopped", vec![]);
     }
     if action == "recipe_replay" {
-        if let Some(err) = ActionGate::from_state_root(root).check_control_mode("recipe_replay") {
+        let gate=ActionGate::from_state_root(root);
+        if let Some(err) = gate.check_control_mode("recipe_replay").or_else(||gate.check_browser_mode("recipe_replay")) {
             return stopped(err["status"].as_str().unwrap_or("denied"), vec![]);
         }
     }
@@ -356,5 +383,32 @@ mod tests {
         assert_eq!(calls, 1);
         assert_eq!(v["completed_steps"], 1);
         assert_eq!(v["execution_status"], "partially_dispatched");
+    }
+
+    #[test]
+    fn of02_recipe_rechecks_channel_before_each_step() {
+        let td=tempfile::tempdir().unwrap();
+        let root=td.path();
+        crate::state::save_prefs_patch(root,json!({"control_mode":"copilot","browser_mode":"auto"}).as_object().unwrap()).unwrap();
+        let mut calls=0;
+        let r=replay(root,&vec![json!({"action":"scroll","origin":"https://demo.invalid"});2],None,|_,_|{
+            calls+=1;
+            crate::state::save_prefs_patch(root,json!({"browser_mode":"user_edge"}).as_object().unwrap()).unwrap();
+            Ok(true)
+        });
+        assert_eq!(calls,1);
+        assert_eq!(r["status"],"denied_browser_mode");
+        assert_eq!(r["completed_steps"],1);
+        assert_eq!(run(root,"recipe_replay",&json!({}),None)["status"],"denied_browser_mode");
+    }
+    #[test]
+    fn of02_recipe_lost_reply_is_not_a_clean_failure() {
+        let td=tempfile::tempdir().unwrap();
+        crate::state::save_prefs_patch(td.path(),json!({"control_mode":"copilot"}).as_object().unwrap()).unwrap();
+        let steps=[json!({"action":"click_label","origin":"https://demo.invalid"})];
+        let r=replay(td.path(),&steps,None,|_,_|Err("cdp_eval_error"));
+        assert_eq!(r["outcome_unknown"],true);
+        let r=replay(td.path(),&steps,None,|_,_|panic!("replayed"));
+        assert_eq!(r["status"],"replay_blocked");
     }
 }

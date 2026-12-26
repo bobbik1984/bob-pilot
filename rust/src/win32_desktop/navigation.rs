@@ -72,7 +72,7 @@ impl Observation {
         cancel: Option<&AtomicBool>,
         expected: impl Fn(isize) -> bool,
     ) -> Result<(), String> {
-        match wait_for_idle_during(ks, cancel, 0, expected) {
+        match wait_for_idle_during(ks, cancel, 0, expected, None) {
             // A transition *during* an activation request may change foreground.
             // Still refuse input, cancellation and stop. Only observe until stable.
             Err(s) if s == "focus_lost" => {
@@ -104,20 +104,17 @@ fn watch(
     let start = Instant::now();
     let mut observation = Observation::default();
     loop {
-        observation.check_activity(ks, cancel, |_| false)?;
+        observation.check_activity(ks, cancel, |fg| [0,old,w.hwnd].contains(&fg))?;
         let fg = foreground();
         if observation.sample(
             fg == w.hwnd && settled(w),
             fg == 0 || fg == old || fg == w.hwnd,
-        ) {
+        ) && !observation.foreign {
             return Ok(true);
         }
+        if observation.foreign { return Err("focus_lost".into()); }
         if start.elapsed() >= Duration::from_millis(ms) {
-            return if observation.foreign {
-                Err("focus_lost".into())
-            } else {
-                Ok(false)
-            };
+            return Ok(false);
         }
         std::thread::sleep(Duration::from_millis(35));
     }
@@ -156,7 +153,9 @@ fn native(
     }
     trace["method"] = json!("native");
     trace["set_foreground_returned"] = json!(unsafe { SetForegroundWindow(w.hwnd as _) != 0 });
-    watch(w, old, ks, cancel, 650)
+    // Poll only. A delayed desktop transition must not cause a second
+    // activation request or an early taskbar toggle.
+    watch(w, old, ks, cancel, 1400)
 }
 
 fn restore_for_read(
@@ -252,6 +251,21 @@ fn first_origin(old: Option<WindowInfo>, gate: &ActionGate) -> Option<WindowInfo
 pub(crate) fn clear() {
     BACK.with(|b| b.take());
     bind_hud_origin(None);
+}
+// Follow only a proven direct child. Never take foreground or change permissions.
+pub(crate) fn follow_child(parent:&WindowInfo, child:&WindowInfo, gate:&ActionGate) {
+    BACK.with(|b| {
+        let mut entry=b.borrow_mut();
+        let Some(p)=entry.as_mut() else { return };
+        if p.browser_owner.is_none() && !p.restored_minimized && identity(&p.target,parent)
+            && matches_now(parent) && settled(child) && eligible(child,gate)
+            && unchanged(p.tick,input_tick(),LAST_AGENT_INPUT_TICK.load(Ordering::Acquire)) {
+            p.target=child.clone();
+        }
+    });
+}
+pub(crate) fn own_tick() -> Option<u32> {
+    input_tick().filter(|&n| n!=0 && n==LAST_AGENT_INPUT_TICK.load(Ordering::Acquire))
 }
 fn unchanged(saved: u32, now: Option<u32>, agent: u32) -> bool {
     now.is_some_and(|n| n == saved || (agent != 0 && n == agent))
@@ -379,6 +393,7 @@ pub(crate) fn focus(
         return crate::hitl::reject(code);
     }
 
+    if session::locked() { return crate::hitl::reject("session_locked"); }
     if args["restore_previous"] == true {
         return restore(w.hwnd, gate, ks, cancel);
     }
@@ -386,7 +401,7 @@ pub(crate) fn focus(
     let target = crate::hitl::hash((w.hwnd, w.pid, &w.process_name, &w.title));
     let task = crate::hitl::current();
     let preflight = if args["temporary"] == true && !w.is_foreground && args["taskbar_only"] != true {
-        cooperate::wait(w,ks,cancel).map_err(str::to_owned)
+        cooperate::wait(w,ks,cancel,true).map_err(str::to_owned)
     } else {wait_for_user_idle(ks, cancel, 6000)};
     if let Err(s) = preflight {
         let mut result = crate::hitl::reject(&s);
@@ -410,6 +425,7 @@ pub(crate) fn focus(
     let old = get_window_info(None);
     let prev = old.as_ref().map_or(0, |v| v.hwnd);
     let mut trace = json!({"ok":false,"hwnd":w.hwnd,"status":"focus_not_confirmed","was_minimized":w.is_minimized});
+    trace["preflight_ms"] = json!(start.elapsed().as_millis() as u64);
     let via_shell = args["taskbar_only"] == true;
     if via_shell && args["taskbar_fallback"] != true {
         return crate::hitl::reject("invalid_taskbar_request");
@@ -434,6 +450,39 @@ pub(crate) fn focus(
     } else {
         native(w, prev, ks, cancel, &mut trace)
     };
+    // A refused foreground request can still leave a healthy window covered.
+    // Use only its verified root. No descendant search, no synthetic click.
+    if matches!(result, Ok(false)) && !via_shell && !background_read &&
+        !w.is_minimized && args["read_only_restore"]!=true && prev!=0 && prev!=w.hwnd &&
+        foreground()==prev && matches_now(w) && initial_tick.is_some() && input_tick()==initial_tick {
+        let valid=|| foreground()==prev && input_tick()==initial_tick && matches_now(w)
+            && eligible(w,&ks.input_gate()) && wait_for_user_idle(ks,cancel,0).is_ok();
+        let pointer_before=get_cursor_pos();
+        if valid() && crate::uia_html::try_root_activation(w,&valid) {
+            trace["method"]=json!("uia_window_root");
+            // Some providers change the OS input timestamp while taking focus.
+            // Never claim that input as ours. Yield for a full idle gap on the
+            // verified target. Any subsequent input or transition aborts.
+            let after=input_tick();
+            if initial_tick!=after {
+                trace["requires_fresh_observation"]=json!(true);
+                let start=Instant::now();
+                while start.elapsed()<Duration::from_millis(1550) {
+                    if cancel.is_some_and(|c|c.load(Ordering::Acquire)) || ks.is_triggered()
+                        || crate::hitl::blocked().is_some() || held(&[]) || after.is_none()
+                        || after!=input_tick() || get_cursor_pos()!=pointer_before
+                        || foreground()!=w.hwnd || !matches_now(w) {
+                        clear();
+                        return crate::hitl::reject(if session::locked() {"session_locked"} else {"human_takeover"})
+                    }
+                    std::thread::sleep(Duration::from_millis(35));
+                }
+            }
+            result=watch(w,prev,ks,cancel,1000);
+            // Even a timeout from a provider is not proof that focus was never sent.
+            if matches!(result,Ok(false)) { result=Err("focus_not_confirmed".into()); }
+        }
+    }
     // Restoration and foreground ownership are independent. Do not toggle an
     // already restored taskbar button just to read a window-bound WGC frame.
     let restored = matches!(result, Ok(false))

@@ -63,7 +63,7 @@ pub fn pause_reason(result: &Value) -> Option<&str> {
         result
     };
     let reason = actual["status"].as_str()?;
-    matches!(reason, "paused_user_busy" | "focus_lost" | "human_takeover").then_some(reason)
+    matches!(reason, "paused_user_busy" | "focus_lost" | "human_takeover" | "session_locked").then_some(reason)
 }
 
 impl Checkpoint {

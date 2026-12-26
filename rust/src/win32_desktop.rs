@@ -978,7 +978,7 @@ impl Drop for AiCursorOverlay {
 /// (ignoring BobPilot's own recent injected input within 250ms of `LAST_AGENT_INPUT_TICK`).
 /// Returns `Err("paused_user_busy")` if the user remains active beyond `max_wait_ms`.
 #[cfg(windows)]
-fn input_tick() -> Option<u32> {
+pub(crate) fn input_tick() -> Option<u32> {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
     let mut lii = LASTINPUTINFO {
         cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
@@ -1006,7 +1006,8 @@ pub fn wait_for_user_idle(
     cancel: Option<&AtomicBool>,
     max_wait_ms: u64,
 ) -> Result<(), String> {
-    wait_for_idle_during(ks, cancel, max_wait_ms, |_| false)
+    if session::locked() {return Err("session_locked".into())}
+    wait_for_idle_during(ks, cancel, max_wait_ms, |_| false, None)
 }
 
 #[cfg(windows)]
@@ -1022,6 +1023,7 @@ fn wait_for_idle_during(
     cancel: Option<&AtomicBool>,
     max_wait_ms: u64,
     expected: impl Fn(isize) -> bool,
+    motion: Option<&cooperate::MotionWatch>,
 ) -> Result<(), String> {
     use crate::hitl::{interference, Mode};
     use windows_sys::Win32::UI::{
@@ -1039,6 +1041,10 @@ fn wait_for_idle_during(
         }
         if ks.is_triggered() || unsafe { GetAsyncKeyState(0x1b) < 0 } {
             return Err("emergency_stopped".into());
+        }
+        if let Some(watch)=motion {
+            watch.pump();
+            if !watch.only_motion() {return Err("human_takeover".into());}
         }
         let now = unsafe { GetForegroundWindow() };
         let changed = unexpected_switch(fg as isize, now as isize, &expected);
@@ -1189,8 +1195,13 @@ pub(crate) fn checked_click(
     cancel: Option<&AtomicBool>,
     validate: Option<&dyn Fn() -> bool>,
 ) -> Value {
-    click_with_pointer(target_hwnd, rect, x_norm, y_norm, button, double_click,
-        ks, cancel, validate, &mut Handoff::new(ks, cancel))
+    let mut r=click_with_pointer(target_hwnd, rect, x_norm, y_norm, button, double_click,
+        ks, cancel, validate, &mut Handoff::new(ks, cancel));
+    // Count button events only. Motion and target activation are separate effects.
+    if r["ok"]==true {r["button_events"]=json!(if double_click {4}else{2});}
+    else if r["completed_inputs"].is_u64(){r["button_events"]=r["completed_inputs"].clone();}
+    else if r["execution_status"]=="not_executed" && r["outcome_unknown"]!=true {r["button_events"]=json!(0);}
+    r
 }
 
 #[cfg(windows)]
@@ -1235,12 +1246,14 @@ fn click_with_pointer(
         let Some(lease) = crate::input_guard::INPUT.enter() else {
             return cancelled_input(0);
         };
+        let motion=cooperate::MotionWatch::begin();
         let origin = get_cursor_pos();
         let cursor = AiCursorOverlay::new(origin.0, origin.1);
         let approach = (|| -> Result<(), String> {
             // Only the marker travels across other controls. No incidental
             // hover actions, cursor changes or focus shifts along the route.
             let still_owned=||->Result<(),String>{
+                motion.pump();
                 if cancel.is_some_and(|c|c.load(Ordering::Acquire)){return Err("cancelled".into())}
                 check_calm_guard(origin,target_hwnd,ks)?;
                 if get_cursor_pos()!=origin{return Err("human_takeover".into())}
@@ -1249,12 +1262,15 @@ fn click_with_pointer(
             if let Some(ov) = &cursor {
                 cursor::animate(origin, (tx, ty), still_owned, |x, y| ov.move_to(x, y))?;
             }
-            if validate.is_some_and(|f| !f()||held(&[])){return Err("guide_target_changed".into())}
             still_owned()
         })();
         drop(cursor);
+        motion.pump();
+        let approach=approach.and_then(|_| check_calm_guard(origin,target_hwnd,ks));
         match approach {
             Ok(()) => {
+                drop(motion);
+                if validate.is_some_and(|f| !f()||held(&[])){return crate::hitl::reject("guide_target_changed")}
                 if cancel.is_some_and(|c|c.load(Ordering::Acquire)){return cancelled_input(0)}
                 if let Err(reason)=check_calm_guard(origin,target_hwnd,ks){return crate::hitl::reject(&reason)}
                 if get_cursor_pos()!=origin{return crate::hitl::reject("human_takeover")}
@@ -1262,12 +1278,13 @@ fn click_with_pointer(
                 std::thread::sleep(std::time::Duration::from_millis(25));
                 break (lease,(tx,ty))
             },
-            Err(reason) if reason == "human_takeover" && !yielded && validate.is_none() => {
+            Err(reason) if reason == "human_takeover" && !yielded && motion.only_motion() => {
                 drop(lease);
                 yielded = true;
-                if let Err(status) = wait_for_user_idle(ks, cancel, 4000) {
+                if let Err(status) = wait_for_idle_during(ks,cancel,4000,|_|false,Some(&motion)) {
                     return crate::hitl::reject(&status);
                 }
+                if !motion.only_motion() {return crate::hitl::reject("human_takeover")}
                 if !bound
                     .as_ref()
                     .is_some_and(|w| document_current(w) && w.bbox() == rect)
@@ -1289,13 +1306,13 @@ fn click_with_pointer(
         if get_cursor_pos()!=last_pos{return crate::receipt::action(json!({"ok":false,"status":"human_takeover","completed_inputs":i*2}));}
         if let Err(status) = check_calm_guard(last_pos, target_hwnd, ks) {
             return crate::receipt::action(
-                json!({"ok":false,"status":status,"completed_inputs":i*2}),
+                json!({"ok":false,"status":status,"dispatch_count":i*2,"completed_inputs":i*2}),
             );
         }
         if let Some(check) = validate {
             if !check() || cancel.is_some_and(|c|c.load(Ordering::Acquire)) || held(&[]) || get_cursor_pos() != (tx, ty)
                 || check_calm_guard(last_pos, target_hwnd, ks).is_err() {
-                return crate::hitl::reject("guide_target_changed");
+                return crate::receipt::action(json!({"ok":false,"status":"guide_target_changed","completed_inputs":i*2,"dispatch_count":i*2}));
             }
         }
         if !send_mouse_flag(down, 0) {
@@ -1310,7 +1327,7 @@ fn click_with_pointer(
                 break;
             }
         }
-        if !send_mouse_flag(up, 0) && !send_mouse_flag(up, 0) {
+        if !crate::input_guard::release(||send_mouse_flag(up,0)) {
             pointer.relinquish();
             return input_failed(i * 2 + 1);
         }
@@ -1391,8 +1408,7 @@ pub fn drag_between(
         pointer.relinquish();
     }
     // ALWAYS release mouse button even on abort.
-    if !send_mouse_flag(MOUSEEVENTF_LEFTUP, 0)
-        && !send_mouse_flag(MOUSEEVENTF_LEFTUP, 0)
+    if !crate::input_guard::release(||send_mouse_flag(MOUSEEVENTF_LEFTUP,0))
     {
         pointer.relinquish();
         status_err.get_or_insert_with(|| "input_failed".into());
@@ -1414,6 +1430,14 @@ pub fn scroll_at(
     ks: &KillSwitch,
     cancel: Option<&AtomicBool>,
 ) -> Value {
+    checked_scroll(target_hwnd,rect,dy,x_norm,y_norm,ks,cancel,None)
+}
+
+#[cfg(windows)]
+pub(crate) fn checked_scroll(
+    target_hwnd:isize, rect:(i32,i32,i32,i32), dy:i32, x_norm:f64, y_norm:f64,
+    ks:&KillSwitch, cancel:Option<&AtomicBool>, validate:Option<&dyn Fn()->bool>
+)->Value{
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_WHEEL;
 
     if let Err(status) = wait_for_user_idle(ks, cancel, 6000) {
@@ -1425,11 +1449,25 @@ pub fn scroll_at(
     let mut pointer = Handoff::new(ks, cancel);
     let orig_pos = get_cursor_pos();
     let (tx, ty) = norm_to_screen_pixel(rect, x_norm, y_norm);
+    if validate.is_some() {
+        if let Err(status)=check_calm_guard(orig_pos,target_hwnd,ks){return crate::hitl::reject(&status)}
+        if !get_window_at_point(tx,ty).is_some_and(|w|w.hwnd==target_hwnd && w.bbox()==rect){
+            return crate::hitl::reject("target_changed")
+        }
+    }
     if let Err(reason) = pointer.jump(orig_pos, (tx, ty)) {
         return crate::hitl::reject(reason);
     }
     if let Err(status) = check_calm_guard((tx, ty), target_hwnd, ks) {
         return crate::receipt::action(json!({ "ok": false, "status": status }));
+    }
+    if let Some(check)=validate {
+        if !check() || cancel.is_some_and(|c|c.load(Ordering::Acquire))
+            || !get_window_at_point(tx,ty).is_some_and(|w| w.hwnd==target_hwnd && w.bbox()==rect)
+        {return crate::hitl::reject("target_changed")}
+        if let Err(status)=check_calm_guard((tx,ty),target_hwnd,ks){
+            return crate::hitl::reject(&status);
+        }
     }
     let delta = (-dy.clamp(-4000, 4000)) as u32;
     let sent = send_mouse_flag(MOUSEEVENTF_WHEEL, delta);
@@ -1507,7 +1545,7 @@ fn dispatch_keys(keys: &[u16], prior: usize) -> Result<(), Value> {
         return Err(cancelled_input(prior));
     };
     let busy = held(keys);
-    let result = crate::input_guard::chord(&events, busy, |slice| unsafe {
+    let result = crate::input_guard::guarded_chord(&events, busy, |slice| unsafe {
         SendInput(
             slice.len() as _,
             slice.as_ptr(),
@@ -1574,73 +1612,10 @@ fn vk_from_name(name: &str) -> Option<u16> {
 }
 
 
-/// Only standard, unmasked native EDITs in the authorised foreground window
-/// participate. Do not enumerate controls or return any of the field contents.
 #[cfg(windows)]
-fn edit_contains(hwnd: isize, expected: &str, gate: &ActionGate) -> Option<(isize, bool)> {
-    use windows_sys::Win32::UI::WindowsAndMessaging::*;
-    let win = get_window_info(Some(hwnd))?;
-    if !win.is_foreground
-        || win.process_name.is_empty()
-        || crate::uia_html::is_uia_forbidden_process(&win.process_name)
-        || gate
-            .is_privacy_blacklisted(&win.process_name, &win.title)
-            .is_some()
-    {
-        return None;
-    }
-    unsafe {
-        let mut gui: GUITHREADINFO = std::mem::zeroed();
-        gui.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
-        if GetGUIThreadInfo(0, &mut gui) == 0 || gui.hwndFocus.is_null() {
-            return None;
-        }
-        let focus = gui.hwndFocus;
-        let mut pid = 0;
-        GetWindowThreadProcessId(focus, &mut pid);
-        if pid != win.pid || GetAncestor(focus, GA_ROOT) as isize != hwnd {
-            return None;
-        }
-        let mut class = [0u16; 32];
-        let n = GetClassNameW(focus, class.as_mut_ptr(), class.len() as i32);
-        if !String::from_utf16_lossy(&class[..n.max(0) as usize]).eq_ignore_ascii_case("edit")
-            || GetWindowLongW(focus, GWL_STYLE) & ES_PASSWORD != 0
-        {
-            return None;
-        }
-        let query = |id, w, l| {
-            let mut result = 0;
-            (SendMessageTimeoutW(
-                focus,
-                id,
-                w,
-                l,
-                SMTO_ABORTIFHUNG | SMTO_BLOCK,
-                60,
-                &mut result,
-            ) != 0)
-                .then_some(result)
-        };
-        const EM_GETPASSWORDCHAR: u32 = 0x00d2;
-        if query(EM_GETPASSWORDCHAR, 0, 0)? != 0 {
-            return None;
-        }
-        let length = query(WM_GETTEXTLENGTH, 0, 0)?;
-        if length > 8192 {
-            return None;
-        }
-        let mut buf = vec![0u16; length + 1];
-        let read = query(WM_GETTEXT, buf.len(), buf.as_mut_ptr() as isize)?;
-        if read != length || GetForegroundWindow() as isize != hwnd {
-            return None;
-        }
-        let needle = expected.encode_utf16().collect::<Vec<_>>();
-        Some((
-            focus as isize,
-            buf[..read].windows(needle.len()).any(|w| w == needle),
-        ))
-    }
-}
+mod readback;
+#[cfg(windows)]
+mod session;
 
 #[cfg(windows)]
 pub fn type_checked(
@@ -1656,7 +1631,7 @@ pub fn type_checked(
     }
     let can_read = !enter && !text.is_empty() && text.chars().count() <= 500 && !ks.is_triggered();
     let before = if can_read {
-        edit_contains(hwnd, text, gate)
+        get_window_info(Some(hwnd)).and_then(|w|readback::prepare(&w,text,gate).map(|proof|(w,proof)))
     } else {
         None
     };
@@ -1664,13 +1639,9 @@ pub fn type_checked(
     // The receipt withholds the text even when local readback succeeds.
     r["value_redacted"] = json!(true);
     r["readback_verified"] = Value::Null;
-    if let Some((id, false)) = before {
-        if r["ok"] == true
-            && !ks.is_triggered()
-            && !cancel.is_some_and(|f| f.load(Ordering::Relaxed))
-        {
-            std::thread::sleep(std::time::Duration::from_millis(45));
-            r["readback_verified"] = json!(edit_contains(hwnd, text, gate) == Some((id, true)));
+    if let Some((w,proof))=before {
+        if r["ok"]==true && r["outcome_unknown"]!=true && r["review_required"]!=true {
+            proof.check(&w,gate,ks,cancel,&mut r);
         }
     }
     crate::receipt::action(r)
@@ -1784,13 +1755,12 @@ fn type_unicode_text_inner(
                     },
                 },
             ];
-            let written = SendInput(2, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32);
-            if written != 2 {
-                if written == 1 {
-                    // Release the inserted key-down without replaying the character.
-                    SendInput(1, &inputs[1], std::mem::size_of::<INPUT>() as i32);
-                }
-                return input_failed(sent * 2 + written as usize);
+            if let Err(e)=crate::input_guard::guarded_chord(&inputs,false,|slice|
+                SendInput(slice.len() as _,slice.as_ptr(),std::mem::size_of::<INPUT>() as i32) as usize){
+                let mut result=input_failed(sent*2+e.inserted);
+                result["release_pending"]=json!(e.pending);
+                result["outcome_unknown"]=json!(sent>0||e.inserted>0);
+                return result;
             }
         }
         mark_agent_input_now();
@@ -2569,19 +2539,51 @@ pub(crate) fn guarded_focus(
     navigation::native_only(hwnd,ks,cancel)
 }
 
-/// L1 fast-path for online `<canvas>` spreadsheets: focus -> optional `Ctrl+G` range (or `Ctrl+A`)
-/// -> `Ctrl+C` -> privacy-checked clipboard read + row/column summary + `duration_ms`.
+/// Both entries require explicit control for off-screen data. Resolve the
+/// backend before borrowing physical input. Never fall back from COM to keys.
 #[cfg(windows)]
 pub fn sheet_read_tsv(
-    hwnd: isize,
-    range: Option<&str>,
-    name_box: Option<(f64, f64)>,
+    args: &Value,
     gate: &ActionGate,
     ks: &KillSwitch,
     cancel: Option<&AtomicBool>,
+    writer: &crate::safety::DesktopWriterLock,
 ) -> Value {
-    let result = sheet_read_tsv_inner(hwnd, range, gate, ks, cancel, false, name_box, &mut Handoff::new(ks, cancel));
-    crate::receipt::finish("sheet_read_tsv", result)
+    let read = || {
+        if let Some(err) = gate.check_control_mode("sheet_read_tsv") { return err; }
+        let hwnd = args["hwnd"].as_i64().unwrap_or(0) as isize;
+        let range = args["range"].as_str();
+        if hwnd == 0 || args.get("range").is_some_and(|s| !s.is_string()) ||
+            range.is_some_and(|r| !r.trim().is_empty() && !is_valid_cell_ref(r.trim())) {
+            return json!({"ok":false,"status":"invalid_args"});
+        }
+        let name_box = match parse_name_box(args) {
+            Ok(coords) => coords,
+            Err(err) => return err,
+        };
+        let Some(w) = get_window_info(Some(hwnd)) else {
+            return json!({"ok":false,"status":"window_not_found"});
+        };
+        if excel::native(&w) {
+            return excel::read(&w, range, gate, ks, cancel);
+        }
+        #[cfg(windows)]
+        if let Err(code) = crate::continuity::clipboard() {
+            return crate::hitl::reject(code);
+        }
+        // Reapply the session guard before clipboard navigation. Native
+        // reads above have no physical side effects and never freeze a write.
+        if let Some(err) = crate::hitl::current().and_then(|t| t.before_clipboard_read(args)) {
+            return err;
+        }
+        let _guard = match writer.try_acquire("sheet_read_tsv") {
+            Ok(g) => g,
+            Err(_) => return json!({"ok":false,"status":"desktop_busy"}),
+        };
+        if !document_current(&w) {return json!({"ok":false,"status":"target_changed"});}
+        sheet_read_tsv_inner(hwnd,range,gate,ks,cancel,false,name_box,&mut Handoff::new(ks,cancel))
+    };
+    crate::receipt::finish("sheet_read_tsv",read())
 }
 
 #[cfg(windows)]
@@ -2743,6 +2745,7 @@ pub fn sheet_fill_cells(
     if result["ok"] == true {
         let plan = readback_plan(cells);
         let mut verified = 0;
+        let mut ranges=Vec::new();
         let mut reason = "unverified";
         for (range, expected) in &plan {
             if !target.as_ref().is_some_and(document_current) {
@@ -2762,10 +2765,12 @@ pub fn sheet_fill_cells(
                 if clip["ok"]==true&&clip["clipboard_changed"]==true&&clip["truncated"]==false{continue}
                 break;
             }
+            ranges.push(range);
             verified += if plan.len() == 1 { cells.len() } else { 1 };
         }
         let matched = verified == cells.len();
         result["verified_count"] = json!(verified);
+        result["verified_ranges"]=json!(ranges);
         result["readback_verified"] = json!(matched);
         result["verification"] = json!(if matched { "matched" } else { reason });
         result["duration_ms"] = json!(start.elapsed().as_millis() as u64);

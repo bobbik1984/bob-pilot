@@ -6,9 +6,11 @@
 
 ## 当前源码与正式版
 
-[下载 Windows x64 ZIP（含中文说明）](https://github.com/bobbik1984/bob-pilot/releases/download/p31/bob-pilot-0.3.3-windows-x64.zip) · [只下载 EXE](https://github.com/bobbik1984/bob-pilot/releases/download/p31/bob-pilot.exe) · [发布说明与文件校验](https://github.com/bobbik1984/bob-pilot/releases/tag/p31)
+[下载 Windows x64 ZIP（含中文说明）](https://github.com/bobbik1984/bob-pilot/releases/download/v0.4.0/bob-pilot-0.4.0-windows-x64.zip) · [只下载 EXE](https://github.com/bobbik1984/bob-pilot/releases/download/v0.4.0/bob-pilot.exe) · [发布说明与文件校验](https://github.com/bobbik1984/bob-pilot/releases/tag/v0.4.0)
 
-当前正式版 **[P31 · 0.3.3](docs/evidence/2026-12-24-p31.md#release-033)**。Windows x64 只需双击 `bob-pilot.exe`。首次运行自动生成基础模型目录，引导选择服务商、模型和自己的 API Key。选「稍后设置」后可以直接进入桌宠，整个小球缓慢明暗变化时，点小球即可继续设置。升级时从小球菜单正常退出旧桌宠，替换 EXE 后启动，沿用原配置。
+当前正式版 **[0.4.0（基于 RC6b）](docs/CHANGELOG.md#release-040)**。Windows x64 只需双击 `bob-pilot.exe`。首次运行自动生成基础模型目录，引导选择服务商、模型和自己的 API Key。选「稍后设置」后可以直接进入桌宠，整个小球缓慢明暗变化时，点小球即可继续设置。升级时从小球菜单正常退出旧桌宠，替换 EXE 后启动，沿用原配置。
+
+0.4.0 支持[长任务接续](docs/CHANGELOG.md#release-040)。开始时输入 `/track 任务内容`，重开后用 `/recover` 查询，再用 `/recover 编号 当前目标` 选择任务。断点默认保存两小时，主动停止会清除断点。
 
 桌宠用「思考中」「查看中」「分析中」「执行中」提示进度。任务结束后，鼠标移回小球，输入框与上一轮保存的回答一起展开，重启后也能回看。点卡片左右两侧的「较早」「较新」切换问答，点底部页码打开目录。
 

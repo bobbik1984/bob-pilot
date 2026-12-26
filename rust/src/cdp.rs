@@ -541,7 +541,7 @@ fn new_blank_target(port: u16) -> Option<String> {
 }
 
 // Evaluate on the bound target only. Secret controls never enter the value branch.
-// Fingerprints stay in process and never become part of a page/tool response.
+// Only opt-in, locally sealed continuation records retain fingerprints. No tool returns them.
 const HANDOFF_JS: &str = r#"(()=>{
  const visible=e=>e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden';
  const digest=s=>{let a=2166136261,b=5381;for(const c of s){a=Math.imul(a^c.codePointAt(0),16777619);b=Math.imul(b,33)^c.codePointAt(0)}return (a>>>0)+'-'+(b>>>0)};
@@ -567,7 +567,8 @@ const HANDOFF_JS: &str = r#"(()=>{
     keys['b'+(i+1)]=k;
     fields.push([k,digest(e.type==='checkbox'||e.type==='radio'?String(e.checked):e.value)]);
  }
- return {blocked:blocked||sensitive,sensitive,login,fields,keys,origin:digest(location.origin),page:digest(location.href)};
+ const controls=digest(JSON.stringify(nodes.map(e=>[e.tagName,e.type,e.id,e.name,e.getAttribute('role'),e.form?.id,e.getAttribute('aria-label'),e.matches('button,a,[role=button]')?e.innerText:''])));
+ return {controls,blocked:blocked||sensitive,sensitive,login,fields,keys,origin:digest(location.origin),page:digest(location.href)};
 })()"#;
 
 fn read_frame(client: &mut CdpWsClient) -> Option<(crate::hitl::Frame, Value)> {
@@ -579,6 +580,8 @@ fn read_frame(client: &mut CdpWsClient) -> Option<(crate::hitl::Frame, Value)> {
         login: data["login"].as_bool()?,
         origin: hash(data["origin"].as_str()?),
         page: hash(data["page"].as_str()?),
+        #[cfg(windows)]
+        controls: hash(data["controls"].as_str()?),
         ..Default::default()
     };
     for pair in data["fields"].as_array()? {
@@ -645,6 +648,10 @@ fn watch_page(
     let Some((frame, keys)) = read_frame(client) else {
         return Some(reject("anchor_unavailable"));
     };
+    #[cfg(windows)]
+    if let Err(code) = crate::continuity::frame(port,id,&frame,false,write.and_then(|(bid,_)|keys[bid].as_str())) {
+        return Some(reject(code));
+    }
     task.watch(surface.clone(), &frame);
     if frame.blocked {
         return Some(reject("WAITING_FOR_HUMAN"));
@@ -763,6 +770,8 @@ fn navigate_new_tab(clean_url: String, port: u16) -> Value {
     }))
 }
 
+mod review;
+pub(crate) use review::Plan as ReviewCheckpoint;
 /// One observation per stdio connection or independent HUD turn. Keep the actual
 /// tab socket and remote node references. Never look up b1 in the current tab.
 #[derive(Default)]
@@ -770,14 +779,83 @@ pub struct ObservedPage(
     Option<BoundView>,
     pub(crate) crate::traversal::Scan,
     std::collections::HashSet<u64>,
+    Option<(String,String)>,
+    // Invalid list observation: retain a read-only identity, never a socket
+    // or node. It cannot authorize an action.
+    Option<(u16,String,String)>,
+    // Read-only obligations keyed by port, target and original document.
+    std::collections::HashMap<(u16,String,String),FieldBook>,
+    Option<review::Plan>,
 );
 
+#[derive(Default)]
+struct FieldBook(std::collections::HashMap<String,u64>);
+impl FieldBook {
+    fn remember(&mut self,id:&str,keys:&Value,f:&crate::hitl::Frame)->bool{
+        let Some(k)=keys[id].as_str() else{return false};
+        if f.blocked || f.sensitive || self.0.len()>=60 ||
+            keys.as_object().is_none_or(|m|m.values().filter(|v|*v==k).count()!=1){return false}
+        let Some(hash)=f.fields.get(k) else{return false};
+        self.0.insert(k.to_owned(),*hash);
+        true
+    }
+    fn intact(&self,f:&crate::hitl::Frame)->bool{
+        !self.0.is_empty() && !f.blocked && !f.sensitive &&
+            self.0.iter().all(|(k,v)|f.fields.get(k)==Some(v))
+    }
+}
+#[test]
+fn rc4_field_book_requires_unique_and_unchanged_edits(){
+    let mut b=FieldBook::default();
+    let mut f=crate::hitl::Frame::default();
+    f.fields.insert("a".into(),17);
+    assert!(!b.remember("b1",&json!({"b1":"a","b2":"a"}),&f));
+    assert!(b.remember("b1",&json!({"b1":"a"}),&f));
+    f.fields.insert("untouched".into(),9);
+    assert!(b.intact(&f));
+    f.fields.insert("a".into(),18);
+    assert!(!b.intact(&f));
+    f.fields.clear();
+    assert!(!b.intact(&f));
+}
+
 struct BoundView {
+    list: review::List,
     client: CdpWsClient,
     object: String,
     target: String,
     port: u16,
     url: String,
+    pending_click: Option<u64>,
+}
+
+// Preserve the exact rendered units. Never accept text provided separately
+// by a row extractor, a partial UTF-16 code point, or an overlapping range.
+fn attach_rendered_rows(view:&mut Value) {
+    let Some(spans)=view.as_object_mut().and_then(|m|m.remove("rendered_spans_utf16")) else{return};
+    if view["value_redacted"]==true {return}
+    let Some(snippet)=view["text_snippet"].as_str() else{return};
+    let text=snippet.encode_utf16().take(2500).collect::<Vec<_>>();
+    let mut end=0;
+    let mut rows=Vec::new();
+    for span in spans.as_array().into_iter().flatten().take(32){
+        let (Some(l),Some(r))=(span[0].as_u64(),span[1].as_u64()) else{return};
+        if l<end || r<=l || r>text.len() as u64{return}
+        let Ok(s)=String::from_utf16(&text[l as usize..r as usize]) else{return};
+        end=r;
+        if s.len()<=320 && s.bytes().any(|b|b.is_ascii_digit()){rows.push(s)}
+    }
+    if !rows.is_empty(){view["rendered_rows"]=json!(rows);}
+}
+
+#[test]
+fn rc4_rows_are_bounded_by_rendered_utf16_and_redaction(){
+    for (spans,hidden,valid) in [(json!([[0,4]]),false,true),(json!([[0,4]]),true,false),
+        (json!([[1,4]]),false,false),(json!([[0,4],[2,4]]),false,false),(json!([[0,5]]),false,false)]{
+        let mut v=json!({"text_snippet":"😀Q2","value_redacted":hidden,"rendered_spans_utf16":spans});
+        attach_rendered_rows(&mut v);
+        assert_eq!(v["rendered_rows"]==json!(["😀Q2"]),valid);
+    }
 }
 
 fn mask_values(view: &mut Value, resumed: bool) {
@@ -809,19 +887,109 @@ fn masked_field_is_not_evidence_of_empty_input() {
     assert_eq!(v["value_redacted"], true);
 }
 
+#[test]
+fn rc2_invalid_scan_has_no_actionable_nodes(){
+    let mut page=ObservedPage::default();
+    page.4=Some((123,"tab".into(),"view".into()));
+    assert!(page.0.is_none());
+    let r=page.act(std::path::Path::new("."),123,&ActionGate::new(),None,"b1",None);
+    assert_eq!(r["stage"],"before_dispatch");
+    assert_eq!(r["dispatch_count"],0);
+    assert_eq!(r["target_id"],"tab");
+    assert!(page.missing_controls(124)["target_id"].is_null());
+    assert!(page.pin_view(page.binding()));
+    assert!(!page.pin_view(Some(("other".into(),"view".into()))));
+    page.clear();
+    assert!(page.binding().is_none());
+    assert!(page.missing_controls(123)["dispatch_count"].is_null());
+}
+
 fn need_snapshot() -> Value {
     crate::receipt::action(json!({"ok":false,"status":"target_changed",
         "hint":"Observe the intended tab again before acting."}))
 }
 
+fn before_dispatch(target:&str) -> Value {
+    let mut gap=need_snapshot();
+    gap["stage"]=json!("before_dispatch");
+    gap["dispatch_count"]=json!(0);
+    gap["target_id"]=json!(target);
+    gap
+}
+
 impl ObservedPage {
+    // Only native code can narrow a task to an existing tab and URL.
+    pub(crate) fn binding(&self) -> Option<(String,String)> {
+        self.0.as_ref().map(|b|(b.target.clone(),b.url.clone()))
+            .or_else(||self.4.as_ref().map(|(_,target,url)|(target.clone(),url.clone())))
+    }
+
+    pub(crate) fn pin_view(&mut self, view: Option<(String,String)>) -> bool {
+        let Some(pair)=view else {return false};
+        if let Some(pin)=&self.3 {return &pair==pin}
+        self.3=Some(pair);
+        true
+    }
+
     pub fn clear(&mut self) {
         self.0 = None;
+        self.4 = None;
+    }
+
+    fn invalidate_scan(&mut self,view:&mut Value) {
+        self.4=self.0.take().map(|v|(v.port,v.target,v.url));
+        view["elements"]=json!([]);
+        view["controls_valid"]=json!(false);
+        view["next_action"]=json!("List identity unresolved. All controls invalid. If you need visible controls, take a new snapshot of this tab WITHOUT scan. Do not infer list completeness.");
+    }
+
+    fn missing_controls(&self,port:u16)->Value {
+        if let Some((p,id,_))=&self.4 {
+            if *p==port {return before_dispatch(id)}
+        }
+        need_snapshot()
     }
 
     pub fn observe(&mut self, port: u16, gate: &ActionGate, args: &Value) -> Value {
         use crate::hitl::hash;
+        if self.reviewing() && (args.get("scan").is_some() || self.0.as_ref().is_some_and(|b| b.port!=port)){
+            return crate::hitl::reject("outside_review")
+        }
+        let prior=self.0.take();
         let mut view = self.snapshot(port, gate);
+        if let (Some(mut old),Some(now))=(prior,self.0.as_ref()) {
+            if let Some(id)=old.pending_click.filter(|_| old.port==now.port && old.target==now.target && old.url==now.url){
+                // Check the old live node in its original document, not just
+                // text from a tab which happens to have the same URL.
+                if let Ok(v)=old.client.send_command("Runtime.callFunctionOn",json!({
+                    "objectId":old.object,
+                    "functionDeclaration":"function(){return location.href===this.view.url && document.title===this.view.title ? this.verifyOutput?.() : null}",
+                    "returnByValue":true
+                })){
+                    let proof=&v["result"]["value"];
+                    if proof["output"].as_str().is_some_and(|s|!s.is_empty() && view["text_snippet"].as_str().is_some_and(|text|text.contains(s))) {
+                        view["observed_effect"]=json!({"action_ref":id,"kind":proof["kind"],"scope":"local_view_only","output":proof["output"],
+                            "unchanged_visible_fields":proof["unchanged_visible_fields"].as_u64().filter(|n|*n<=60)});
+                        if proof["kind"]=="graphic" && proof["geometry"].is_object() {
+                            view["observed_effect"]["geometry"]=proof["geometry"].clone();
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(now)=self.0.as_mut() {
+            let mut edits=self.5.iter().filter(|((p,id,_),_)|*p==port && id==&now.target);
+            if let Some(((_,_,url),book))=edits.next() {
+                let same=edits.next().is_none() && url==&now.url &&
+                    read_frame(&mut now.client).is_some_and(|(frame,_)|book.intact(&frame));
+                view["field_continuity"]=json!({"verified":same,"edited_fields":book.0.len()});
+                if !same {
+                    if let Some(m)=view.as_object_mut(){m.remove("observed_effect");}
+                    view["next_action"]=json!("An edited field changed or could not be rechecked. Do not rewrite or submit. Report the gap.");
+                }
+            }
+        }
+        self.after_observation(&mut view);
         let Some(mode) = args["scan"].as_str() else {
             return view;
         };
@@ -837,7 +1005,7 @@ impl ObservedPage {
             .map(|mut d| d["result"]["value"].take())
             .unwrap_or_default();
         let Some(items) = v["rows"].as_array() else {
-            self.clear();
+            self.invalidate_scan(&mut view);
             self.1 = Default::default();
             let reason = match v["reason"].as_str() {
                 Some("loading") => "loading",
@@ -873,7 +1041,7 @@ impl ObservedPage {
             view["scan"]["reason"].as_str(),
             Some("ambiguous_identity" | "rescan_required")
         ) {
-            self.clear()
+            self.invalidate_scan(&mut view)
         }
         view
     }
@@ -884,15 +1052,13 @@ impl ObservedPage {
         {
             return crate::receipt::action(err);
         }
-        if !self.1.active() || self.1.summary["can_advance"] != true {
-            return need_snapshot();
+        let Some(bound)=self.0.as_ref().filter(|b| b.port==port) else {return self.missing_controls(port)};
+        if !self.1.active() || self.1.summary["can_advance"] != true || target!=Some(bound.target.as_str()) {
+            let mut v=before_dispatch(&bound.target);
+            v["hint"]=json!("No list scroll occurred. Check the original view. A visible control and a scrollable collection are different targets.");
+            return v;
         }
-        let Some(mut b) = self.0.take() else {
-            return need_snapshot();
-        };
-        if b.port != port || target != Some(b.target.as_str()) {
-            return need_snapshot();
-        }
+        let Some(mut b) = self.0.take() else {return need_snapshot()};
         if let Some(v) = watch_page(&mut b.client, port, &b.target, None) {
             return v;
         }
@@ -903,7 +1069,7 @@ impl ObservedPage {
             Ok(mut v) if v["result"]["value"].is_object() => {
                 crate::receipt::action(v["result"]["value"].take())
             }
-            _ => need_snapshot(),
+            _ => crate::receipt::action(json!({"ok":false,"status":"cdp_eval_error","outcome_unknown":true})),
         }
     }
     fn snapshot(&mut self, port: u16, gate: &ActionGate) -> Value {
@@ -918,6 +1084,10 @@ impl ObservedPage {
         let Some(id) = target["id"].as_str().filter(|id| !id.is_empty()) else {
             return need_snapshot();
         };
+        if !self.review_target(port,id,target["url"].as_str().unwrap_or("")) {return need_snapshot()}
+        if self.3.as_ref().is_some_and(|(want,url)|want!=id || target["url"]!=*url) {
+            return need_snapshot();
+        }
         if !parse_loopback_ws_url(&ws)
             .is_ok_and(|(_, p, path)| p == port && path == format!("/devtools/page/{id}"))
         {
@@ -933,23 +1103,58 @@ impl ObservedPage {
         // the document or return the remote object ID to an MCP caller.
         let snapshot = r#"(() => {
             const nodes=[], items=[];
+            let controlsLimited=false;
+            const reviewable=e=>{
+                if(!e.matches('button,[role=button]')||e.closest('a,form,[contenteditable=true]')||e.form||e.disabled||
+                   e.getAttribute('aria-disabled')==='true'||e.hasAttribute('formaction')||e.hasAttribute('popovertarget')||
+                   e.querySelector('input,textarea,select,button,a,[role=button],[role=link]'))return false;
+                const rect=e.getBoundingClientRect();
+                if(rect.left<0||rect.top<0||rect.right>innerWidth||rect.bottom>innerHeight||
+                   !e.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2))||
+                   e.closest('[inert],[aria-hidden="true"],[aria-disabled="true"]')||
+                   getComputedStyle(e).opacity==='0')return false;
+                const s=(e.innerText||e.getAttribute('aria-label')||'').replace(/\s+/g,' ').trim();
+                const hints=[s,e.getAttribute('aria-label'),e.title].join(' ');
+                const unread=e.getAttribute('data-unread');
+                return !!s && s.length<=80 && (/未读|\bunread\b/i.test(s) || /^(true|[1-9]\d*)$/.test(unread)) &&
+                    !/已读|无未读|(?:^|\D)0\s*(?:条|个)?\s*未读|\b(?:no|0)\s+unread\b/i.test(s) &&
+                    !/回复|发送|删除|批准|审批|同意|拒绝|提交|支付|下载|转发|全部标|标为|标记|清空|移除|注销|购买|reply|send|delete|approve|reject|submit|pay|download|forward|mark\b|clear|remove|sign out|buy/i.test(hints);
+            };
             const rowId=e=>{const r=e.closest('[role=listitem],[role=option],[role=row],li,tr');return r?.dataset.id||r?.dataset.key||r?.id||''};
-            const identity=e=>[rowId(e),e.tagName,e.id,e.type,e.name,e.href,e.placeholder,e.getAttribute('aria-label'),
+            const identity=e=>[rowId(e),e.dataset.id,e.dataset.key,e.tagName,e.id,e.type,e.name,e.href,e.placeholder,e.getAttribute('aria-label'),
                 e.getAttribute('role'),e.matches('button,a,[role=button],[role=link]')?e.innerText:''].join('\n');
             for(const el of document.querySelectorAll('a,button,input,textarea,select,[role="button"],[role="link"]')){
-                if(items.length>=60)break;
+                if(items.length>=60){controlsLimited=true;break;}
                 const r=el.getBoundingClientRect();
                 if(!r.width || !r.height || getComputedStyle(el).visibility!=='visible')continue;
                 const id='b'+(items.length+1);
                 const secret=el.type==='password'||/password|passwd|passcode|otp|captcha|验证码|密码|校验码|cvv|card|pin|one-time-code/i.test([el.id,el.name,el.autocomplete].join(' '));
                 const text=secret?'':(el.innerText||el.value||el.getAttribute('aria-label')||el.placeholder||'').replace(/\s+/g,' ').trim();
-                items.push({id,value_redacted:secret,tag:el.tagName.toLowerCase(),type:(el.getAttribute('type')||'').toLowerCase(),
+                items.push({id,...(!secret&&reviewable(el)?{review_candidate:true,review_key:JSON.stringify([rowId(el),el.dataset.id,el.dataset.key,el.id,el.getAttribute("aria-label")])}:{}),value_redacted:secret,tag:el.tagName.toLowerCase(),type:(el.getAttribute('type')||'').toLowerCase(),
                     text:text.slice(0,80),href:el.tagName==='A'?(el.href||'').slice(0,140):''});
                 nodes.push({el,key:identity(el),submit:el.type==='submit'&&!!el.form});
             }
-            const view={url:location.href,title:document.title,elements:items,
-                text_snippet:(document.body?.innerText||'').replace(/\s+/g,' ').trim().slice(0,2500)};
-            return {nodes,identity,view};
+            const rendered=(document.body?.innerText||'').replace(/\s+/g,' ').trim();
+            // Preserve rendered row boundaries without hidden cells, form values
+            // or a wider observation. Do not derive any business predicates.
+            const rows=[];
+            let cursor=0, count=0;
+            for(const n of document.querySelectorAll('tr,li,[role=row],[role=listitem],p')){
+                if(++count>128 || rows.length>=32)break;
+                if(!n.getClientRects().length || getComputedStyle(n).visibility!=='visible' ||
+                   n.querySelector('input,textarea,select,[contenteditable],tr,li,[role=row],[role=listitem],p'))continue;
+                const s=n.innerText.replace(/\s+/g,' ').trim();
+                const start=rendered.indexOf(s,cursor);
+                if(!s||start<0||start+s.length>2500)continue;
+                rows.push([start,start+s.length]);
+                cursor=start+s.length;
+            }
+            const view={url:location.href,title:document.title,elements:items,review_document:performance.timeOrigin,
+                text_snippet:rendered.slice(0,2500),text_truncated:rendered.length>2500,
+                controls_limited:controlsLimited,child_frames:window.frames.length,
+                text_scope:'rendered_document_only'};
+            if(rows.length)view.rendered_spans_utf16=rows;
+            return {nodes,identity,view,reviewable};
         })()"#;
         let result = client.send_command(
             "Runtime.evaluate",
@@ -982,23 +1187,30 @@ impl ObservedPage {
         }
         let resumed = crate::hitl::current()
             .is_some_and(|t| t.checked(&crate::hitl::Surface::Web(port, id.to_owned())));
+        if self.3.as_ref().is_some_and(|(_,want)|url!=*want) {return need_snapshot()}
+        #[cfg(windows)]
+        let resumed = resumed || crate::continuity::recovering();
         mask_values(&mut view, resumed);
+        attach_rendered_rows(&mut view);
         view["ok"] = json!(true);
         view["status"] = json!("ok");
         view["background"] = json!(true);
         view["target_id"] = json!(id);
         self.0 = Some(BoundView {
+            list:review::List::from_view(port,&mut view),
             client,
             object,
             target: id.to_owned(),
+            pending_click:None,
             port,
             url,
         });
         view
     }
 
-    pub fn act(
+    fn dispatch(
         &mut self,
+        root: &std::path::Path,
         port: u16,
         gate: &ActionGate,
         target: Option<&str>,
@@ -1012,10 +1224,12 @@ impl ObservedPage {
             );
         }
         let Some(bound) = self.0.as_mut() else {
-            return need_snapshot();
+            return self.missing_controls(port);
         };
-        if port != bound.port || target.is_some_and(|id| id != bound.target) {
-            return need_snapshot();
+        if port != bound.port { return need_snapshot(); }
+        if target.is_some_and(|id| id != bound.target) {
+            // The caller named another tab. Only the previous observed tab can be rechecked.
+            return before_dispatch(&bound.target);
         }
         let Ok(meta) = bound
             .client
@@ -1054,7 +1268,7 @@ impl ObservedPage {
         // A transport loss can happen after a form accepted the request.
         // Reserve a native submit/Enter before dispatch, never after its reply.
         let probe=bound.client.send_command("Runtime.callFunctionOn", json!({
-            "objectId":bound.object,"functionDeclaration":"function(id){const n=this.nodes[Number(id.slice(1))-1];if(!n)return null;const f=n.el.form;return [n.submit,n.key,f?[f.id,f.name,f.action,Array.from(document.forms).indexOf(f)].join('|'):null]}",
+            "objectId":bound.object,"functionDeclaration":"function(id){const n=this.nodes[Number(id.slice(1))-1];if(!n)return null;const f=n.el.form;return [n.submit,n.key,f?[f.id,f.name,f.action.split(/[?#]/)[0],f.id||f.name?'':Array.from(document.forms).indexOf(f)].join('|'):null, !f && n.el.id && n.el.matches('button,input,textarea') && document.querySelectorAll('#'+CSS.escape(n.el.id)).length===1?n.el.id:null]}",
             "arguments":[{"value":bid}],"returnByValue":true
         }));
         let Some(signature) = probe
@@ -1062,7 +1276,7 @@ impl ObservedPage {
             .map(|mut p| p["result"]["value"].take())
             .filter(Value::is_array)
         else {
-            return need_snapshot();
+            return before_dispatch(&bound.target);
         };
         let submit = input.map_or(signature[0] == true, |(_, enter)| enter);
         // Enter and a native submit button on the same form are one destination,
@@ -1079,20 +1293,35 @@ impl ObservedPage {
         {
             return crate::hitl::reject("replay_blocked");
         }
+        #[cfg(windows)]
+        if let Err(code) = crate::continuity::control(signature.get(3).and_then(Value::as_str),submit,input.is_some()) {
+            return crate::hitl::reject(code);
+        }
+        // Persistent scope excludes the transient socket, tab and query.
+        let effect_key=web_effect_key(&bound.url,identity,submit);
+        let route=match crate::effects::Attempt::web_route(root,&bound.url){
+            Ok(a)=>a,Err(v)=>return v
+        };
+        let effect=match crate::effects::Attempt::web(root,effect_key){
+            Ok(a)=>a,Err(mut v)=>{route.finish(&mut v);return v}
+        };
         if submit {
             self.2.insert(key);
         }
-        let action = r#"async function(id,title,input){
+        bound.pending_click=None;
+        let action = r#"async function(id,title,input,review){
+            this.verifyOutput=null;
+            this.readControl=null;
             const node=this.nodes[Number(id.slice(1))-1];
             if(!node)return {ok:false,status:'element_not_found'};
             const el=node.el;
             const current=()=>location.href===this.view.url && document.title===title &&
                 el.ownerDocument===document && el.isConnected && this.identity(el)===node.key &&
                 el.getClientRects().length>0 && getComputedStyle(el).visibility==='visible';
-            if(!current())return {ok:false,status:'target_changed'};
+            if(!current())return {ok:false,status:'target_changed',stage:'before_dispatch'};
             const visible=[...document.querySelectorAll('a,button,input,textarea,select,[role="button"],[role="link"]')]
                 .filter(e=>e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden');
-            if(visible[Number(id.slice(1))-1]!==el)return {ok:false,status:'target_changed'};
+            if(visible[Number(id.slice(1))-1]!==el)return {ok:false,status:'target_changed',stage:'before_dispatch'};
             if(el.disabled||el.getAttribute('aria-disabled')==='true')return {ok:false,status:'denied'};
             if(/password|passwd|passcode|otp|captcha|验证码|密码|校验码|cvv|card|pin|one-time-code|file|hidden/i.test([el.type,el.id,el.name,el.autocomplete].join(' ')))
                 return {ok:false,status:'denied_sensitive_input'};
@@ -1100,6 +1329,7 @@ impl ObservedPage {
                 if(!['INPUT','TEXTAREA'].includes(el.tagName)||el.readOnly||
                    !['text','textarea','search','email','url','tel'].includes(el.type)) return {ok:false,status:'denied'};
                 const [val,enter]=input;
+                const was=el.value;
                 const proto=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;
                 Object.getOwnPropertyDescriptor(proto,'value').set.call(el,val);
                 for (const type of ['input','change'])el.dispatchEvent(new Event(type,{bubbles:true}));
@@ -1107,27 +1337,42 @@ impl ObservedPage {
                     for(const type of ['keydown','keyup'])el.dispatchEvent(new KeyboardEvent(type,{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true}));
                 }
                 await new Promise(resolve=>setTimeout(resolve,60));
-                return {ok:true,value_redacted:true,readback_verified:!enter&&current()&&el.value===val,status:'ok',element_id:id,
+                if(!enter&&was!==val) this.readControl=()=>current()&&el.value===val;
+                return {ok:true,value_redacted:true,readback_verified:this.readControl?.()===true,status:'ok',element_id:id,
                     char_count:val.length,press_enter:enter,background:true};
             }
             const label=(el.innerText||el.getAttribute('aria-label')||el.title||(['button','submit'].includes(el.type)&&el.value)||'').replace(/\s+/g,' ').trim();
             const risk=[label,el.getAttribute('aria-label'),el.title,el.type==='submit'?el.value:''].join(' ');
             if(/支付|付款|提交订单|确认支付|删除|发送|send|delete|pay|checkout/i.test(risk))
                 return {ok:false,status:'requires_human_confirm'};
-            el.scrollIntoView({block:'center',inline:'nearest'});
+            // Reading only permits a visible row. Never scroll a moved target back under the pointer.
+            if(!review) el.scrollIntoView({block:'center',inline:'nearest'});
             if(!current())return {ok:false,status:'target_changed'};
+            if(review && (!this.reviewable(el) || this.view.elements[Number(id.slice(1))-1]?.review_candidate!==true ||
+                this.view.title!==document.title || performance.timeOrigin!==this.view.review_document ||
+                [...document.querySelectorAll('button,[role=button]')].filter(e=>this.reviewable(e) &&
+                  (e.innerText||e.getAttribute('aria-label')||'').replace(/\s+/g,' ').trim()===label).length!==1))
+                return {ok:false,status:'target_changed',stage:'before_dispatch'};
             const state=()=>[el.checked,el.getAttribute('aria-checked'),el.getAttribute('aria-pressed'),el.getAttribute('aria-expanded')].join('|');
             const before=state();
-            el.click();
-            return {ok:true,readback_verified:el.isConnected&&before!==state(),status:'ok',clicked_id:id,text:label.slice(0,80),background:true};
-        }"#;
+            (CLICK_OBSERVER)(el,this);
+            const after=state();
+            // Expanding a row proves the toggle, not the requested body.
+            // Keep its action_ref and require an independent text readback.
+            if(!review && after!==before) this.readControl=()=>current()&&state()===after;
+            return {ok:true,readback_verified:this.readControl?.()===true,status:'ok',clicked_id:id,text:label.slice(0,80),background:true};
+        }"#.replace("CLICK_OBSERVER",include_str!("cdp_effect.js"));
         let result=bound.client.send_command("Runtime.callFunctionOn",json!({
             "objectId":bound.object,"functionDeclaration":action,"returnByValue":true,"awaitPromise":true,
-            "arguments":[{"value":bid},{"value":meta["title"]},{"value":input}]
+            "arguments":[{"value":bid},{"value":meta["title"]},{"value":input},{"value":self.6.is_some()}]
         }));
-        match result {
-            Ok(mut v) if v["result"]["value"].is_object() => {
+        let mut receipt=match result {
+            Ok(mut v) if v["result"]["value"]["ok"].is_boolean() => {
                 let mut value = v["result"]["value"].take();
+                if value["ok"]==true {value["dispatch_count"]=json!(1);}
+                else if value["status"]!="target_changed" || value["stage"]=="before_dispatch" {
+                    value["dispatch_count"]=json!(0);
+                }
                 if value["ok"] == false {
                     self.2.remove(&key);
                 }
@@ -1135,10 +1380,41 @@ impl ObservedPage {
                     value["submission_verified"] = json!(false);
                     value["next"] = json!("check_result_only");
                 }
+                // New protocol exchange against the original remote object.
+                // Losing it never permits another dispatch or a new selector.
+                if value["ok"]==true && value["readback_verified"]==true {
+                    std::thread::sleep(std::time::Duration::from_millis(80));
+                    let mut confirmed=!submit;
+                    if confirmed && input.is_some() {
+                        // Capture fingerprints BETWEEN the exact reads, not
+                        // from the next page or an unrelated later form.
+                        confirmed=read_frame(&mut bound.client).is_some_and(|(frame,keys)|
+                            self.5.entry((port,bound.target.clone(),bound.url.clone())).or_default()
+                                .remember(bid,&keys,&frame));
+                    }
+                    confirmed=confirmed && bound.client.send_command("Runtime.callFunctionOn",json!({
+                        "objectId":bound.object,"returnByValue":true,
+                        "functionDeclaration":"function(){const read=this.readControl;this.readControl=null;return read?.()===true}"
+                    })).is_ok_and(|r|r["result"]["value"]==true);
+                    value["readback_verified"]=json!(confirmed);
+                    if confirmed {
+                        value["control_proof"]=json!({"channel":"dom","samples":2,
+                            "scope":if input.is_some(){"field_only"}else{"control_state_only"}});
+                    }
+                }
                 value["target_id"] = json!(bound.target);
+                if value["ok"]==true && !submit && input.is_none() && value["readback_verified"]!=true {
+                    static NEXT:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(1);
+                    let id=NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+                    bound.pending_click=Some(id);
+                    value["action_ref"]=json!(id);
+                    value["next"]=json!("observe_same_view_before_another_action");
+                }
                 if value["ok"] == true {
                     if let Some(task) = crate::hitl::current() {
                         if let Some((f, _)) = read_frame(&mut bound.client) {
+                            #[cfg(windows)]
+                            let _ = crate::continuity::frame(port,&bound.target,&f,true,None);
                             task.watch(crate::hitl::Surface::Web(port, bound.target.clone()), &f);
                             if f.blocked {
                                 value["handoff"] = json!("WAITING_FOR_HUMAN");
@@ -1151,13 +1427,6 @@ impl ObservedPage {
                 }
                 crate::receipt::action(value)
             }
-            Err(e)
-                if e.starts_with("CDP error:")
-                    && (e.contains("context") || e.contains("object")) =>
-            {
-                self.clear();
-                need_snapshot()
-            }
             _ => {
                 // The connection may have dropped after dispatch. Never silently retry.
                 self.2.insert(key);
@@ -1166,15 +1435,32 @@ impl ObservedPage {
                     json!({"ok":false,"status":"cdp_eval_error","outcome_unknown":true}),
                 )
             }
+        };
+        // Native submit/Enter already share a persistent per-form key.
+        // Recipes cannot submit. Keep unrelated controls available on a lost reply.
+        if !submit && receipt["outcome_unknown"]==true {
+            // Keep a single review marker across alternate channels.
+            effect.finish(&mut json!({"ok":true}));
+            route.finish(&mut receipt);
+        }else{
+            let mut route_receipt=json!({"ok":true});
+            route.finish(&mut route_receipt);
+            if route_receipt["review_required"]==true{receipt["review_required"]=json!(true);}
+            effect.finish(&mut receipt);
         }
+        receipt
     }
+}
+
+fn web_effect_key(url:&str,identity:Option<&str>,submit:bool)->u64{
+    crate::hitl::hash((url.split(['?','#']).next(),identity,submit))
 }
 
 #[test]
 fn unbound_actions_do_not_retarget_an_unrelated_tab() {
     let mut page = ObservedPage::default();
     for input in [None, Some(("sample", false))] {
-        let v = page.act(DEFAULT_CDP_PORT, &ActionGate::new(), None, "b1", input);
+        let v = page.act(std::path::Path::new("."),DEFAULT_CDP_PORT, &ActionGate::new(), None, "b1", input);
         assert_eq!(v["execution_status"], "not_executed");
         assert_eq!(v["status"], "target_changed");
     }

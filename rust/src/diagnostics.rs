@@ -29,6 +29,7 @@ fn code(s: &str) -> &str {
         | "unread_plan_missing"
         | "review_limit_reached"
         | "retry_read"
+        | "session_locked"
         | "human_takeover"
         | "paused_user_busy"
         | "target_changed"

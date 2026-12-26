@@ -11,12 +11,21 @@ mod message;
 mod standby;
 mod cdp;
 mod checkpoint;
+#[cfg(windows)]
+mod continuity;
 mod console;
 mod frames;
 mod hitl;
 mod guidance;
 mod hud;
 mod input_guard;
+#[cfg(windows)]
+mod input_desktop;
+mod observation;
+#[cfg(windows)]
+mod local_seal;
+mod dispatch;
+mod effects;
 mod ipc;
 mod mcp;
 mod model_catalog;
@@ -144,6 +153,11 @@ fn main() {
             let report=brain::account_models(&state_root,&args[1]);
             println!("{report}");
             if report["ok"] != true { std::process::exit(2); }
+            Ok(())
+        }
+        #[cfg(windows)]
+        "review" if args.len()==1 => {
+            effects::review(&state_root,state::load_prefs(&state_root).lang.starts_with("en"));
             Ok(())
         }
         "doctor" => {
@@ -381,18 +395,40 @@ fn main() {
         }
         "ask" => {
             win32_desktop::ensure_dpi_aware();
-            let prompt = args[1..].join(" ");
+            let (transport,start): (Box<dyn brain::ChatTransport>,usize) = if args.get(1).is_some_and(|s|s=="--model-ref") {
+                let scoped=args.get(3).is_some_and(|v|v=="--scope");
+                let metered=scoped && args.get(5).is_some_and(|s|s=="--allowance");
+                let start=if metered{8}else if scoped{6}else{4};
+                if args.len()<=start || args[start-1]!="--" {
+                    eprintln!("ask --model-ref <saved-reference> -- <prompt>");
+                    std::process::exit(2);
+                }
+                let Some(mut selected) = brain::delegate::Selected::new(&state_root,&args[2]) else {
+                    eprintln!("saved_model_unavailable");
+                    std::process::exit(2);
+                };
+                if scoped {
+                    let Some(bounds)=brain::bounds::Bounds::parse(&args[4]) else {
+                        eprintln!("invalid_scope");
+                        std::process::exit(2);
+                    };
+                    if args[start].trim_start().starts_with('/') {std::process::exit(2);}
+                    selected.1=Some(bounds);
+                    if metered && !selected.restrict_spend(&args[6]) {std::process::exit(2);}
+                }
+                (Box::new(selected),start)
+            } else {(Box::new(brain::WinHttpTransport),1)};
+            let prompt = args[start..].join(" ");
             let mut hist = Vec::new();
             let cancel = Arc::new(AtomicBool::new(false));
             let steer = Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
-            let transport = brain::WinHttpTransport;
             let rep = brain::run_agent_turn(
                 &state_root,
                 &prompt,
                 &mut hist,
                 &cancel,
                 &steer,
-                &transport,
+                transport.as_ref(),
                 &|p| {
                     eprintln!("[bob-pilot] {p}");
                 },
@@ -402,6 +438,7 @@ fn main() {
                 serde_json::to_string_pretty(&json!({
                     "ok": rep.ok,
                     "status": rep.status,
+                    "pause_reason": if rep.paused_for_user {brain::cli_pause_reason(&rep.reply)} else {None},
                     "model": rep.model,
                     "reply": rep.reply,
                     "steps": rep.steps,
@@ -417,6 +454,7 @@ fn main() {
             println!("  im guide | session | submit   Opt-in local signed IM requests");
             println!("  standby <seconds> <change|icon|green|number=N|window> <hwnd> [left top right bottom]");
             println!("  recipe list | validate NAME [JSON] | replay NAME [JSON]");
+            println!("  review                        Open local pending-action review dialog (no automatic acknowledgement)");
             println!("  hud [--smoke-exit-ms N]        Launch native Win32 Spinning Fibonacci Orb HUD (default)");
             println!(
                 "  daemon                         Run SID-locked Named Pipe single-instance daemon"

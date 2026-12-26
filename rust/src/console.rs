@@ -844,6 +844,12 @@ fn compute_mcp_latency_stats(entries: &[Value]) -> Value {
     json!(rows)
 }
 
+fn unread_apps(root:&Path)->Vec<Value>{
+    #[cfg(windows)]
+    {crate::consent::unread_apps::list(root)}
+    #[cfg(not(windows))]
+    {let _=root; vec![]}
+}
 fn build_console_state(state_root: &Path) -> Value {
     let mut brain = load_console_brain_state(state_root);
     let catalog = brain["catalog"].take();
@@ -883,6 +889,7 @@ fn build_console_state(state_root: &Path) -> Value {
         "setup": setup,
         "catalog": catalog,
         "prefs": prefs,
+        "unread_apps": unread_apps(state_root),
         "budget": budget,
         "kill_switch": ks,
         "agents_md": agents_md,
@@ -982,6 +989,11 @@ fn handle_connection(stream: &mut TcpStream, state_root: &Path, port: u16, token
             let tl = body_json.get("thinking_level").and_then(|v| v.as_str()).unwrap_or("off");
             let res = ping_model_connectivity(state_root, prov, model, base, tl);
             write_json(stream, 200, &res);
+        }
+        #[cfg(windows)]
+        ("POST", "/api/unread/revoke") => {
+            let ok=body_json["id"].as_str().is_some_and(|id|crate::consent::unread_apps::revoke(state_root,id));
+            write_json(stream,200,&json!({"ok":ok}));
         }
         ("POST", "/api/prefs") => {
             let patch: Map<String, Value> = body_json.as_object().cloned().unwrap_or_default();

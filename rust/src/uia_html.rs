@@ -746,6 +746,47 @@ fn tsv_fingerprints_use_real_coordinates() {
 }
 
 /// Local-only geometry for the guide. Recheck identity before entering COM.
+/// Only the focused, HWND-backed Edit provider. Never enumerate peers.
+#[cfg(windows)]
+pub(crate) fn focused_value(hwnd:isize,pid:u32,child:isize)->Option<Vec<u16>>{
+    use windows::{core::Interface,Win32::{Foundation::HWND,
+        System::Com::{CoCreateInstance,CoInitializeEx,CoUninitialize,CLSCTX_INPROC_SERVER,COINIT_MULTITHREADED},
+        UI::Accessibility::{CUIAutomation8,IUIAutomation,IUIAutomation2,IUIAutomationValuePattern,
+            UIA_ValuePatternId,UIA_EditControlTypeId}}};
+    if is_hwnd_blacklisted(hwnd,pid){return None}
+    let (tx,rx)=std::sync::mpsc::channel();
+    std::thread::Builder::new().spawn(move ||unsafe{
+        if CoInitializeEx(None,COINIT_MULTITHREADED).is_err(){return}
+        let value=(||->Option<Vec<u16>>{
+            let a:IUIAutomation=CoCreateInstance(&CUIAutomation8,None,CLSCTX_INPROC_SERVER).ok()?;
+            let limits=a.cast::<IUIAutomation2>().ok()?;
+            limits.SetConnectionTimeout(150).ok()?;
+            limits.SetTransactionTimeout(150).ok()?;
+            let w=crate::win32_desktop::get_window_info(Some(hwnd))?;
+            if w.pid!=pid || !w.is_foreground || !root_eligible(&w.process_name,&w.title) {return None}
+            let el=a.ElementFromHandle(HWND(child as *mut _)).ok()?;
+            if el.CurrentProcessId().ok()? as u32!=pid || el.CurrentNativeWindowHandle().ok()?.0 as isize!=child ||
+                el.CurrentControlType().ok()?!=UIA_EditControlTypeId ||
+                el.CurrentIsPassword().ok()?.as_bool() || el.CurrentIsOffscreen().ok()?.as_bool() ||
+                !el.CurrentHasKeyboardFocus().ok()?.as_bool() || !el.CurrentIsEnabled().ok()?.as_bool() ||
+                secret_hint(&el.CurrentAutomationId().ok()?.to_string()) ||
+                secret_hint(&el.CurrentHelpText().ok()?.to_string()) ||
+                secret_hint(&el.CurrentName().ok()?.to_string()) {return None}
+            let p=el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).ok()?;
+            if p.CurrentIsReadOnly().ok()?.as_bool() || !el.CurrentHasKeyboardFocus().ok()?.as_bool()
+                || el.CurrentIsPassword().ok()?.as_bool(){return None}
+            let value=p.CurrentValue().ok()?;
+            (value.len()<=8192).then(||value.to_vec())
+        })();
+        CoUninitialize();
+        let _=tx.send(value);
+    }).ok()?;
+    match rx.recv_timeout(Duration::from_millis(UIA_HARD_TIMEOUT_MS)){
+        Ok(v)=>v,
+        Err(_)=>{blacklist_hwnd(hwnd,pid);None}
+    }
+}
+
 #[cfg(windows)]
 pub(crate) fn guide_nodes(hwnd:isize,pid:u32,gate:&ActionGate)->Option<Vec<RawUiaNode>> {
     let w=crate::win32_desktop::get_window_info(Some(hwnd))?;
@@ -781,4 +822,53 @@ fn cooldown_is_window_and_process_local(){
     assert!(is_hwnd_blacklisted(-91,111));
     assert!(!is_hwnd_blacklisted(-91,112));
     assert!(!is_hwnd_blacklisted(-92,111));
+}
+
+#[cfg(windows)]
+fn root_eligible(process:&str, title:&str)->bool {
+    !is_uia_forbidden_process(process) && !secret_hint(title) &&
+        !crate::hitl::login_title(process,title)
+}
+#[cfg(windows)]
+#[test]
+fn rc3_root_focus_exclusions(){
+    for process in ["Weixin.exe","WeChat.exe","Feishu.exe","Lark.exe"] {
+        assert!(!root_eligible(process,"ordinary window"));
+    }
+    assert!(!root_eligible("demo.exe","password"));
+    assert!(root_eligible("demo.exe","document"));
+}
+
+/// Synchronous on the input thread. Return whether a focus request was
+/// attempted, never whether it worked. No detached worker can focus later.
+#[cfg(windows)]
+pub(crate) fn try_root_activation(w:&crate::win32_desktop::WindowInfo,
+                                  valid:&dyn Fn()->bool)->bool {
+    use windows::{core::Interface,Win32::{
+        Foundation::HWND,System::Com::{CoCreateInstance,CoInitializeEx,CoUninitialize,
+        CLSCTX_INPROC_SERVER,COINIT_MULTITHREADED},
+        UI::Accessibility::{CUIAutomation8,IUIAutomation,IUIAutomation2}}};
+    // The slow-tree circuit breaker is specific to reading controls. No tree
+    // access or text here, even when the provider previously timed out.
+    if !root_eligible(&w.process_name,&w.title) || w.is_elevated || !valid() {return false}
+    let Some(_lease)=crate::input_guard::INPUT.enter() else{return false};
+    unsafe {
+        if CoInitializeEx(None,COINIT_MULTITHREADED).is_err(){return false}
+        let attempted=(||->Option<()>{
+            let a:IUIAutomation=CoCreateInstance(&CUIAutomation8,None,CLSCTX_INPROC_SERVER).ok()?;
+            let timeouts=a.cast::<IUIAutomation2>().ok()?;
+            timeouts.SetConnectionTimeout(400).ok()?;
+            timeouts.SetTransactionTimeout(400).ok()?;
+            if !valid(){return None}
+            let root=a.ElementFromHandle(HWND(w.hwnd as *mut _)).ok()?;
+            if root.CurrentProcessId().ok()? as u32!=w.pid ||
+                root.CurrentNativeWindowHandle().ok()?.0 as isize!=w.hwnd ||
+                !root.CurrentIsEnabled().ok()?.as_bool() || root.CurrentIsPassword().ok()?.as_bool() ||
+                !valid(){return None}
+            let _=root.SetFocus();
+            Some(())
+        })();
+        CoUninitialize();
+        attempted.is_some()
+    }
 }

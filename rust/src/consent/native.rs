@@ -57,7 +57,7 @@ unsafe extern "system" fn button(
     DefSubclassProc(hwnd, msg, w, l)
 }
 
-pub(super) fn prompt(en: bool, focus: bool, review: Option<&str>, stop: impl Fn() -> bool) -> Choice {
+pub(super) fn prompt(en: bool, focus: bool, review: Option<(&str,bool)>, stop: impl Fn() -> bool) -> Choice {
     unsafe {
         let mut work: RECT = std::mem::zeroed();
         if SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut work as *mut _ as _, 0) == 0 {
@@ -65,7 +65,8 @@ pub(super) fn prompt(en: bool, focus: bool, review: Option<&str>, stop: impl Fn(
         }
         let scale = windows_sys::Win32::UI::HiDpi::GetDpiForSystem() as i32;
         let px = |n: i32| n * scale.max(96) / 96;
-        let (width, height) = (px(440), px(178));
+        let remember=review.is_some_and(|(_,allow)|allow);
+        let (width, height) = (px(if remember {520}else{440}), px(if remember {206}else{178}));
         let hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             wide("STATIC").as_ptr(),
@@ -136,17 +137,25 @@ pub(super) fn prompt(en: bool, focus: bool, review: Option<&str>, stop: impl Fn(
             ["允许并记住", "仅本次", "取消"]
         };
         let (heading, note, labels) = match review {
-            Some(detail) if en => ("Open unread conversations to check priority?", detail, ["Open and review", "Preview only", "Cancel"]),
-            Some(detail) => ("打开未读会话，核对正文吗？", detail, ["打开并分析", "仅看预览", "取消"]),
+            Some((detail,_)) if en => ("Open unread conversations to check priority?", detail, ["Open and review", "Preview only", "Cancel"]),
+            Some((detail,_)) => ("打开未读会话，核对正文吗？", detail, ["打开并分析", "仅看预览", "取消"]),
             None => (heading,note,labels),
         };
         let header = child("STATIC", heading, 20, 18, 400, 25);
-        let detail = child("STATIC", note, 20, 52, 400, 62);
-        let buttons = [
+        let detail = child("STATIC", note, 20, 52, if remember {480}else{400}, if remember {88}else{62});
+        let buttons = if remember {
+            let options=if en {["Remember app","Once","Preview only","Cancel"]} else {["记住并分析","仅本次打开","仅看预览","取消"]};
+            vec![
+                child("BUTTON",options[0],20,148,156,36),
+                child("BUTTON",options[1],184,148,104,36),
+                child("BUTTON",options[2],296,148,112,36),
+                child("BUTTON",options[3],416,148,84,36),
+            ]
+        }else{vec![
             child("BUTTON", labels[0], 20, 121, 164, 36),
             child("BUTTON", labels[1], 194, 121, 108, 36),
             child("BUTTON", labels[2], 312, 121, 106, 36),
-        ];
+        ]};
         let mut result = Choice::Cancel;
         if !header.is_null() && !detail.is_null() && buttons.iter().all(|h| !h.is_null()) {
             PRESS.with(|v| v.set(None));
@@ -163,8 +172,21 @@ pub(super) fn prompt(en: bool, focus: bool, review: Option<&str>, stop: impl Fn(
             }
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             let start = Instant::now();
-            'wait: while !stop() && IsWindow(hwnd) != 0 && start.elapsed() < Duration::from_secs(90)
-            {
+            let mut shown=0;
+            let timeout=Duration::from_secs(90);
+            'wait: while !stop() && IsWindow(hwnd) != 0 {
+                let remaining=timeout.saturating_sub(start.elapsed());
+                if remaining.is_zero(){
+                    if review.is_some(){result=Choice::Expired;}
+                    break;
+                }
+                let seconds=remaining.as_secs()+1;
+                if review.is_some() && seconds!=shown {
+                    shown=seconds;
+                    let label=if en {format!("BobPilot · Review unread messages?  {seconds}s")}
+                        else{format!("BobPilot · 打开未读会话，核对正文吗？  {seconds} 秒")};
+                    SetWindowTextW(header,wide(&label).as_ptr());
+                }
                 let mut msg: MSG = std::mem::zeroed();
                 while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
                     if msg.message == WM_QUIT || msg.message == WM_CLOSE {
@@ -176,8 +198,10 @@ pub(super) fn prompt(en: bool, focus: bool, review: Option<&str>, stop: impl Fn(
                         .with(|v| v.take())
                         .and_then(|h| buttons.iter().position(|&b| b == h))
                     {
-                        if start.elapsed() >= Duration::from_millis(250) {
-                            result = if review.is_some() {
+                        if start.elapsed() >= Duration::from_millis(250) && start.elapsed()<timeout {
+                            result = if remember {
+                                [Choice::RememberReview, Choice::Once, Choice::Preview, Choice::Cancel][i]
+                            } else if review.is_some() {
                                 [Choice::Once, Choice::Preview, Choice::Cancel][i]
                             } else {[Choice::Remember, Choice::Once, Choice::Cancel][i]};
                             break 'wait;

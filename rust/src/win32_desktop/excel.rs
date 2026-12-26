@@ -19,7 +19,7 @@ use windows::Win32::{
 type R<T> = Result<T, &'static str>;
 const UNKNOWN: &str = "anchor_unavailable";
 const CHANGED: &str = "target_changed";
-const MAX: usize = 256;
+pub(crate) const MAX: usize = 256;
 pub(super) fn native(w: &WindowInfo) -> bool {
     w.process_name.eq_ignore_ascii_case("excel.exe")
 }
@@ -258,6 +258,22 @@ fn abort(ks: &KillSwitch, cancel: Option<&AtomicBool>) -> R<()> {
     Ok(())
 }
 
+// Never export formulas, underlying unformatted values or their fingerprints.
+// Format alone can hide a changed number or make a literal look like a formula.
+#[derive(PartialEq)]
+struct Readback {
+    display: String,
+    formula: bool,
+    content: u64,
+}
+fn readback(cell:&Object)->R<Readback> {
+    Ok(Readback {
+        display:cell.text("Text")?,
+        formula:cell.flag("HasFormula")?,
+        content:hitl::hash((fingerprint(cell)?,cell.text("Value2")?)),
+    })
+}
+
 pub(super) fn read(
     w: &WindowInfo,
     range: Option<&str>,
@@ -272,33 +288,49 @@ pub(super) fn read(
         let window = connect(w, g)?;
         let page = window.identity()?;
         let sheet = window.obj("ActiveSheet")?;
+        crate::continuity::sheet_target(page)?;
         let range = match range.map(str::trim).filter(|s| !s.is_empty()) {
             Some(r) => r.to_owned(),
             None => sheet.obj("UsedRange")?.text("Address")?.replace('$', ""),
         };
         let (addresses, width) = rectangle(&range)?;
         let mut values = Vec::new();
+        let mut stamps = Vec::new();
+        let mut formulas = Vec::new();
         let mut chars = 0;
         for a in &addresses {
             abort(ks, cancel)?;
-            let value = sheet.cell(a)?.text("Text")?;
+            let stamp = readback(&sheet.cell(a)?)?;
+            if stamp.formula { formulas.push(a); }
+            let value = stamp.display.clone();
+            stamps.push(stamp);
             chars += value.len();
             if chars > 65536 || value.contains(['\r', '\n', '\t']) {
                 return Err("invalid_args");
             }
             values.push(value);
         }
+        // A read does not monopolize the desktop writer. Reject torn reads
+        // when a person or another client changes this range mid-observation.
         verify(w, g, &window, page)?;
-        if let Some(t) = hitl::current() {
-            t.remember_sheet(&Surface::Native(w.hwnd, w.pid), page, &addresses)?;
+        let fresh=window.obj("ActiveSheet")?;
+        for (a, stamp) in addresses.iter().zip(&stamps) {
+            abort(ks, cancel)?;
+            if &readback(&fresh.cell(a)?)? != stamp { return Err(CHANGED); }
         }
+        verify(w, g, &window, page)?;
+        crate::continuity::sheet(page, &range, hitl::hash(stamps.iter().map(|s| (s.content, &s.display, s.formula)).collect::<Vec<_>>()))?;
+        let pause_scope = hitl::current().map(|t| {
+            t.remember_sheet(&Surface::Native(w.hwnd, w.pid), page, &addresses)
+        }).transpose()?;
         let text = values
             .chunks(width)
             .map(|row| row.join("\t"))
             .collect::<Vec<_>>()
             .join("\n");
         Ok(
-            json!({"ok":true,"status":"ok","channel":"excel_native","range":range,
+            json!({"ok":true,"status":"ok","channel":"excel_native","range":range,"worksheet_ref":format!("w{page:016x}"),
+      "pause_scope":pause_scope,"range_proof":{"samples":2,"scope":"active_sheet","cells":addresses.len(),"formula_cells":formulas},
       "char_count":text.chars().count(),"table_summary":summarize_tsv_table(&text,40),
       "text":text,"truncated":false,"clipboard_changed":false,"readback_verified":true,
       "duration_ms":start.elapsed().as_millis() as u64}),
@@ -330,6 +362,7 @@ pub(super) fn fill(
     let start = Instant::now();
     let mut sent = vec![];
     let mut verified = 0usize;
+    let mut worksheet=None;
     let mut skipped = 0;
     let mut uncertain = false;
     let mut run = || -> R<()> {
@@ -344,6 +377,7 @@ pub(super) fn fill(
         for (a, v) in cells {
             let a = a.trim().to_ascii_uppercase();
             coord(&a)?;
+            if v.trim_start().starts_with('='){return Err("formula_not_supported");}
             if names.contains(&a) || !valid_value(v) {
                 return Err("invalid_args");
             }
@@ -358,6 +392,7 @@ pub(super) fn fill(
         let _com = apartment()?;
         let window = connect(w, g)?;
         let page = window.identity()?;
+        worksheet=Some(format!("w{page:016x}"));
         task.remember_sheet(&surface, page, &names)?;
         let sheet = window.obj("ActiveSheet")?;
         if sheet.obj("Parent")?.flag("ReadOnly")?
@@ -393,6 +428,7 @@ pub(super) fn fill(
             });
         }
         let origin = get_cursor_pos();
+        let mut expected = Vec::new();
         for (addr, cell, text, digest) in plan {
             abort(ks, cancel)?;
             let _lease = crate::input_guard::INPUT.enter().ok_or("cancelled")?;
@@ -430,14 +466,26 @@ pub(super) fn fill(
             {
                 return Err("readback_mismatch");
             }
+            expected.push(readback(&fresh)?);
             verified += 1;
         }
+        // A later edit can invalidate an earlier one. Re-open all sent
+        // cells by address, never autofill missing or skipped cells.
+        verified=0;
+        verify(w,g,&window,page)?;
+        let fresh=window.obj("ActiveSheet")?;
+        for (name,stamp) in sent.iter().zip(expected) {
+            abort(ks,cancel)?;
+            if readback(&fresh.cell(name)?)?!=stamp {return Err("readback_mismatch")}
+            verified+=1;
+        }
+        verify(w,g,&window,page)?;
         Ok(())
     };
     let outcome = run();
     let status = outcome.err().unwrap_or("ok");
     json!({"ok":outcome.is_ok()||(status=="HUMAN_EDITED" && skipped==cells.len()),"status":status,"channel":"excel_native",
-   "total":cells.len(),"filled_count":sent.len(),"filled_cells":sent,"verified_count":verified,
+   "total":cells.len(),"filled_count":sent.len(),"filled_cells":sent,"verified_count":verified,"worksheet_ref":worksheet,"verified_cells":&sent[..verified],
    "readback_verified":outcome.is_ok()&&verified>0,"write_uncertain":uncertain,"skipped_human_edited":skipped,
    "duration_ms":start.elapsed().as_millis() as u64})
 }
@@ -452,4 +500,11 @@ fn bounded_cell_scope_and_no_formula_injection() {
         assert!(!valid_value(bad))
     }
     assert!(valid_value("-12.50"));
+}
+
+#[test]
+fn rc4_identical_display_is_not_cell_identity(){
+    let stamp=|formula,content|Readback{display:"1.00".into(),formula,content};
+    assert!(stamp(false,3)!=stamp(true,3));
+    assert!(stamp(true,3)!=stamp(true,4));
 }

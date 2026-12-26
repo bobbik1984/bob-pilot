@@ -9,22 +9,40 @@ use windows_sys::Win32::{
 };
 
 const LIMIT_MS: u64 = 90_000;
-// Worker-thread hook lives only during a pending loan. Store the wheel tick,
-// never coordinates, key data, device IDs, wheel magnitude or application names.
-thread_local! {static WHEEL:std::cell::Cell<Option<u32>>=const{std::cell::Cell::new(None)};}
-struct WheelWatch(HHOOK);
-impl WheelWatch {
-    fn begin() -> Self {
+// Only during preflight/approach. No stored positions, key identities or event stream.
+thread_local! {
+    static WHEEL:std::cell::Cell<Option<u32>>=const{std::cell::Cell::new(None)};
+    static MOVED:std::cell::Cell<Option<u32>>=const{std::cell::Cell::new(None)};
+    static DISCRETE:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};
+}
+pub(super) struct MotionWatch(HHOOK);
+fn motion_only(last:Option<u32>,moved:Option<u32>,discrete:bool,held:bool)->bool{
+    last.is_some() && last==moved && !discrete && !held
+}
+impl MotionWatch {
+    pub(super) fn begin() -> Self {
         unsafe extern "system" fn watch(code: i32, msg: usize, data: isize) -> isize {
-            if code >= 0 && data != 0 && matches!(msg as u32, WM_MOUSEWHEEL | WM_MOUSEHWHEEL) {
-                WHEEL.set(Some((*(data as *const MSLLHOOKSTRUCT)).time));
+            if code >= 0 && data != 0 {
+                let e=&*(data as *const MSLLHOOKSTRUCT);
+                if msg as u32==WM_MOUSEMOVE && e.flags & LLMHF_INJECTED == 0 {
+                    MOVED.set(Some(e.time));
+                } else {
+                    DISCRETE.set(true);
+                    if matches!(msg as u32, WM_MOUSEWHEEL | WM_MOUSEHWHEEL){ WHEEL.set(Some(e.time)); }
+                }
             }
             CallNextHookEx(std::ptr::null_mut(), code, msg, data)
         }
         WHEEL.set(None);
+        MOVED.set(None);
+        DISCRETE.set(false);
         Self(unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(watch), std::ptr::null_mut(), 0) })
     }
-    fn pump(&self) {
+    pub(super) fn only_motion(&self)->bool {
+        self.pump();
+        !self.0.is_null() && motion_only(input_tick(), MOVED.get(), DISCRETE.get(), activity().busy)
+    }
+    pub(super) fn pump(&self) {
         if !self.0.is_null() {
             unsafe {
                 let mut msg: MSG = std::mem::zeroed();
@@ -39,7 +57,7 @@ impl WheelWatch {
         }
     }
 }
-impl Drop for WheelWatch {
+impl Drop for MotionWatch {
     fn drop(&mut self) {
         if !self.0.is_null() {
             unsafe {
@@ -47,6 +65,8 @@ impl Drop for WheelWatch {
             }
         }
         WHEEL.set(None);
+        MOVED.set(None);
+        DISCRETE.set(false);
     }
 }
 static WAITERS: AtomicU32 = AtomicU32::new(0);
@@ -125,7 +145,16 @@ struct Activity {
     typing: bool,
     button: bool,
 }
-fn activity() -> Activity {
+fn activity() -> Activity { sampled_activity(false) }
+pub(crate) fn idle_source()->bool { !activity().busy }
+
+// A static auxiliary function-key state can outlive the device event.
+// Only an explicit temporary activation may tolerate it after a full
+// idle interval. Click loans still require the strict activity check.
+fn static_auxiliary(activation:bool, elapsed:u64, idle:u32, touched:bool)->bool{
+    activation && !touched && elapsed>=4000 && idle>=4000
+}
+fn sampled_activity(allow_static_auxiliary:bool) -> Activity {
     unsafe {
         let mut g: GUITHREADINFO = std::mem::zeroed();
         g.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
@@ -137,7 +166,10 @@ fn activity() -> Activity {
         }
         let focus = class(g.hwndFocus as isize);
         let edit = focus == "edit" || focus.starts_with("richedit") || !g.hwndCaret.is_null();
-        let down = (8..=254).any(|k| GetAsyncKeyState(k) < 0);
+        let down = (8..=254).any(|k| {
+            let auxiliary=(VK_F17 as i32..=VK_F24 as i32).contains(&k);
+            !(allow_static_auxiliary && auxiliary) && GetAsyncKeyState(k) < 0
+        });
         let button = (1..=6).any(|k| GetAsyncKeyState(k) < 0);
         Activity {
             // A foreign application need not restore its child caret when
@@ -192,10 +224,11 @@ impl Gap {
 }
 /// An activation that has not been dispatched can follow a different foreground
 /// owner. Never reuse this wait after button-down or an attempted activation.
-pub(super) fn wait(w: &WindowInfo, ks: &KillSwitch, cancel: Option<&AtomicBool>) -> Check<()> {
+pub(super) fn wait(w: &WindowInfo, ks: &KillSwitch, cancel: Option<&AtomicBool>, activation:bool) -> Check<()> {
     let start = Instant::now();
+    if session::locked() { return Err("session_locked"); }
     let mut gap = Gap::default();
-    let wheel = WheelWatch::begin();
+    let wheel = MotionWatch::begin();
     let mut next_check = 20_000;
     let first = fg();
     let mut initial_tick = None;
@@ -214,13 +247,18 @@ pub(super) fn wait(w: &WindowInfo, ks: &KillSwitch, cancel: Option<&AtomicBool>)
         let p = crate::guidance::pointer().map_err(|_| "input_failed")?;
         let tick = input_tick().ok_or("input_failed")?;
         let touched = *initial_tick.get_or_insert(tick) != tick;
-        if front == w.hwnd && (first != front || touched) || touched && root(child(p)) == w.hwnd {
+        // Movement over a covered or visible target before activation resets the
+        // quiet interval. A click, scroll, typing or changed owner still wins.
+        let engaged = touched && !wheel.only_motion();
+        if front == w.hwnd && (first != front || engaged) || engaged && root(child(p)) == w.hwnd {
             return Err("human_takeover");
         }
         if elapsed >= LIMIT_MS {
             return Err("paused_user_busy");
         }
-        if gap.ready(elapsed, front, p, tick, idle_since_human(), activity()) && front != 0 {
+        let idle=idle_since_human();
+        let activity=sampled_activity(static_auxiliary(activation,elapsed,idle,touched));
+        if gap.ready(elapsed, front, p, tick, idle, activity) && front != 0 {
             return if live(w) {
                 Ok(())
             } else {
@@ -296,9 +334,7 @@ fn send_pair() -> Check<u32> {
             Ok(stamp)
         }
         1 => {
-            if !send_mouse_flag(MOUSEEVENTF_LEFTUP, 0) {
-                let _ = send_mouse_flag(MOUSEEVENTF_LEFTUP, 0);
-            }
+            crate::input_guard::release(||send_mouse_flag(MOUSEEVENTF_LEFTUP,0));
             Err("partial_click")
         }
         _ => Err("input_failed"),
@@ -402,7 +438,7 @@ fn borrow(
 ) -> Check<Value> {
     let start = Instant::now();
     let image = target.patch()?;
-    wait(target.w, ks, cancel)?;
+    wait(target.w, ks, cancel,false)?;
     let old = get_window_info(None).ok_or("focus_lost")?;
     let focus_id = || unsafe {
         let mut g: GUITHREADINFO = std::mem::zeroed();
@@ -512,13 +548,13 @@ fn borrow(
     let returned = get_cursor_pos() == origin;
     let intervened = input_tick() != Some(stamp);
     let duration = began.elapsed().as_millis();
-    let verified = !intervened
-        && focus
-        && returned
+    let selected = !intervened
         && expected.is_some()
         && target.valid()
         && list_query(target.control, LB_GETCURSEL, 0) == expected
         && input_tick() == Some(stamp);
+    let verified = selected && focus && returned;
+    let handback = focus && returned && (initial_focus.is_none() || focus_id()==initial_focus);
     if focus && returned && !intervened {
         spawn_click_halo(target.point.0, target.point.1);
     }
@@ -526,7 +562,7 @@ fn borrow(
         json!({"ok":true,"status":"ok","method":"borrow_click","readback_verified":verified,"wait_ms":began.duration_since(start).as_millis(),
         "borrow_ms":duration,"separate_monitor":display!=target.display,"focus_returned":focus,"keyboard_focus_returned":focus && initial_focus.is_some() && focus_id()==initial_focus,
         "pointer_returned":returned,"user_intervened":intervened,
-        "outcome_unknown":intervened || !returned || !focus || (initial_focus.is_some() && focus_id()!=initial_focus),"do_not_replay":true,
+        "selection_verified":selected,"return_unverified":!handback,"outcome_unknown":intervened || !handback,"do_not_replay":true,
         "clicked_px":[target.point.0,target.point.1]}),
     )
 }
@@ -619,6 +655,27 @@ pub(crate) fn perform(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn motion_is_a_yield_only_before_dispatch() {
+        assert!(motion_only(Some(20),Some(20),false,false));
+        assert!(!motion_only(None,None,false,false));
+        assert!(!motion_only(Some(21),Some(20),false,false));
+        assert!(!motion_only(Some(20),Some(20),true,false));
+        assert!(!motion_only(Some(20),Some(20),false,true));
+        let mut gap=Gap::default();
+        assert!(!gap.ready(0,1,(10,12),20,0,Activity::default()));
+        assert!(!gap.ready(800,1,(11,12),21,0,Activity::default()));
+        assert!(!gap.ready(2200,1,(11,12),21,1400,Activity::default()));
+        assert!(gap.ready(2300,1,(11,12),21,1500,Activity::default()));
+    }
+    #[test]
+    fn auxiliary_idle_only_for_quiet_activation(){
+        assert!(!static_auxiliary(false,9000,9000,false));
+        assert!(!static_auxiliary(true,3999,9000,false));
+        assert!(!static_auxiliary(true,5000,3999,false));
+        assert!(!static_auxiliary(true,9000,9000,true));
+        assert!(static_auxiliary(true,4000,5000,false));
+    }
     #[test]
     fn waits_through_other_work_and_tracks_latest_owner() {
         let mut g = Gap::default();

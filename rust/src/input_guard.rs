@@ -11,7 +11,38 @@ pub static INPUT: Barrier = Barrier {
     closing: AtomicBool::new(false),
     in_flight: AtomicUsize::new(0),
 };
-pub struct Lease<'a>(&'a Barrier);
+pub struct Lease<'a>(
+    &'a Barrier,
+    #[cfg(windows)]
+    #[allow(dead_code)]
+    Option<crate::input_desktop::Permit>,
+);
+#[cfg(windows)]
+pub use crate::input_desktop::{acknowledge, latch, pending};
+#[cfg(not(windows))]
+pub fn pending() -> bool {
+    false
+}
+#[cfg(windows)]
+pub fn guarded_chord<T>(
+    events: &[T],
+    held: bool,
+    send: impl FnMut(&[T]) -> usize,
+) -> Result<(), ShortWrite> {
+    let result = chord(events, held, send);
+    if result.as_ref().is_err_and(|e| e.pending != 0) {
+        latch()
+    }
+    result
+}
+#[cfg(windows)]
+pub fn release(mut send: impl FnMut() -> bool) -> bool {
+    if send() || send() {
+        return true;
+    }
+    latch();
+    false
+}
 impl Drop for Lease<'_> {
     fn drop(&mut self) {
         self.0.in_flight.fetch_sub(1, SeqCst);
@@ -23,8 +54,19 @@ impl Barrier {
     }
     pub fn enter(&self) -> Option<Lease<'_>> {
         self.in_flight.fetch_add(1, SeqCst);
-        let lease = Lease(self);
-        (!self.closing()).then_some(lease)
+        let mut lease = Lease(
+            self,
+            #[cfg(windows)]
+            None,
+        );
+        if self.closing() {
+            return None;
+        }
+        #[cfg(windows)]
+        if std::ptr::eq(self, &INPUT) {
+            lease.1 = Some(crate::input_desktop::take()?);
+        }
+        Some(lease)
     }
     pub fn close(&self) {
         self.closing.store(true, SeqCst);
@@ -135,11 +177,10 @@ mod tests {
         assert!(fence.enter().is_none());
         assert!(!fence.drain(Duration::ZERO));
         std::thread::scope(|scope| {
-            scope.spawn(move || {
-                std::thread::sleep(Duration::from_millis(10));
-                drop(active)
-            });
-            assert!(fence.drain(Duration::from_millis(500)));
+            let waiter = scope.spawn(|| fence.drain(Duration::from_millis(500)));
+            std::thread::sleep(Duration::from_millis(10));
+            drop(active);
+            assert!(waiter.join().unwrap());
         });
     }
 }

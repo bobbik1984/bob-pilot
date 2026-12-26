@@ -47,7 +47,9 @@ GUIDE = """
 
 
 RELEASE_EXE = DIST / "bob-pilot.exe"
-RELEASE_ZIP = DIST / "bob-pilot-0.3.3-windows-x64.zip"
+_manifest = (DIST.parent / "rust" / "Cargo.toml").read_text(encoding="utf-8")
+RELEASE_VERSION = re.search(r'(?m)^version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"', _manifest).group(1)
+RELEASE_ZIP = DIST / f"bob-pilot-{RELEASE_VERSION}-windows-x64.zip"
 
 
 def check_build_paths(exe):
@@ -68,7 +70,7 @@ def trial_paths():
     parser = ArgumentParser()
     target = parser.add_mutually_exclusive_group()
     target.add_argument("--release", action="store_true")
-    target.add_argument("--candidate", choices=["p23", "p23a", "p23b", "p23c", "p23d", "p24", "p26", "p26b", "p27", "p27b", "p27c", "p28", "p28b", "p28c", "p28d", "p28e", "p28f", "p28g", "p28h", "p29", "p30", "p31"], default="p23")
+    target.add_argument("--candidate", choices=["p23", "p23a", "p23b", "p23c", "p23d", "p24", "p26", "p26b", "p27", "p27b", "p27c", "p28", "p28b", "p28c", "p28d", "p28e", "p28f", "p28g", "p28h", "p29", "p30", "p31", "p32", "p32b", "p32c", "p32d", "p33", "p34","p35","p35b","p35c","p35d","p35e","p35f","p36","p36b","p36c","p36d"], default="p23")
     args = parser.parse_args()
     if args.release:
         return RELEASE_EXE, RELEASE_ZIP
@@ -80,7 +82,7 @@ def main():
     source, package = trial_paths()
     release = source == RELEASE_EXE
     exe = source.read_bytes()
-    title = "BobPilot  ·  Windows x64\nP31  单文件正式版 · 0.3.3" if release else "BobPilot  ·  Windows x64 试用版\n单文件试用候选版"
+    title = f"BobPilot  ·  Windows x64\n单文件正式版 · {RELEASE_VERSION}" if release else "BobPilot  ·  Windows x64 试用版\n单文件试用候选版"
     if source.name == "bob-pilot-p30-preview.exe":
         title += "\nP30 · 先退出旧桌宠。"
     if source.name == "bob-pilot-p29-preview.exe":
@@ -89,10 +91,28 @@ def main():
         title += "\nP28h · 请先正常退出旧桌宠。打开后右键小球，确认调试历史首行显示 P28h。"
     if source.name == "bob-pilot-p31-preview.exe":
         title += "\nP31 · 请先从小球菜单退出旧版。重启后移回小球可查看最近一次回答。"
+    if source.name in ("bob-pilot-p32-preview.exe","bob-pilot-p32b-preview.exe","bob-pilot-p32c-preview.exe","bob-pilot-p32d-preview.exe","bob-pilot-p33-preview.exe","bob-pilot-p34-preview.exe","bob-pilot-p35-preview.exe","bob-pilot-p35b-preview.exe","bob-pilot-p35c-preview.exe","bob-pilot-p35d-preview.exe","bob-pilot-p35e-preview.exe","bob-pilot-p35f-preview.exe","bob-pilot-p36-preview.exe","bob-pilot-p36b-preview.exe","bob-pilot-p36c-preview.exe","bob-pilot-p36d-preview.exe"):
+        title += "\nP32 · 请先正常退出旧版。结果不明时，请先核对目标，再在小球输入 /review。"
     body = GUIDE
-    if release or source.name == "bob-pilot-p31-preview.exe":
+    if source.name.startswith(("bob-pilot-p35","bob-pilot-p36")) and source.name.endswith("-preview.exe"):
+        candidate = source.name.split("-")[2]
+        title = title.replace("P32 ·", f"{candidate.capitalize()} ·")
+    if source.name == "bob-pilot-p34-preview.exe":
+        title = title.replace("P32 ·", "P34 ·")
+    if source.name == "bob-pilot-p33-preview.exe":
+        title = title.replace("P32 ·", "P33 ·")
+    if release or source.name in ("bob-pilot-p31-preview.exe", "bob-pilot-p32-preview.exe", "bob-pilot-p32b-preview.exe","bob-pilot-p32c-preview.exe","bob-pilot-p32d-preview.exe","bob-pilot-p33-preview.exe","bob-pilot-p34-preview.exe","bob-pilot-p35-preview.exe","bob-pilot-p35b-preview.exe","bob-pilot-p35c-preview.exe","bob-pilot-p35d-preview.exe","bob-pilot-p35e-preview.exe","bob-pilot-p35f-preview.exe","bob-pilot-p36-preview.exe","bob-pilot-p36b-preview.exe","bob-pilot-p36c-preview.exe","bob-pilot-p36d-preview.exe"):
         body = body.replace("本次运行的上一轮回复会一起展开。", "上一次保存的回复会一起展开，重启后也可以回看。")
         body = body.replace("可以查看以前的对话。", "按本地时间查看记录。点卡片底部两侧翻页，点中间页码打开目录。\n点「搜索」补充关键词后按回车，仅在本机查找。旧版已截短的回答无法补回。\n")
+    if release:
+        body += """
+5  需要中途接着做的长任务
+
+开始时输入「/track 任务内容」，例如「/track 核对当前工作表中的未结款项」。
+意外退出后重新打开小球，输入「/recover」查看可接续的任务，再输入「/recover 编号 当前目标」。
+断点在本机加密保存，默认有效期为 2 小时。主动停止会清除断点。
+恢复时会先核对目标。遇到保存、提交等结果不明的操作，请先检查实际结果，避免重复执行。
+"""
     guide = (title + body).replace("\n", "\r\n").encode("utf-8-sig")
     if not exe.startswith(b"MZ"):
         raise ValueError("Expected a Windows executable")

@@ -13,6 +13,7 @@ use std::sync::Mutex;
 pub struct KillSwitch {
     state_path: PathBuf,
     teaching: bool,
+    pub(crate) review_file: Option<PathBuf>,
 }
 
 impl KillSwitch {
@@ -20,6 +21,7 @@ impl KillSwitch {
         Self {
             state_path: state_root.join("kill_switch.json"),
             teaching: false,
+            review_file: None,
         }
     }
 
@@ -63,7 +65,7 @@ impl KillSwitch {
     }
 
     pub fn is_triggered(&self) -> bool {
-        self.read_state().0
+        self.review_file.as_ref().is_some_and(|p| !p.is_file()) || self.read_state().0
     }
 
     pub fn reason(&self) -> String {

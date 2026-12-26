@@ -196,7 +196,7 @@ mod tests {
             true
         );
         assert!(s.no_submit && s.frozen.contains(&61));
-        let t = Session(Mutex::new(s));
+        let t = Session(Mutex::new(s), Default::default());
         for name in [
             "desktop_hotkey",
             "desktop_scroll",

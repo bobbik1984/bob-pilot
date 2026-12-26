@@ -17,6 +17,7 @@ pub struct Stream {
     data: String,
     calls: BTreeMap<u64, Call>,
     content: String,
+    continuation: Option<String>,
     model: Option<String>,
     usage: Option<Value>,
     done: bool,
@@ -126,6 +127,9 @@ impl Stream {
             return Err("unexpected_choice".into());
         }
         let delta = &choice["delta"];
+        if let Some(part)=delta["reasoning_content"].as_str() {
+            self.continuation.get_or_insert_with(String::new).push_str(part);
+        }
         if let Some(text) = delta["content"].as_str() {
             self.content.push_str(text);
         }
@@ -177,6 +181,7 @@ impl Stream {
             return Err("incomplete_stream".into());
         }
         let mut msg = json!({"role":"assistant","content":self.content});
+        if let Some(part)=self.continuation {msg["reasoning_content"]=json!(part);}
         let mut calls = Vec::new();
         for (index, c) in self.calls {
             if index != calls.len() as u64
@@ -197,6 +202,19 @@ impl Stream {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rc3_continuation_is_not_visible_text(){
+        let mut s=Stream::default();
+        for part in ["one","two"]{
+            let event=json!({"choices":[{"delta":{"reasoning_content":part}}]});
+            s.event(&event.to_string(),&|_|panic!("unexpected progress")).unwrap();
+        }
+        s.event(&json!({"choices":[{"delta":{"content":"visible"},"finish_reason":"stop"}]}).to_string(),&|_|{}).unwrap();
+        s.event("[DONE]",&|_|{}).unwrap();
+        let out=s.finish("").unwrap();
+        assert_eq!(out["choices"][0]["message"]["content"],"visible");
+        assert_eq!(out["choices"][0]["message"]["reasoning_content"],"onetwo");
+    }
     #[test]
     fn split_utf8_and_tool_arguments_only_dispatch_at_done() {
         let events = [

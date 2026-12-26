@@ -2414,7 +2414,17 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
     }
 
     unsafe fn submit_prompt(prompt: String) {
-        if is_history_query(prompt.trim()) {
+        if prompt.trim()=="/review" {
+            let setup=HUD_STATE.with(|cell|{
+                let b=cell.try_borrow().ok()?;
+                let st=b.as_ref()?;
+                (!st.is_working).then(||(st.state_root.clone(),st.lang.starts_with("en")))
+            });
+            if let Some((root,en))=setup {crate::effects::review(&root,en);}
+            return;
+        }
+        if is_history_query(prompt.trim()) || prompt.trim().starts_with("/recover")
+            || prompt.trim().starts_with("/track") {
             start_turn(prompt, false);
             return;
         }
@@ -2464,6 +2474,15 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
 
     unsafe fn start_turn(prompt: String, resume: bool) {
         let mut trimmed = prompt.trim().to_string();
+        // Only a fresh, explicit local command can adopt a previous task.
+        // The user supplies the current goal. No past prompt is loaded.
+        let mut durable = None;
+        if !resume {
+            if let Some((id, goal)) = crate::continuity::hud_request(&trimmed) {
+                durable = Some(id.to_owned());
+                trimmed = goal.to_owned();
+            }
+        }
         let allow = matches!(
             trimmed.as_str(),
             "覆盖人工修改并继续" | "resume and overwrite human edits"
@@ -2493,6 +2512,13 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             let mut b = cell.try_borrow_mut().ok()?;
             let st = b.as_mut()?;
             if st.selecting.is_some() || st.answering || (resume && (st.pending_question.is_some() || st.is_recording || st.is_transcribing)) { return None; }
+            if !resume && (trimmed.starts_with("/recover") || trimmed.starts_with("/track")
+                    || durable.is_some() && (st.is_working || st.paused_task_prompt.is_some() || st.pending_question.is_some())) {
+                let body=crate::continuity::hud_list(&st.state_root,st.lang.starts_with("en"));
+                if let Ok(mut q)=st.event_queue.lock(){q.push_back(HudUiEvent::HistoryView(body));}
+                PostMessageW(st.orb_hwnd,WM_HUD_EVENT,0,0);
+                return Some(SubmitMode::Steered{edit_hwnd:st.edit_hwnd,input_hwnd:st.input_hwnd});
+            }
             // A local lookup never steers a running task or consumes a paused checkpoint.
             if is_history_query(&trimmed) {
                 let query = trimmed.trim_start_matches("/history").trim().to_owned();
@@ -2629,16 +2655,28 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                     crate::hitl::install(session.clone());
                     let mut local_hist = Vec::new();
                     let gate = crate::safety::ActionGate::from_state_root(&root);
+                    if cancel.load(Ordering::Acquire) { return; }
                     let guest = session.login() == Some(LoginChoice::Guest);
                     let check = if resume {
                         let read = checkpoint.is_none() && question.is_none()
                             && crate::recall::Exchange::message_read(&trimmed, true);
                         session.resume_hud(&gate, allow, read)
+                    } else if let Some(id) = durable.as_deref() {
+                        if crate::safety::KillSwitch::new(&root).is_triggered(){
+                            Err("emergency_stopped")
+                        }else{
+                            session.1.start(&root,false,(!id.is_empty()).then_some(id))
+                        }
                     } else {
                         Ok(serde_json::Value::Null)
                     };
                     if cancel.load(Ordering::Acquire) { return; }
                     let mut reply = match check {
+                        Err(reason) if durable.is_some() => crate::brain::AgentReply {
+                            ok:false,status:reason.into(),paused_for_user:false,checkpoint:None,
+                            reply:crate::continuity::hud_error(load_prefs(&root).lang.starts_with("en")),
+                            model:String::new(),steps:vec![],spend_summary:String::new()
+                        },
                         Err(reason) => {
                             let mut r = crate::brain::pause_notice(
                                 reason, session.mode() == crate::hitl::Mode::Waiting,
@@ -2656,7 +2694,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                 run_agent_turn_with_handoff(
                                     &root,
                                     &trimmed,
-                                    resume.then_some((&diff, guest)),
+                                    (resume || durable.as_ref().is_some_and(|id|!id.is_empty())).then_some((&diff, guest)),
                                     &mut local_hist,
                                     &cancel,
                                     &steer_arc,
@@ -2690,6 +2728,9 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                         {
                             reply.checkpoint = None;
                         }
+                    }
+                    if reply.ok && !reply.paused_for_user {
+                        let _=session.1.close();
                     }
                     let watch = session.mode() == crate::hitl::Mode::Waiting;
                     if let Ok(mut q) = q_arc.lock() {
@@ -3314,7 +3355,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
             if let Ok(mut b) = cell.try_borrow_mut() {
                 if let Some(st) = b.as_mut() {
                     discard_selection(st);
-                    st.session.stop();
+                    st.session.shutdown();
                     if let Some(flag) = &st.cancel_flag {
                         flag.store(true, Ordering::SeqCst);
                     }

@@ -9,13 +9,17 @@ use std::{
 
 #[cfg(windows)]
 mod native;
+#[cfg(windows)]
+pub(crate) mod unread_apps;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Choice {
     Cancel,
+    Expired,
     Once,
     Preview,
     Remember,
+    RememberReview,
 }
 
 // Inner helpers (including recipes and hotkeys) reload policy at dispatch.
@@ -310,7 +314,7 @@ impl Turn {
             return Err("mode_changed");
         }
         match answer {
-            Choice::Cancel | Choice::Preview => return Err("permission_cancelled"),
+            Choice::RememberReview | Choice::Expired | Choice::Cancel | Choice::Preview => return Err("permission_cancelled"),
             Choice::Once => self.once = Some(before),
             Choice::Remember => {
                 let patch = json!({"control_mode":"copilot"});
@@ -347,17 +351,33 @@ pub(crate) fn ask(en: bool, focus: bool, interrupted: impl Fn() -> bool) -> Choi
     }
 }
 
-pub(crate) fn ask_review(en: bool, note: &str, interrupted: impl Fn() -> bool) -> Choice {
+#[cfg(windows)]
+pub(crate) fn remember_review(choice:Choice,root:&Path,app:&unread_apps::App)->bool{
+    choice==Choice::RememberReview && app.store(root).is_some()
+}
+
+pub(crate) fn choose_review(en:bool, note:&str, remember:bool, cancel:impl Fn()->bool)->Choice {
+    if cancel(){return Choice::Cancel}
+    let choose=||ask_review(en,note,remember,&cancel);
+    #[cfg(test)]
+    let answer=crate::brain::fixture_review_choice().unwrap_or_else(choose);
+    #[cfg(not(test))]
+    let answer=choose();
+    if cancel() || answer==Choice::RememberReview && !remember {Choice::Cancel} else {answer}
+}
+
+pub(crate) fn ask_review(en: bool, note: &str, remember:bool, interrupted: impl Fn() -> bool) -> Choice {
     let _asking=Asking::begin();
     #[cfg(all(windows,not(test)))]
-    { native::prompt(en, false, Some(note), interrupted) }
+    { native::prompt(en, false, Some((note,remember)), interrupted) }
     #[cfg(any(not(windows),test))]
-    { let _=(en,note,interrupted); Choice::Cancel }
+    { let _=(en,note,remember,interrupted); Choice::Cancel }
 }
 
 pub(crate) fn explanation(code: &str, en: bool) -> Option<&'static str> {
     let pair = match code {
         "unread_recheck" => ("未读列表或位置无法核实，已停止。请重新查看，未继续点击。","Could not verify the unread list or row. No further clicks."),
+        "review_expired" => ("等待本机确认超时，未打开未读会话。","Local confirmation timed out. No unread conversations opened."),
         "review_cancelled" => ("已取消查看未读正文。","Unread review cancelled."),
         "read_only_resume" => ("本次只能读取原窗口当前画面，其他操作已拦截。","Only the original window can be read during this recovery."),
         "permission_cancelled" => (
@@ -426,8 +446,8 @@ pub(crate) fn explanation(code: &str, en: bool) -> Option<&'static str> {
             "Stopped outside the requested review scope.",
         ),
         "focus_not_confirmed" => (
-            "未能确认窗口已展开，请从任务栏手动打开目标窗口。",
-            "Could not verify the window. Open it from the taskbar.",
+            "未能确认目标窗口已切到前台，未继续操作。",
+            "Could not confirm foreground activation. No further actions taken.",
         ),
         "ambiguous_title" => (
             "有多个同名窗口，请手动选择目标窗口。",

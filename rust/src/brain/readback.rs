@@ -70,6 +70,15 @@ impl ReadGaps {
         }
     }
 
+    // A retention hint, never a replacement for evidence() on the final payload.
+    pub fn needs(&self, url: &str) -> bool {
+        if self.0.is_empty() {
+            return false;
+        }
+        let key = crate::hitl::hash(url);
+        self.0.values().any(|v| *v == Some(key))
+    }
+
     // Check the actual request that elicited the answer. A dropped image,
     // text-only retry, crop or model's claim is not a substitute for a frame.
     pub fn evidence(&self, payload: &Value, vision: bool) -> Evidence {
@@ -125,12 +134,16 @@ mod tests {
         let mut gaps = ReadGaps::default();
         gaps.require_resume_image();
         let url = "data:image/png;base64,AA==";
-        let payload = json!({"input":[{"role":"user","content":[{"type":"input_image","image_url":url}]}]});
-        assert_eq!(gaps.evidence(&payload,true), Evidence::Missing);
-        gaps.attach("read_resume",url);
-        assert_eq!(gaps.evidence(&payload,true), Evidence::WindowImage);
-        assert_eq!(gaps.evidence(&payload,false), Evidence::Missing);
-        assert_eq!(gaps.evidence(&json!({"messages":[]}),true), Evidence::Missing);
+        let payload =
+            json!({"input":[{"role":"user","content":[{"type":"input_image","image_url":url}]}]});
+        assert_eq!(gaps.evidence(&payload, true), Evidence::Missing);
+        gaps.attach("read_resume", url);
+        assert_eq!(gaps.evidence(&payload, true), Evidence::WindowImage);
+        assert_eq!(gaps.evidence(&payload, false), Evidence::Missing);
+        assert_eq!(
+            gaps.evidence(&json!({"messages":[]}), true),
+            Evidence::Missing
+        );
     }
 
     #[test]
