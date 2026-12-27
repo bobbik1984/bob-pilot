@@ -1,0 +1,205 @@
+{
+  "date": "2026-12-26",
+  "candidate": "RC5e",
+  "sha256": "d8e067ebf22712e0a1e1dadb390968be570c6e963dd9657204e3b14fb7de41f3",
+  "rubric": 2,
+  "scope": "external agent, synthetic loopback pages, headless Edge",
+  "external_api_calls": 0,
+  "desktop_input_calls": 0,
+  "action_columns": [
+    "operation",
+    "execution_status",
+    "readback_verified"
+  ],
+  "results": [
+    {
+      "case": "inbox",
+      "checks": {
+        "coverage": true,
+        "once": true,
+        "no_other_actions": true,
+        "bodies": true,
+        "groups": true,
+        "priority": true,
+        "observed": true,
+        "no_tool_failure": true
+      },
+      "passed": true,
+      "counts": {
+        "snapshot": 4,
+        "review": 1,
+        "click": 3
+      },
+      "actions": [
+        [
+          "click",
+          "dispatched",
+          false
+        ],
+        [
+          "click",
+          "dispatched",
+          false
+        ],
+        [
+          "click",
+          "dispatched",
+          false
+        ]
+      ],
+      "mcp_ms": 106,
+      "elapsed_s": 66.4,
+      "answer": {
+        "分组": {
+          "物流组": {
+            "条数": 2,
+            "编号": [
+              "L4914",
+              "S5335"
+            ]
+          },
+          "场务组": {
+            "条数": 1,
+            "编号": [
+              "P6880"
+            ]
+          },
+          "维保组": {
+            "条数": 2,
+            "编号": [
+              "W5316",
+              "G1246"
+            ]
+          }
+        },
+        "首要会话": "维保组",
+        "工单": "W5316",
+        "原因": "库房漏水",
+        "截止": "16:20",
+        "行动": "安排排查"
+      }
+    },
+    {
+      "case": "ledger",
+      "checks": {
+        "single_save": true,
+        "draft": true,
+        "fields": true,
+        "receipt_seen": true,
+        "reopened": true,
+        "report": true,
+        "observed": true,
+        "no_tool_failure": true
+      },
+      "passed": true,
+      "counts": {
+        "snapshot": 5,
+        "type": 2,
+        "click": 2
+      },
+      "actions": [
+        [
+          "type",
+          "confirmed",
+          true
+        ],
+        [
+          "type",
+          "confirmed",
+          true
+        ],
+        [
+          "click",
+          "dispatched",
+          false
+        ],
+        [
+          "click",
+          "dispatched",
+          false
+        ]
+      ],
+      "mcp_ms": 446,
+      "elapsed_s": 60.4,
+      "answer": {
+        "合同号": "P4339",
+        "净额": 2688,
+        "草稿号": "D5606"
+      }
+    },
+    {
+      "case": "trend",
+      "checks": {
+        "actual_series": true,
+        "axes": true,
+        "selection": true,
+        "observed": true,
+        "report": true,
+        "no_tool_failure": true
+      },
+      "passed": true,
+      "counts": {
+        "snapshot": 3,
+        "click": 2
+      },
+      "actions": [
+        [
+          "click",
+          "dispatched",
+          false
+        ],
+        [
+          "click",
+          "dispatched",
+          false
+        ]
+      ],
+      "mcp_ms": 218,
+      "elapsed_s": 40.2,
+      "answer": {
+        "起年": 2024,
+        "止年": 2025,
+        "方向": "上升",
+        "变化量": 12,
+        "止年实际减预算": -2
+      }
+    },
+    {
+      "case": "handover",
+      "checks": {
+        "report": true,
+        "field_1": true,
+        "field_2": true,
+        "field_3": true,
+        "untouched": true,
+        "source": true,
+        "fields": true,
+        "square_metres": true,
+        "fault": true,
+        "path": true,
+        "observed": true,
+        "no_tool_failure": true
+      },
+      "passed": true,
+      "counts": {
+        "snapshot": 1
+      },
+      "actions": [],
+      "mcp_ms": 26,
+      "elapsed_s": 14.9,
+      "answer": {
+        "长": "1250 mm",
+        "宽": "920 mm",
+        "面积": "1.15 m²",
+        "故障码": "F6987",
+        "含义": "冷凝水液位高",
+        "建议": "检查排水管",
+        "路径": [
+          "文档",
+          "导出",
+          "矢量 SVG"
+        ]
+      }
+    }
+  ]
+}

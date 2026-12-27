@@ -15,6 +15,7 @@ def run(exe):
     with tempfile.TemporaryDirectory(prefix="bp-sheet-") as tmp:
         root = Path(tmp)
         path = root / "PilotFixture.xlsx"
+        (root / "hud_prefs.json").write_text(json.dumps({"control_mode": "copilot"}), encoding="utf-8")
         env = {k: os.environ[k] for k in ("TEMP", "TMP", "PATH", "WINDIR", "SYSTEMROOT")}
         env.update(LOCALAPPDATA=tmp, APPDATA=tmp, BOB_PILOT_STATE_DIR=tmp, HOME=tmp, USERPROFILE=tmp)
         p = subprocess.Popen([str(exe), "mcp"], cwd=tmp, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -71,9 +72,29 @@ def run(exe):
                 return call("sheet_fill_cells", hwnd=hwnd, cells=[dict(cell=k, text="bp"+k) for k in addresses])
 
             addresses = [c+str(r) for r in range(1,7) for c in "ABCDEF"]
-            v = call("sheet_read_tsv",hwnd=hwnd,range="A1:H6")
+            # Simulate an unrelated physical writer in the isolated state root.
+            # COM observation must neither contend with it nor use Ctrl+C.
+            import msvcrt
+            with (root/"desktop_writer.lock").open("w+b") as lock:
+                lock.write(b"0")
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                try:
+                    v = call("sheet_read_tsv",hwnd=hwnd,range="A1:H6")
+                finally:
+                    lock.seek(0)
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
             assert v.get("channel") == "excel_native" and v["ok"] and "v35" in v["text"]
+            assert v["action_facts"]["phase"] == "observed" and v["clipboard_changed"] is False
+            assert v["action_facts"]["channel"] == "worksheet" and v["worksheet_ref"]
+            assert v["range_proof"] == {"samples":2,"scope":"active_sheet","cells":48,"formula_cells":["G1"]}
+            assert "=1+2" not in json.dumps(v)
+            original_subject = v["subject_ref"]
+            assert v["scope"] == "A1:H6" and v["evidence_kind"] == "cell_values"
             assert fill(["A1","G1"])["status"] == "denied" and first.Range("A1").Value2 == "v0"
+            if ctypes.windll.user32.GetForegroundWindow()!=hwnd:
+                idle()
+                assert call("desktop_focus_window",hwnd=hwnd,taskbar_fallback=True)["ok"]
             assert fill(addresses[:12])["verified_count"] == 12
             assert call("modes",handoff="pause")["handoff"]=="Paused"
             first.Range("B3").Value2 = "manual1"
@@ -105,6 +126,11 @@ def run(exe):
             assert fill(["X10"])["status"]=="anchor_unavailable"
             assert call("modes",handoff="stop")["ok"]
             assert fill(["H1"])["status"]=="cancelled"
+            assert call("modes", handoff="new_task")["ok"]
+            other.Activate()
+            different = call("sheet_read_tsv", hwnd=hwnd, range="A1:H6")
+            assert different["ok"] and different["subject_ref"] != original_subject
+            first.Activate()
             book.Save()
             book.Close(False)
             book = None

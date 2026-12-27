@@ -37,7 +37,7 @@ def page(root, mcp):
         if ws:
             ws.send(json.dumps(dict(id=999,method='Browser.close')))
             ws.close()
-        proc.wait(timeout=12)
+        proc.wait(timeout=35)
 
 
 class Web:

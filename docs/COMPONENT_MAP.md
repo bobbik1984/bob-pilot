@@ -1,11 +1,31 @@
 # BobPilot — 模块与代码地图（COMPONENT_MAP）
 
-> 逻辑架构见 [ARCHITECTURE.md](ARCHITECTURE.md)；本表反映真实文件落点与实现状态。当前主力为 **`rust/` 纯 Rust 单二进制 `bob-pilot.exe`（v0.2.0）**，早期 `src/bob_pilot/` Python 原型仅作研究对照保留。
+> 逻辑架构见 [ARCHITECTURE.md](ARCHITECTURE.md)；本表反映真实文件落点与实现状态。当前主力为 **`rust/` 纯 Rust 单二进制 `bob-pilot.exe`（正式基线 v0.4.0）**，早期 `src/bob_pilot/` Python 原型仅作研究对照保留。
 
 ## 1. 纯 Rust 单二进制主力版（`rust/src/`）
 
 | 路径 | 职责 | 当前状态 |
 |---|---|---|
+| `rust/src/brain/scope.rs`、`consent.rs`、`cdp/review.rs`、`hitl.rs` | 阅读来源、同意、文档绑定、逐项核对与同任务进度 | [范围与续做](ARCHITECTURE.md#rc-scoped-review) |
+| `rust/src/brain/local_result/patch.rs`、`win32_desktop/session.rs` | 自绘区域前后证据与前台锁屏检查 | [RC5c 验证](evidence/2026-12-26-rc5.md) |
+| `rust/src/win32_desktop/readback.rs`、`uia_html.rs`、`win32_desktop/excel.rs`、`cdp.rs` | 焦点控件、工作表及 DOM 读回，核对后续字段连续性 | [RC4](ARCHITECTURE.md#rc-verification) |
+| `scripts/acceptance/rubric.py`、`audit_rubric.py`、`workflows.py`、`operate_workflows.py` | 评分契约与反例、独立检查、当前 Agent 操作本地合成页 | [验收分工](../scripts/acceptance/README.md#rubric-v2) |
+| `rust/src/brain/allowance.rs`、`scripts/acceptance/run.py` | 限定模型的进程内请求预留与整套复测计量 | [复测约束](../scripts/acceptance/README.md) |
+| `rust/src/brain/local_result.rs`、`brain/outcomes.rs`、`win32_desktop/navigation.rs` | 本地结果证据、后续窗口验证和借用归还 | [1.0 RC](ARCHITECTURE.md#rc-verification) |
+| `rust/src/brain/delegate.rs`、`main.rs` | 单次问答指定本机已保存的模型引用，禁用备用路线并保留原有屏幕权限上限 | [验收说明](../scripts/acceptance/README.md) |
+| `rust/src/brain/readback.rs`、`brain/checks.rs`、`brain/arithmetic.rs`、`ocr.rs` | 实际入模的全窗证据、动作与计划绑定、整数复算、局部文字框核对 | [确认依据](ARCHITECTURE.md#rc-verification) |
+| `rust/src/brain/recovery.rs`、`brain/scope.rs` | 单次复查、来源限制、未决动作及归还条件 | [OF-04 / OF-05](ARCHITECTURE.md#outcome-recovery) |
+| `rust/src/dispatch.rs`、`effects.rs`、`recipe.rs` | 共享前置检查、派发阶段、未决保护与归还证据 | OF-02 候选 |
+| `rust/src/brain/checks.rs`、`brain/outcomes.rs`、`brain/readback.rs`、`cdp_effect.js` | [有序检查、观察引用、网页局部后态和证据缺口](ARCHITECTURE.md#outcome-evidence) | OF-03 候选 |
+| `rust/src/brain/folio.rs`、`brain/evidence.rs`、`brain/unread.rs`、`mcp.rs`、`frames.rs` | 列表与详情核验、证据对账、密封断点、增量窗口图，见 [P36](ARCHITECTURE.md#p36) | 本机候选 |
+| `rust/src/brain/unread/discovery.rs`、`brain/unread.rs` | 入口计数、限次列表翻页、跨页红标登记、逐会话完成率 | P35f 候选 |
+| `rust/src/brain/evidence.rs`、`brain/unread.rs`、`brain/unread/fixture.rs` | 同帧正文复核、重复画面识别与核验统计，短标题由 `brain/short_heading.rs` 复核 | P34 候选 |
+| `rust/src/brain/reading.rs`、`brain/connection.rs`、`brain.rs` | 批量采集、局部帧与上下文压缩、分段计时、单任务连接复用 | P33 候选 |
+| `rust/src/brain/evidence.rs`、`brain/unread.rs`、`win32_desktop/observe.rs`、`win32_desktop.rs` | 悬停字形复核、标题恢复、正文跨页去重与滚动前复核 | P32d 候选 |
+| `rust/src/consent/unread_apps.rs`、`consent/native.rs`、`local_seal.rs`、`brain/unread/retry.rs`、`console.rs` | 本机应用未读授权、加密、短期重试与撤销 | P32c 候选 |
+| `rust/src/observation.rs`、`brain/checks.rs`、`brain/evidence.rs` | 两入口观察来源、独立版清单及补交引用 | P32 候选 |
+| `rust/src/effects.rs`、`cdp.rs`、`brain.rs`、`mcp.rs`、`hud.rs` | 未决动作记录、表单重放拦截、本地核对 | P32 候选 |
+| `rust/src/input_desktop.rs`、`input_guard.rs`、`win32_desktop.rs` | 会话级输入互斥、精确补偿与清理保护 | P32 候选 |
 | `rust/src/message.rs`、`guidance/native.rs`、`brain/delegate.rs` | 消息裁切提示、局部关键帧、表情标注与按需问答 | P25 候选 |
 | `rust/src/hud/history_card.rs`、`hud/debug_history.rs`、`hud/debug_history/vault.rs`、`hud.rs` | 单轮翻页、本机日历时间、索引检索、重启回看与完整回答加密 | P31 · 0.3.3 |
 | `rust/src/hud/debug_history.rs`、`hud/debug_history/vault.rs`、`recall.rs`、`hud.rs`、`brain.rs`、`console.rs` | 本机加密记录、悬停回看、问答检索与只读追问、独立的诊断视图 | 0.3.2 |

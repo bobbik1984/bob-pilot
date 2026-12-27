@@ -142,6 +142,12 @@ def run(exe, root):
         print("scroll indices",before,after,flush=True)
         assert result["ok"] and result["readback_verified"] and after>before and front()==left and getpos()==owned
         print("background scroll verified",before,after)
+        # A changed scroll index can precede composition of the new row.
+        # Finish this fixture step before declaring the independent click target.
+        gui.UpdateWindow(lb)
+        pump(.5)
+        assert ctypes.windll.dwmapi.DwmFlush() == 0
+        assert gui.SendMessage(lb,wc.LB_GETTOPINDEX,0,0) == after
         switched=False
         last=0
         def working(t):
@@ -281,6 +287,15 @@ def run(exe, root):
         assert result["user_intervened"] and result["do_not_replay"] and result["outcome_unknown"]
         assert not result["pointer_returned"] and not result["focus_returned"]
         print("PASS post-click takeover preserves new pointer and foreground",flush=True)
+        if "--p32" in sys.argv:
+            p.stdin.close()
+            p.wait(timeout=8)
+            p=session()
+            before=len(clicks)
+            blocked=request("click",args(58))
+            assert blocked["status"]=="replay_blocked" and blocked["execution_status"]=="not_executed"
+            assert len(clicks)==before
+            print("PASS no second click after process restart",flush=True)
     finally:
         p.stdin.close()
         p.wait(timeout=8)

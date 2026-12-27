@@ -1,11 +1,14 @@
 project_id: &project_id bob_pilot
 name: &project_name bob-pilot
 stage: dev
-current_phase: P31
+current_phase: OF-06
 current_candidate: null
-release_baseline: P31
+release_baseline: RC6b
+local_release: "0.4.0"
+release_tag: v0.4.0
+release_evidence: docs/evidence/2026-12-26-rc6.md
 overall_percent: 99
-updated_at: "2026-12-24"
+updated_at: "2026-12-26"
 
 milestones: &milestones
   - id: P0
@@ -400,6 +403,57 @@ milestones: &milestones
     title: "正式版 0.3.3 重启回看、问答卡片与加密全文"
     status: done
     evidence: docs/evidence/2026-12-24-p31.md
+  - id: P32
+    title: "逐对象证据、未决动作和输入清理（本机候选）"
+    status: in_progress
+    evidence: docs/evidence/2026-12-25-p32.md
+  - id: P33
+    title: "连续阅读、分段计量和模型请求优化（本机候选，完整性待验）"
+    status: in_progress
+    evidence: docs/evidence/2026-12-25-p33.md
+  - id: P34
+    title: "正文核验和重复观察（本机候选，多会话待验）"
+    status: in_progress
+    evidence: docs/evidence/2026-12-25-p34.md
+  - id: P35
+    title: "未读范围与多会话完整性（本机候选）"
+    status: in_progress
+    evidence: docs/evidence/2026-12-25-p35.md
+  - id: P36
+    title: "多对象可靠阅读与宿主核验（P36d 候选，真实阅读部分通过）"
+    status: in_progress
+    evidence: docs/evidence/2026-12-25-p36.md
+
+  - id: OF-01
+    title: "主动性与安全边界审查"
+    status: done
+    evidence: docs/evidence/2026-12-26-of-01.md
+  - id: OF-02
+    title: "共享权限检查与派发事实（本机候选）"
+    status: in_progress
+    evidence: docs/evidence/2026-12-26-of02-03.md
+  - id: OF-03
+    title: "逐项证据与结果核验（本机候选，部分通过）"
+    status: in_progress
+    evidence: docs/evidence/2026-12-26-of02-03.md
+
+  - id: OF-04
+    title: "原授权内恢复与设备归还（候选复验）"
+    status: in_progress
+    evidence: docs/evidence/2026-12-26-of04-05.md
+  - id: OF-05
+    title: "Agent 选择路径和证据（候选复验）"
+    status: in_progress
+    evidence: docs/evidence/2026-12-26-of04-05.md
+
+  - id: OF-06
+    title: "1.0 RC 结果核验、任务连续性与稳定性复验"
+    status: in_progress
+    evidence: docs/evidence/2026-12-26-rc5.md
+    acceptance_rubric: 2
+    workflow_evidence: docs/evidence/2026-12-26-rc5e-workflows.json
+    office_evidence: docs/evidence/2026-12-26-rc5f-office.json
+    continuity_evidence: docs/evidence/2026-12-26-rc6.md
 
 # 复用现有字段，供 project_aligner 和通用看板读取。
 project: {id: *project_id, name: *project_name}
