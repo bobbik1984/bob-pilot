@@ -7,8 +7,8 @@ release_baseline: RC6b
 local_release: "0.4.0"
 release_tag: v0.4.0
 release_evidence: docs/evidence/2026-12-26-rc6.md
-overall_percent: 99
-updated_at: "2026-12-26"
+progress_basis: leaf_tasks_and_unsplit_phases
+updated_at: "2026-12-27"
 
 milestones: &milestones
   - id: P0
@@ -458,3 +458,5 @@ milestones: &milestones
 # 复用现有字段，供 project_aligner 和通用看板读取。
 project: {id: *project_id, name: *project_name}
 phases: *milestones
+
+progress_review: {"date": "2026-12-27", "revision": "81766bb7", "scope": "含未拆分阶段", "accept": "清单 1/9 通过", "note": "按叶项计数，补回 48 个未拆分阶段。仅统计明确标记的 9 项验收，独立于 0.4.0 发布。", "evidence": "docs/evidence/2026-12-26-rc6.md", "development_done": 60, "development_total": 85, "acceptance_done": 1, "acceptance_total": 9}
