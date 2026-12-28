@@ -15,8 +15,8 @@
 
 | 文件 | SHA-256 |
 | --- | --- |
-| `bob-pilot.exe` | `undefined` |
-| `bob-pilot-0.4.1-windows-x64.zip` | `undefined` |
+| `bob-pilot.exe` | `248228aac78bb39bb13d45cd0fba148d4378db7fb23226a72fc4dbffc59b2132` |
+| `bob-pilot-0.4.1-windows-x64.zip` | `2cb34b641903b5784ec8d1bef0dd422a1e25ec18b315786fcc6d8af98c5a2641` |
 
 <a id="release-040"></a>
 ## BobPilot 0.4.0 · Windows x64
