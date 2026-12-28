@@ -3,12 +3,12 @@ name: &project_name bob-pilot
 stage: dev
 current_phase: OF-06
 current_candidate: null
-release_baseline: RC6b
-local_release: "0.4.0"
-release_tag: v0.4.0
-release_evidence: docs/evidence/2026-12-26-rc6.md
+release_baseline: RC6c
+local_release: "0.4.1"
+release_tag: v0.4.1
+release_evidence: docs/evidence/2026-12-28-rc6c.md
 progress_basis: leaf_tasks_and_unsplit_phases
-updated_at: "2026-12-27"
+updated_at: "2026-12-28"
 
 milestones: &milestones
   - id: P0

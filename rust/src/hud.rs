@@ -3655,7 +3655,7 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                                         reply.reply = login::message(choice, st.lang.starts_with("en")).into();
                                     }
                                     st.debug_history.finish(seq, &reply);
-                                    reply.reply = debug_history::user_reply(&reply);
+                                    reply.reply = st.debug_history.card_reply(seq, &reply);
                                     st.last_result = (!is_paused && !reply.reply.trim().is_empty()
                                         && st.debug_history.last_seq() == seq)
                                         .then(|| RecentReply {
@@ -4913,6 +4913,38 @@ pub fn run_hud(state_root: std::path::PathBuf, smoke_exit_ms: Option<u64>) -> Re
                 let b=c.borrow();
                 let st=b.as_ref().unwrap();
                 assert!(st.last_result.is_none() && st.reply_visible && st.last_reply_text.contains("fixture-answer"));
+            });
+            // Drive the same event queue as a real mixed read. The header owns
+            // the warning, including after reopening the encrypted history.
+            HUD_STATE.with(|c| {
+                let mut b = c.borrow_mut();
+                let st = b.as_mut().unwrap();
+                st.request_seq += 1;
+                let seq = st.request_seq;
+                st.debug_history.begin(seq, "fixture-read", false);
+                let mut reply = crate::brain::handoff_reply(false);
+                reply.ok = false;
+                reply.paused_for_user = false;
+                reply.status = "incomplete_after_tool_error".into();
+                reply.reply = "Check result\n• desktop_inspect_html: uia_error\n\nModel response (unverified)\nVisible page".into();
+                let mut q = st.event_queue.lock().unwrap();
+                for (name, status) in [("desktop_inspect_html", "uia_error"), ("desktop_capture_window", "ok")] {
+                    reply.steps.push(name.into());
+                    q.push_back(HudUiEvent::Trace {seq, step: debug_history::Step::new(name, status)});
+                }
+                q.push_back(HudUiEvent::Finished {seq, reply, exchange: Default::default()});
+            });
+            SendMessageW(orb_hwnd, WM_HUD_EVENT, 0, 0);
+            HUD_STATE.with(|c| {
+                let b = c.borrow();
+                let st = b.as_ref().unwrap();
+                assert_eq!(st.last_reply_text, "Visible page");
+                assert!(!st.last_result.as_ref().unwrap().ok);
+                let card = st.card.as_ref().unwrap();
+                assert!(matches!(card.entry().unwrap().state, "部分内容待核实" | "Partly unverified"));
+                let saved = debug_history::History::open(&st.state_root);
+                assert_eq!(card.body(&saved), st.last_reply_text);
+                assert!(saved.diagnostics().contains("uia_error"));
             });
             command(PanelCommand::ClearHistory);
             tick(false,false);

@@ -77,6 +77,18 @@ impl Source {
     }
     pub fn attach(&self, name: &str, args: &Value, v: &mut Value) {
         let name = name.trim_start_matches("pilot_");
+        // Bind a failed frame to the same process lifetime on both sides of
+        // the read. This is a retry constraint, never an observation receipt.
+        if name == "desktop_capture_window" && v["ok"] == false {
+            if let Some(w) = self
+                .0
+                .filter(|w| v["hwnd"] == w.0 && v["pid"] == w.1 && identify(Some(w.0)) == Some(*w))
+            {
+                v["failed_window_ref"] =
+                    json!(format!("w{:016x}", crate::hitl::hash((w.0, w.1, w.2))));
+            }
+            return;
+        }
         if !tracked(name) || v["ok"] != true || v["outcome_unknown"] == true {
             return;
         }

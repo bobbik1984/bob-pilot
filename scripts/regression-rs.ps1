@@ -2,6 +2,13 @@
 $ErrorActionPreference = 'Stop'
 $manifest = Join-Path $PSScriptRoot '..\rust\Cargo.toml'
 $groups = [ordered]@{
+    'rc6c-read-reply' = @(
+        'brain::readback::tests::capture_error_keeps_the_code_without_minting_read_evidence',
+        'brain::readback::tests::transient_capture_needs_a_bound_full_frame_in_the_answer_request',
+        'brain::readback::tests::capture_gap_never_accepts_denials_actions_or_unbound_errors',
+        'hud::debug_history::tests::passive_partial_answer_keeps_one_warning_across_restart',
+        'hud::debug_history::tests::a_read_cannot_hide_a_denied_action_or_missing_evidence'
+    )
     '01-work-edge' = @('consent::tests::one_tab_search_reserves_return_for_runtime','brain::tests::handback_requires_observed_origin','brain::readback::tests::visible_search_requires_the_bound_frame_in_the_final_request','win32_desktop::navigation::search::search_term_decoding_is_bounded_to_one_query','win32_desktop::tests::system_browser_uses_one_url_and_respects_local_policy','consent::tests::visible_search_does_not_require_a_work_browser','mcp::tests::default_browser_has_no_cdp_port_or_permission_override','cdp::launch_tests::tab_creation_rejected_never_navigates_an_existing_page','hud::tests::reply_text_stays_clear_of_toolbar','win32_desktop::detached_hud_can_start_browser_process', 'cdp::unbound_actions_do_not_retarget_an_unrelated_tab', 'cdp::tests::doctor_recognizes_only_a_local_edge_browser_endpoint', 'cdp::tests::framed_cdp_response_ends_before_keepalive_and_rejects_short_data')
     '02-settings' = @('brain::tests::probes_match_chat_for_every_curated_model_and_level','brain::tests::legacy_provider_settings_and_errors_are_handled_locally','brain::tests::probe_never_borrows_another_endpoint_credential', 'console::tests::console_server_serves_auth_state_and_rejects_unauth', 'state::tests::prefs_patch_preserves_unknown_keys_and_clamps')
     '03-wechat-feishu' = @('uia_html::tests::uia_hard_excludes_wechat_and_feishu', 'safety::tests::action_gate_enforces_wechat_modes_and_redlines')

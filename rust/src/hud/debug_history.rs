@@ -8,8 +8,20 @@ const LIMIT: usize = 100;
 const DAY: u64 = 86400;
 const TEMP: u64 = 7200;
 
+#[derive(Debug, Default)]
+enum ReadTrace {
+    Observed,
+    Failed,
+    Neutral,
+    #[default]
+    KeepWarning,
+}
+
+// Classify the typed callback once. Never parse translated UI copy, error
+// messages or the model's prose to decide whether to suppress a warning.
 #[derive(Debug, Serialize, Deserialize)]
-pub(super) struct Step(String);
+#[serde(transparent)]
+pub(super) struct Step(String, #[serde(skip)] ReadTrace);
 impl Step {
     // Neither tool arguments nor arbitrary supplier error strings belong in history.
     pub(super) fn new(name: &str, status: &str) -> Self {
@@ -26,6 +38,7 @@ impl Step {
                 | "plan_checks"
                 | "verify_observation"
                 | "model"
+                | "result_check"
                 | "focus_return"
         ) {
             name
@@ -59,6 +72,21 @@ impl Step {
             | "focus_not_confirmed"
             | "verification_required"
             | "retry_read"
+            | "visual_fallback"
+            | "missing_image"
+            | "agent_gap"
+            | "source_gap"
+            | "selection_unverified"
+            | "window_capture_busy"
+            | "window_capture_timeout"
+            | "window_capture_unavailable"
+            | "window_capture_interrupted"
+            | "interrupted"
+            | "uia_error"
+            | "uia_timeout"
+            | "uia_slow_blacklisted"
+            | "uia_forbidden_process"
+            | "denied_browser_mode"
             | "activation_declined"
             | "focus_unverified"
             | "replay_blocked"
@@ -79,7 +107,29 @@ impl Step {
             | "steered" => status,
             _ => "—",
         };
-        Self(format!("{name} · {status}"))
+        let signal = match (name, status) {
+            ("model", "retry_read") | ("plan_checks", "confirmed") => ReadTrace::Neutral,
+            (name, _) if !crate::brain::overview_tool(name) => ReadTrace::KeepWarning,
+            ("desktop_list_windows", "confirmed" | "ok") => ReadTrace::Neutral,
+            (_, "confirmed" | "ok") => ReadTrace::Observed,
+            (_, "retry_read" | "visual_fallback") => ReadTrace::Neutral,
+            (
+                _,
+                "failed"
+                | "uia_error"
+                | "uia_timeout"
+                | "uia_slow_blacklisted"
+                | "window_capture_timeout"
+                | "window_capture_unavailable"
+                | "window_capture_busy"
+                | "window_capture_interrupted"
+                | "interrupted"
+                | "window_not_found"
+                | "window_changed_or_minimized",
+            ) => ReadTrace::Failed,
+            _ => ReadTrace::KeepWarning,
+        };
+        Self(format!("{name} · {status}"), signal)
     }
 }
 
@@ -95,6 +145,8 @@ struct Turn {
     answer: String,
     #[serde(default)]
     full_answer: bool,
+    #[serde(default)]
+    partial_read: bool,
     diagnostic: String,
     status: String,
     steps: Vec<Step>,
@@ -327,6 +379,7 @@ impl History {
             prompt: snippet(prompt, 600),
             answer: String::new(),
             full_answer: true,
+            partial_read: false,
             diagnostic: String::new(),
             status: "running".into(),
             steps: vec![],
@@ -377,7 +430,11 @@ impl History {
             t.diagnostic = snippet(&r.reply, 1200);
             if t.status == "review" {
                 if let Some(summary) = unverified_summary(&r.reply) {
-                    t.answer = snippet(summary, usize::MAX);
+                    let body = summary.split_once('\n').map(|(_, body)| body).unwrap_or("");
+                    t.partial_read = !body.trim().is_empty()
+                        && r.status == "incomplete_after_tool_error"
+                        && t.passive_read_with_result(r);
+                    t.answer = snippet(if t.partial_read { body } else { summary }, usize::MAX);
                 }
             }
         }
@@ -386,6 +443,22 @@ impl History {
                 .extend(r.steps.iter().take(60).map(|n| Step::new(n, "")));
         }
         self.save();
+    }
+
+    // The live reply, hover card and restart history share the same short body.
+    // Without a visible status header, retain the inline warning.
+    pub(super) fn card_reply(&self, seq: u64, r: &AgentReply) -> String {
+        if !self.unavailable() {
+            if let Some(t) = self
+                .data
+                .turns
+                .front()
+                .filter(|t| t.seq == seq && t.partial_read)
+            {
+                return t.visible_answer().to_owned();
+            }
+        }
+        user_reply(r)
     }
     // Diagnostics are fetched separately. Never send chat text, failure messages,
     // model inputs or temporary excerpts into the settings WebView.
@@ -468,6 +541,28 @@ pub(super) struct Entry {
 }
 
 impl Turn {
+    // Only compact a mixed read result. A window list, a confident model
+    // answer, or an unknown step alone is not evidence of a successful read.
+    fn passive_read_with_result(&self, r: &AgentReply) -> bool {
+        if self.steps.len() >= 60
+            || r.steps.is_empty()
+            || !r.steps.iter().all(|name| crate::brain::overview_tool(name))
+        {
+            return false;
+        }
+        let mut observed = false;
+        let mut failed = false;
+        for step in &self.steps {
+            match step.1 {
+                ReadTrace::Observed => observed = true,
+                ReadTrace::Failed => failed = true,
+                ReadTrace::Neutral => {}
+                ReadTrace::KeepWarning => return false,
+            }
+        }
+        observed && failed
+    }
+
     fn visible_answer(&self) -> &str {
         match self.status.as_str() {
             "ok" => &self.answer,
@@ -492,6 +587,7 @@ impl Turn {
             "stopped" => ("已停止", "Stopped"),
             "ok" if self.resume => ("已继续", "Resumed"),
             "ok" => ("已回复", "Answered"),
+            "review" if self.partial_read => ("部分内容待核实", "Partly unverified"),
             "anchor_unavailable" => ("暂停 · 无法核对原窗口", "Paused · Window unavailable"),
             _ => ("待核对", "Unverified"),
         };
@@ -621,6 +717,77 @@ mod tests {
             assert!(!log.contains(private));
         }
     }
+    #[test]
+    fn passive_partial_answer_keeps_one_warning_across_restart() {
+        let td = tempfile::tempdir().unwrap();
+        let mut history = History::open(td.path());
+        let mut r = crate::brain::handoff_reply(false);
+        r.ok = false;
+        r.paused_for_user = false;
+        r.status = "incomplete_after_tool_error".into();
+        r.steps = vec![
+            "desktop_inspect_html".into(),
+            "desktop_capture_window".into(),
+        ];
+        let body = "可以看到当前页。\n\n仅能核对画面内的信息。";
+        r.reply = format!("部分步骤失败或被拦截，请先核对结果再决定是否重试。\n• desktop_inspect_html: uia_error\n\n模型补充（待核实）\n{body}");
+        history.begin(1, "能看到当前页面吗", false);
+        history.step(1, Step::new(&r.steps[0], "uia_error"));
+        history.step(1, Step::new(&r.steps[1], "ok"));
+        history.finish(1, &r);
+        assert_eq!(history.card_reply(1, &r), body);
+        assert_eq!(
+            serde_json::to_value(&history.data.turns[0].steps[0]).unwrap(),
+            "desktop_inspect_html · uia_error"
+        );
+        let mut h = History::open(td.path());
+        assert_eq!(h.latest_answer(), Some((1, body)));
+        assert_eq!(h.entries("", false)[0].state, "部分内容待核实");
+        assert!(h.diagnostics().contains("desktop_inspect_html · uia_error"));
+        assert!(!h.diagnostics().contains(body));
+        assert_eq!(h.data.turns[0].status, "review");
+        assert!(h.data.turns[0].context_answer().is_empty());
+        h.data.turns[0].at = now() - DAY;
+        h.data.prune(now());
+        assert_eq!(h.answer(1), Some(body));
+        assert_eq!(h.entries("", true)[0].state, "Partly unverified");
+        assert!(h.diagnostics().is_empty());
+    }
+
+    #[test]
+    fn a_read_cannot_hide_a_denied_action_or_missing_evidence() {
+        let mut r = crate::brain::handoff_reply(false);
+        r.ok = false;
+        r.paused_for_user = false;
+        r.status = "incomplete_after_tool_error".into();
+        r.reply = "Check result\n• step: failed\n\nModel response (unverified)\nDone!".into();
+        for (first, status, last) in [
+            ("desktop_click", "failed", "desktop_capture_window"),
+            ("desktop_type", "failed", "desktop_inspect_html"),
+            ("desktop_capture_window", "denied", "desktop_capture_window"),
+            (
+                "desktop_inspect_html",
+                "uia_forbidden_process",
+                "desktop_capture_window",
+            ),
+            ("web_bg_snapshot", "not_executed", "desktop_capture_window"),
+            ("desktop_inspect_html", "failed", "desktop_list_windows"),
+            ("unknown", "failed", "desktop_capture_window"),
+        ] {
+            let mut h = History::default();
+            h.begin(1, "test", false);
+            r.steps = vec![first.into(), last.into()];
+            h.step(1, Step::new(first, status));
+            h.step(1, Step::new(last, "ok"));
+            h.finish(1, &r);
+            assert!(h.card_reply(1, &r).starts_with("Check result"));
+            assert!(h
+                .answer(1)
+                .unwrap()
+                .starts_with("Model response (unverified)"));
+        }
+    }
+
     #[test]
     fn full_answers_survive_restart_without_enlarging_followups() {
         let td = tempfile::tempdir().unwrap();

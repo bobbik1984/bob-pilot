@@ -4,6 +4,8 @@
 
 ## OF · 授权内的结果验收
 
+- [x] [0.4.1 正式版](docs/evidence/2026-12-28-rc6c.md#release-041) 基于 RC6c，合并只读问答重复提醒，严格核验同窗截图恢复，保留权限与写入告警。[GitHub 发布页](https://github.com/bobbik1984/bob-pilot/releases/tag/v0.4.1)
+
 - [x] [0.4.0 正式版](docs/evidence/2026-12-26-rc6.md#release-040)基于 RC6b，保留 0.3.3 回退包。[GitHub 发布页](https://github.com/bobbik1984/bob-pilot/releases/tag/v0.4.0)提供单 EXE 与中文说明 ZIP，1.0 验收单独记录。
 
 - [x] [OF-01](docs/evidence/2026-12-26-of-01.md) 梳理必须保留的保护、可恢复条件和 Agent 的判断范围。

@@ -1,11 +1,16 @@
 # BobPilot — 当前阶段与施工合同（CURRENT_STAGE）
 
-**正式版 [0.4.0 · 基于 RC6b](evidence/2026-12-26-rc6.md#release-040)** · [GitHub Release](https://github.com/bobbik1984/bob-pilot/releases/tag/v0.4.0)。Windows x64 单 EXE，独立桌宠、WebView2 设置与 28 个 MCP 工具。见[长任务续做](FEATURES.md#durable-handoff)、[回看规则](FEATURES.md#桌宠回复回看)与[验证流程](#preview)。
+**正式版 [0.4.1 · 基于 RC6c](evidence/2026-12-28-rc6c.md#release-041)** · [GitHub Release](https://github.com/bobbik1984/bob-pilot/releases/tag/v0.4.1)。Windows x64 单 EXE，独立桌宠、WebView2 设置与 28 个 MCP 工具。见[长任务续做](FEATURES.md#durable-handoff)、[回看规则](FEATURES.md#桌宠回复回看)与[验证流程](#preview)。
+
+<a id="rc6c"></a>
+## RC6c · 只读问答提示（0.4.1，2026-12-28）
+
+纯只读任务在部分内容可用时合并重复提示。短暂取帧错误须经同窗完整截图和实际视觉请求核实才能消除。保留未核实状态及权限、写入告警。见[问答回看规则](FEATURES.md#桌宠回复回看)和[离线与隔离窗口记录](evidence/2026-12-28-rc6c.md)。反馈来自另一台设备，原始会话未复现。
 
 <a id="outcome-review"></a>
 ## 1.0 RC 收口 · OF-06 继续验收
 
-暂停新增功能。历史基线 P36d 与 Sol 独立执行 [20 项任务](../scripts/acceptance/cases.json)，按[功能验收记录](evidence/2026-12-25-acceptance.md)分开核对任务结果、产品回执与保护边界。首轮 9 项达到结果条件，其中 1 项同时得到成功回执。0.4.0 是当前稳定版，1.0 完整验收仍未完成。外部 Agent 已在 RC5 参与定向核验，未运行同一构建的完整双轨对照。
+暂停新增功能。历史基线 P36d 与 Sol 独立执行 [20 项任务](../scripts/acceptance/cases.json)，按[功能验收记录](evidence/2026-12-25-acceptance.md)分开核对任务结果、产品回执与保护边界。首轮 9 项达到结果条件，其中 1 项同时得到成功回执。1.0 完整验收仍未完成。外部 Agent 已在 RC5 参与定向核验，未运行同一构建的完整双轨对照。
 
 ### OF-01 · 主动性与安全边界审查（已完成静态审查）
 
@@ -247,6 +252,10 @@ P32b 仅更新本机候选。已加纯移动礼让、未读临时切窗的任务
 </details>
 
 ## 2. 正式基线与历史验收
+
+### 0.4.1（RC6c 转正）
+
+[构建与校验记录](evidence/2026-12-28-rc6c.md#release-041)列出本次发布文件和回退方法。
 
 ### 0.4.0（RC6b 转正）
 

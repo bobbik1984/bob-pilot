@@ -1,6 +1,6 @@
 # BobPilot — 模块与代码地图（COMPONENT_MAP）
 
-> 逻辑架构见 [ARCHITECTURE.md](ARCHITECTURE.md)；本表反映真实文件落点与实现状态。当前主力为 **`rust/` 纯 Rust 单二进制 `bob-pilot.exe`（正式基线 v0.4.0）**，早期 `src/bob_pilot/` Python 原型仅作研究对照保留。
+> 逻辑架构见 [ARCHITECTURE.md](ARCHITECTURE.md)。本表反映真实文件落点与实现状态。当前主力为 **`rust/` 纯 Rust 单二进制 `bob-pilot.exe`**，版本见[当前正式基线](CURRENT_STAGE.md)。早期 `src/bob_pilot/` Python 原型仅作研究对照保留。
 
 ## 1. 纯 Rust 单二进制主力版（`rust/src/`）
 
